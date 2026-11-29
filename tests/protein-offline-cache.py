@@ -119,8 +119,12 @@ def main(chrome):
     waitFor(browser, session, 'document.querySelector(".body-comp-day-estimate")')
     assert evaluate(browser, session, '''let pantry_estimate = document.querySelector('.body-comp-day-estimate');
       let pantry_values = pantry_estimate.querySelectorAll('.trends-kcal');
-      pantry_estimate.textContent.trim().endsWith('Estimated burn 2580') && pantry_values.length == 2 &&
-      pantry_values[1].textContent == '2580' && getComputedStyle(pantry_values[1]).color != getComputedStyle(pantry_estimate).color;''')
+      pantry_estimate.textContent.trim().endsWith('Estimated burn 2340') && pantry_values.length == 2 &&
+      pantry_values[1].textContent == '2340' && getComputedStyle(pantry_values[1]).color != getComputedStyle(pantry_estimate).color;''')
+    assert evaluate(browser, session, '''projectedStepsForToday(4000, 10000, new Date(2026, 10, 29, 9)) == 10000 &&
+      projectedStepsForToday(4000, 10000, new Date(2026, 10, 29, 16)) == 7000 &&
+      projectedStepsForToday(4000, 10000, new Date(2026, 10, 29, 22)) == 4000 &&
+      projectedStepsForToday(12000, 10000, new Date(2026, 10, 29, 9)) == 12000;''')
 
     cdp(browser, 'Page.navigate', {'url':url + '?slow'}, session)
     waitFor(browser, session, 'location.search == "?slow" && document.querySelector(".site-version")')
@@ -195,7 +199,7 @@ def main(chrome):
     waitFor(browser, session, '!window.beforeOfflineRefresh && document.querySelector(".cached-version-status") && g_scoop_items.some(item => item.name == "Offline test tea")')
     banner = evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent')
     assert version in banner and new_version in banner and 'newer version was seen' in banner
-    assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2540');''')
+    assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2340');''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '';''')
 

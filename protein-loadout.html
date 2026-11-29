@@ -62,16 +62,15 @@ function uid()
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-function todayISO()
+function todayISO(now = new Date())
 {
-  let d = new Date();
+  let d = new Date(now);
   d.setHours(d.getHours() - 1);
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  return currentCalendarISO(d);
 }
 
-function currentCalendarISO()
+function currentCalendarISO(d = new Date())
 {
-  let d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
@@ -124,6 +123,7 @@ function renderDateJumpButtons()
 
 let g_storage_key = 'protein-loadout:v1';
 let g_unsynced_key = g_storage_key + ':unsynced';
+const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
 const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
 let g_body_comp_estimates = null;
 let g_body_comp_request_pending = false;
@@ -6324,25 +6324,33 @@ function refreshBodyCompEstimates()
   request.send();
 }
 
+function projectedStepsForToday(steps, average_steps, now)
+{
+  let elapsed = todayCalorieWeight(now);
+  return steps + Math.max(0, average_steps - steps)*(1 - elapsed);
+}
+
 function bodyCompBurnForDate(date, estimates)
 {
   let activity = dailyActivityForDate(date);
   let steps = loggedDailyActivityValue(activity, 'steps');
-  let ebike_minutes = loggedDailyActivityValue(activity, 'ebike_minutes');
-  let training_minutes = activity.training_minutes;
+  let ebike_minutes = activity.ebike_minutes;
+  let training_minutes = activity.training_minutes ?? 0;
   let checkpoint_kg = highestCheckpointMassForDate(date);
   let mass_kg = checkpoint_kg ?? estimates.ebike.reference_mass_kg;
   let baseline = estimates.baseline;
-  let averages = estimates.averages;
+  let average_steps = estimates.averages.steps;
+  let estimated_steps = steps ?? average_steps;
+  if (date == currentCalendarISO()) estimated_steps = projectedStepsForToday(estimated_steps, average_steps, new Date());
 
   let burn_kcal = estimates.maintenance_kcal.value
-    + estimates.kcal_per_1000_steps.value*((steps ?? averages.steps) - baseline.steps)/1000
-    + estimates.ebike.kcal_per_kg_min*mass_kg*((ebike_minutes ?? averages.ebike_minutes) - baseline.ebike_minutes)
-    + estimates.training_kcal_per_min.value*((training_minutes ?? averages.training_minutes) - baseline.training_minutes);
+    + estimates.kcal_per_1000_steps.value*(estimated_steps - baseline.steps)/1000
+    + estimates.ebike.kcal_per_kg_min*mass_kg*(ebike_minutes - baseline.ebike_minutes)
+    + estimates.training_kcal_per_min.value*(training_minutes - baseline.training_minutes);
 
   return {
     burn_kcal:burn_kcal,
-    used_averages:steps == null || ebike_minutes == null || training_minutes == null,
+    used_averages:estimated_steps != steps,
     mass_kg:mass_kg,
     used_checkpoint:checkpoint_kg != null
   };
@@ -7663,7 +7671,7 @@ function renderBodyCompDayEstimate(totals)
   let result = bodyCompBurnForDate(g_view_date, estimates);
   let remaining = Math.max(0, result.burn_kcal - g_cut_kcal) - totals.kcal;
   let balance_text = remaining < 0 ? 'over estimated budget' : 'left with your cut';
-  let activity_text = result.used_averages ? ' · Uses averages for unlogged activity' : '';
+  let activity_text = result.used_averages ? ' · Includes projected steps' : '';
   let mass_label = result.used_checkpoint ? 'highest checkpoint' : 'model reference';
   let mass_text = fmt2(result.mass_kg) + ' kg for e-bike · ' + mass_label;
   return `<div class="body-comp-day-estimate">
@@ -7754,7 +7762,7 @@ function renderTrendsEstimates()
       <dt>Balance</dt><dd class="trends-kcal">${balance}
         <span>(${has_kcal_days ? fmt0(balance/g_kcal_per_kg_bodyfat*1000) : '—'} g/day)</span></dd>
     </dl><p class="note">${averages.kcal_days} of 7 days have logged calories.
-      Unlogged days are excluded. Today is weighted from 10:00 to 22:00.</p></section>
+      Unlogged days are excluded. Today’s weight rises from 10:00 to 22:00 and reaches 100% early if intake exceeds the average of the prior logged days.</p></section>
 
       <section class="trends-card"><h2>Body composition estimate</h2>
       <dl class="trends-values">
@@ -9417,16 +9425,15 @@ function todayCalorieWeight(now)
   return Math.max(0, Math.min(1, (hours - 10)/12));
 }
 
-function calculateMeanLoggedProtein(start_date, ndays)
+function calculateMeanLoggedProtein(start_date, ndays, now = new Date())
 {
   let total_protein = 0;
   let total_kcal = 0;
+  let today_kcal = 0;
   let total_bodyweight_kg = 0;
   let protein_days = 0;
   let kcal_days = 0;
-  let kcal_weight = 0;
-  let today = todayISO();
-  let today_weight = todayCalorieWeight(new Date());
+  let today = todayISO(now);
   let bodyweight_days = 0;
   let result = {mean_protein: 0, mean_kcal: 0, mean_bodyweight_kg: 0, kcal_days:0};
 
@@ -9441,16 +9448,33 @@ function calculateMeanLoggedProtein(start_date, ndays)
     protein_days += protein > 0;
 
     let kcal = day_totals.kcal;
-    if (kcal > 0)
+    if (date == today) today_kcal = kcal;
+    else if (kcal > 0)
     {
-      let weight = date == today ? today_weight : 1;
-      total_kcal += kcal*weight;
-      kcal_weight += weight;
-      if (weight > 0) ++kcal_days;
+      total_kcal += kcal;
+      ++kcal_days;
     }
 
     total_bodyweight_kg += bodyweight_kg;
     bodyweight_days += bodyweight_kg > 0;
+  }
+
+  let kcal_weight = kcal_days;
+  if (today_kcal > 0)
+  {
+    let today_weight = today == currentCalendarISO(now) ? todayCalorieWeight(now) : 1;
+    if (ndays == 7)
+    {
+      if (readLocalText(WEEKLY_KCAL_FULL_WEIGHT_KEY) == today) today_weight = 1;
+      else if (kcal_days && today_kcal > total_kcal/kcal_days)
+      {
+        saveLocalText(WEEKLY_KCAL_FULL_WEIGHT_KEY, today);
+        today_weight = 1;
+      }
+    }
+    total_kcal += today_kcal*today_weight;
+    kcal_weight += today_weight;
+    if (today_weight > 0) ++kcal_days;
   }
 
   if (protein_days) { result.mean_protein = total_protein/protein_days; }
@@ -10993,6 +11017,7 @@ function retryMissingAppResources()
 function refreshTodayCalorieWeight()
 {
   if (document.visibilityState != 'visible' || g_view_date != todayISO()) return;
+  if (g_body_comp_estimates) refreshNutritionSummary();
   refreshProteinKgScale();
   refreshTrendsEstimates();
 }
