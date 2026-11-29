@@ -124,6 +124,9 @@ function renderDateJumpButtons()
 
 let g_storage_key = 'protein-loadout:v1';
 let g_unsynced_key = g_storage_key + ':unsynced';
+const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
+let g_body_comp_estimates = null;
+let g_body_comp_request_pending = false;
 
 let g_foods = [
   { key:'egg',          name:'Egg',                     kind:'unit', unit_grams:50,  unit_protein:6,  daily:2,   price:null, package_units:12 },
@@ -1554,6 +1557,18 @@ function massEventBodyMass(event)
   return isNaN(n) ? null : n;
 }
 
+function highestCheckpointMassForDate(date)
+{
+  let highest = 0;
+  for (let event of rawMassEventsForDate(date))
+  {
+    if (!event || event.event_type != 'checkpoint_weight' || massEventIsDeleted(event)) continue;
+    let mass_kg = massEventBodyMass(event);
+    if (Number.isFinite(mass_kg) && mass_kg > highest) highest = mass_kg;
+  }
+  return highest || null;
+}
+
 function massEventCountsAsWaterLoss(event)
 {
   return event && event.event_type == 'post_restroom_weight' && event.water_loss !== false;
@@ -1589,6 +1604,8 @@ function dailyActivityFromValue(source)
   activity.steps = Math.round(Number(source.steps) || 0);
   activity.ebike_minutes = Math.round(Number(source.ebike_minutes) || 0);
   activity.ebike_km = Math.round((Number(source.ebike_km) || 0)*100)/100;
+  if (typeof source.steps_entered == 'boolean') activity.steps_entered = source.steps_entered;
+  if (typeof source.ebike_minutes_entered == 'boolean') activity.ebike_minutes_entered = source.ebike_minutes_entered;
   if (Object.hasOwn(source, 'training_minutes'))
   {
     let minutes = source.training_minutes;
@@ -1602,6 +1619,7 @@ function dailyActivityHasData(activity)
 {
   if (!activity || typeof activity != 'object') return false;
   if (Number.isFinite(activity.training_minutes) && activity.training_minutes >= 0) return true;
+  if (activity.steps_entered || activity.ebike_minutes_entered) return true;
   return !!(Math.round(Number(activity.steps) || 0)
     || Math.round(Number(activity.ebike_minutes) || 0)
     || Math.round((Number(activity.ebike_km) || 0)*100)/100);
@@ -1651,6 +1669,7 @@ function setDailyActivityField(date, field, value_text)
     }
   }
 
+  if (field == 'steps' || field == 'ebike_minutes') activity[field + '_entered'] = value != '';
   setDailyActivityRecord(date, activity);
   g_daily_activity_dirty_dates[date] = true;
   refreshDailyActivitySummary();
@@ -1685,8 +1704,19 @@ function setDailyActivityRecord(date, activity)
   let clean = dailyActivityFromValue(activity);
 
   // Keep an explicit clear so it can reach the Pi even after an offline reload.
-  if (dailyActivityHasData(clean) || Object.hasOwn(clean, 'training_minutes')) g_daily_activity[date] = clean;
+  if (dailyActivityHasData(clean) || Object.hasOwn(clean, 'training_minutes')
+      || Object.hasOwn(clean, 'steps_entered') || Object.hasOwn(clean, 'ebike_minutes_entered'))
+  {
+    g_daily_activity[date] = clean;
+  }
   else delete g_daily_activity[date];
+}
+
+function loggedDailyActivityValue(activity, field)
+{
+  // Older records used zero for blanks. The entry flag preserves an explicit zero.
+  if (activity[field] > 0 || activity[field + '_entered']) return activity[field];
+  return null;
 }
 
 function replaceDailyActivityDates(remote_activity, mark_dirty)
@@ -4621,7 +4651,8 @@ function buildBackupTSV()
   {
     let activity = dailyActivityForDate(date);
     if (!dailyActivityHasData(activity)) continue;
-    pushBackupTsvRow(lines, [date, activity.steps || '', activity.ebike_minutes || '', activity.ebike_km || '', activity.training_minutes], state);
+    pushBackupTsvRow(lines, [date, loggedDailyActivityValue(activity, 'steps'),
+      loggedDailyActivityValue(activity, 'ebike_minutes'), activity.ebike_km || '', activity.training_minutes], state);
   }
 
   pushBackupTsvSection(lines, 'favorites', ['item_key', 'favorite', 'updated_at'], state);
@@ -5318,6 +5349,8 @@ function parseBackupTSV(text)
       setIfNumber(activity, 'ebike_minutes', row.ebike_minutes);
       setIfNumber(activity, 'ebike_km', row.ebike_km);
       setIfNumber(activity, 'training_minutes', row.training_minutes);
+      if (activity.steps == 0) activity.steps_entered = true;
+      if (activity.ebike_minutes == 0) activity.ebike_minutes_entered = true;
 
       if (row.date && dailyActivityHasData(activity))
       {
@@ -6236,6 +6269,85 @@ function storagePayloadFromValue(value)
   return value;
 }
 
+function validBodyCompEstimates(estimates)
+{
+  if (!estimates || estimates.version != 1 || typeof estimates.model != 'string') return false;
+  if (typeof estimates.as_of != 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(estimates.as_of)
+      || !Number.isFinite(Date.parse(estimates.as_of)) || typeof estimates.updated_at != 'string'
+      || !Number.isFinite(Date.parse(estimates.updated_at))) return false;
+
+  for (let field of ['maintenance_kcal', 'kcal_per_1000_steps', 'training_kcal_per_min'])
+  {
+    if (!estimates[field] || !Number.isFinite(estimates[field].value)) return false;
+  }
+
+  for (let activity of [estimates.baseline, estimates.averages])
+  {
+    if (!activity || !Number.isFinite(activity.steps) || !Number.isFinite(activity.ebike_minutes)
+        || !Number.isFinite(activity.training_minutes)) return false;
+  }
+
+  let ebike = estimates.ebike;
+  return ebike && Number.isFinite(ebike.kcal_per_kg_min) && ebike.kcal_per_kg_min >= 0
+    && Number.isFinite(ebike.reference_mass_kg) && ebike.reference_mass_kg > 0;
+}
+
+function refreshBodyCompEstimates()
+{
+  if (!g_body_comp_estimates)
+  {
+    let saved = readLocalJson(BODY_COMP_ESTIMATES_KEY);
+    if (validBodyCompEstimates(saved)) g_body_comp_estimates = saved;
+  }
+  if (!navigator.onLine || g_body_comp_request_pending) return;
+
+  let request = new XMLHttpRequest();
+  request.open('GET', '/api/storage?key=' + encodeURIComponent(BODY_COMP_ESTIMATES_KEY));
+  request.responseType = 'json';
+  request.timeout = 10000;
+  request.onload = function receiveBodyCompEstimates()
+  {
+    if (request.status != 200 || !request.response) return;
+    let estimates = parseOptionalJson(request.response.value);
+    if (!validBodyCompEstimates(estimates)) return;
+    if (g_body_comp_estimates && Date.parse(estimates.updated_at) < Date.parse(g_body_comp_estimates.updated_at)) return;
+    g_body_comp_estimates = estimates;
+    saveLocalText(BODY_COMP_ESTIMATES_KEY, JSON.stringify(estimates));
+    refreshNutritionSummary();
+    refreshTrendsEstimates();
+  };
+  request.onloadend = function finishBodyCompRequest()
+  {
+    g_body_comp_request_pending = false;
+  };
+  g_body_comp_request_pending = true;
+  request.send();
+}
+
+function bodyCompBurnForDate(date, estimates)
+{
+  let activity = dailyActivityForDate(date);
+  let steps = loggedDailyActivityValue(activity, 'steps');
+  let ebike_minutes = loggedDailyActivityValue(activity, 'ebike_minutes');
+  let training_minutes = activity.training_minutes;
+  let checkpoint_kg = highestCheckpointMassForDate(date);
+  let mass_kg = checkpoint_kg ?? estimates.ebike.reference_mass_kg;
+  let baseline = estimates.baseline;
+  let averages = estimates.averages;
+
+  let burn_kcal = estimates.maintenance_kcal.value
+    + estimates.kcal_per_1000_steps.value*((steps ?? averages.steps) - baseline.steps)/1000
+    + estimates.ebike.kcal_per_kg_min*mass_kg*((ebike_minutes ?? averages.ebike_minutes) - baseline.ebike_minutes)
+    + estimates.training_kcal_per_min.value*((training_minutes ?? averages.training_minutes) - baseline.training_minutes);
+
+  return {
+    burn_kcal:burn_kcal,
+    used_averages:steps == null || ebike_minutes == null || training_minutes == null,
+    mass_kg:mass_kg,
+    used_checkpoint:checkpoint_kg != null
+  };
+}
+
 function syncConnectionHint()
 {
   let connection = navigator.connection;
@@ -6969,9 +7081,14 @@ function readLocalText(key)
 
 function readLocalJson(key)
 {
+  return parseOptionalJson(readLocalText(key));
+}
+
+function parseOptionalJson(text)
+{
   try
   {
-    return JSON.parse(readLocalText(key));
+    return storagePayloadFromValue(text);
   }
   catch (e)
   {
@@ -7125,6 +7242,7 @@ function saveAuthoritativeReplacement()
 function load(tab_refresh = false)
 {
   if (g_load_in_flight) return;
+  refreshBodyCompEstimates();
   g_unsynced_changes = readUnsyncedFlag();
   let load_revision = g_local_revision;
 
@@ -7528,6 +7646,66 @@ function refreshNutritionSummary()
   if (summary) summary.outerHTML = renderPantryNutritionSummary(dayTotals(g_view_date));
 }
 
+function bodyCompDataDateText(estimates)
+{
+  let age = (Date.parse(currentCalendarISO()) - Date.parse(estimates.as_of))/86400000;
+  let text = 'Data through ' + estimates.as_of;
+  if (age > 0) text += ' · ' + age + (age == 1 ? ' day old' : ' days old');
+  if (age > 21) text += ' · Sync soon';
+  return text;
+}
+
+function renderBodyCompDayEstimate(totals)
+{
+  let estimates = g_body_comp_estimates;
+  if (!estimates || g_view_date != todayISO()) return '';
+
+  let result = bodyCompBurnForDate(g_view_date, estimates);
+  let remaining = Math.max(0, result.burn_kcal - g_cut_kcal) - totals.kcal;
+  let balance_text = remaining < 0 ? 'over estimated budget' : 'left with your cut';
+  let activity_text = result.used_averages ? ' · Uses averages for unlogged activity' : '';
+  let mass_label = result.used_checkpoint ? 'highest checkpoint' : 'model reference';
+  let mass_text = fmt2(result.mass_kg) + ' kg for e-bike · ' + mass_label;
+  return `<div class="body-comp-day-estimate">
+    <strong>
+      <span class="trends-kcal">${fmt_1(Math.abs(remaining) - 10)}</span> ${balance_text}</strong>
+      · Estimated burn <span class="trends-kcal">${fmt_1(result.burn_kcal - 10)}</span>
+    </div>`;
+    // <small>${bodyCompDataDateText(estimates)}${activity_text}<br>${mass_text}</small>
+}
+
+function bodyCompRateText(rate, scale = 1)
+{
+  let text = fmt0(rate.value*scale);
+  if (Number.isFinite(rate.sd)) text += ' ± ' + fmt0(rate.sd*scale);
+  return text;
+}
+
+function renderBodyCompEstimateDetails()
+{
+  let estimates = g_body_comp_estimates;
+  if (!estimates) return '';
+  let today = bodyCompBurnForDate(todayISO(), estimates);
+  let ebike_kcal_per_hour = estimates.ebike.kcal_per_kg_min*today.mass_kg*60/2;
+  let tissue = estimates.tissue;
+  let tissue_html = '';
+  if (tissue && Number.isFinite(tissue.kg) && Number.isFinite(tissue.kg_per_week_14d))
+  {
+    let sign = tissue.kg_per_week_14d > 0 ? '+' : '';
+    tissue_html = `<dt>Tissue trend, last 14 days</dt><dd>${fmt2(tissue.kg)} kg · ${sign}${fmt2(tissue.kg_per_week_14d)} kg/week</dd>`;
+  }
+  return `<section class="trends-card"><h2>Desktop energy estimate</h2>
+    <dl class="trends-values">
+      <dt>Model</dt><dd>${esc(estimates.model)}</dd>
+      <dt>Baseline maintenance</dt><dd><span class="trends-kcal">${bodyCompRateText(estimates.maintenance_kcal)}</span> /day</dd>
+      <dt>Steps</dt><dd><span class="trends-kcal">${bodyCompRateText(estimates.kcal_per_1000_steps)}</span> /kstep</dd>
+      <dt>E-bike</dt><dd><span class="trends-kcal">${fmt0(ebike_kcal_per_hour)}</span> /½hr</dd>
+      <dt>Training</dt><dd><span class="trends-kcal">${bodyCompRateText(estimates.training_kcal_per_min, 12)}</span> /12 min</dd>
+      ${tissue_html}
+    </dl><p class="note">${bodyCompDataDateText(estimates)}. ± values show model standard deviations.</p>
+  </section>`;
+}
+
 function renderPredictionTable(projection, absolute)
 {
   let rows = absolute ?
@@ -7568,7 +7746,8 @@ function renderTrendsEstimates()
   let has_kcal_days = averages.kcal_days > 0;
   let balance = has_kcal_days ? (balance_kcal > 0 ? '+' : '') + fmt_1(balance_kcal) : '—';
   let height_m = g_height.cm/100;
-  let h = `<section class="trends-card"><h2>Recent intake</h2>
+  let h = renderBodyCompEstimateDetails();
+  h += `<section class="trends-card"><h2>Recent intake</h2>
     <dl class="trends-values">
       <dt>7-day average intake</dt><dd class="trends-kcal">${has_kcal_days ? fmt_1(averages.mean_kcal) : '—'}</dd>
       <dt>Maintenance</dt><dd class="trends-kcal">${targetKcalDay()}</dd>
@@ -7759,11 +7938,11 @@ function renderDailyActivityControls()
   h += `<div class="mass-activity-panel">
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">steps</span>
-      <input type="text" inputmode="numeric" data-dailyactivity="steps" value="${activity.steps ? esc(activity.steps) : ''}"${disabled}>
+      <input type="text" inputmode="numeric" data-dailyactivity="steps" value="${esc(loggedDailyActivityValue(activity, 'steps') ?? '')}"${disabled}>
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">e-bike min</span>
-      <input type="text" inputmode="numeric" data-dailyactivity="ebike_minutes" value="${activity.ebike_minutes ? esc(activity.ebike_minutes) : ''}"${disabled}>
+      <input type="text" inputmode="numeric" data-dailyactivity="ebike_minutes" value="${esc(loggedDailyActivityValue(activity, 'ebike_minutes') ?? '')}"${disabled}>
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">e-bike km</span>
@@ -9353,7 +9532,7 @@ function renderPantryNutritionSummary(totals)
     kcal_remaining_text = '0 rem';
   }
 
-  return `<div id="pantry-nutrition-summary" class="summary">
+  return `<div id="pantry-nutrition-summary"><div class="summary">
     <div class="cell">
       <div class="lab">protein</div>
       <div class="val">${fmt0(totals.protein)} g</div>
@@ -9374,7 +9553,7 @@ function renderPantryNutritionSummary(totals)
         ${delta_sign}${fmt1(30.44*delta_mass_kg, 1, 0) + ' kg/m'}</span>
       </span>
     </div>
-  </div>`;
+  </div>${renderBodyCompDayEstimate(totals)}</div>`;
 }
 
 function renderScoopSection()
@@ -10725,6 +10904,7 @@ function resumeSync()
 {
   updateSyncChrome();
   if (!navigator.onLine) return;
+  refreshBodyCompEstimates();
   retrySync();
 }
 

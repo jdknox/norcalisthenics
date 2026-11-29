@@ -89,6 +89,19 @@ def waitFor(browser, session, expression):
 def main(chrome):
     fixture = tempfile.TemporaryDirectory(prefix='protein-offline-test-')
     atexit.register(fixture.cleanup)
+    estimates = {
+        'version':1, 'model':'steps', 'as_of':'2026-10-01', 'updated_at':'2026-10-02T00:00:00Z',
+        'maintenance_kcal':{'value':2400, 'sd':37},
+        'kcal_per_1000_steps':{'value':50, 'sd':16},
+        'training_kcal_per_min':{'value':10, 'sd':7},
+        'ebike':{'kcal_per_kg_min':0.05, 'kcal_per_min':4, 'reference_mass_kg':75},
+        'baseline':{'steps':9000, 'ebike_minutes':0, 'training_minutes':10},
+        'averages':{'steps':10000, 'ebike_minutes':10, 'training_minutes':20},
+        'tissue':{'kg':75, 'kg_per_week_14d':-0.34}
+    }
+    handle = open(fixture.name + '/storage.json', 'w', encoding='utf-8')
+    json.dump({'body-comp-estimates:v1':estimates}, handle)
+    handle.close()
     server, port = startServer(0, fixture.name)
     url = f'http://127.0.0.1:{port}/protein-loadout.html'
     browser = subprocess.Popen([
@@ -103,6 +116,11 @@ def main(chrome):
     waitFor(browser, session, 'navigator.serviceWorker.controller && document.querySelector(".site-version")')
     version = evaluate(browser, session, 'PROTEIN_VERSION')
     assert evaluate(browser, session, 'localStorage.getItem(PROTEIN_HIGHEST_VERSION_KEY)') == version
+    waitFor(browser, session, 'document.querySelector(".body-comp-day-estimate")')
+    assert evaluate(browser, session, '''let pantry_estimate = document.querySelector('.body-comp-day-estimate');
+      let pantry_values = pantry_estimate.querySelectorAll('.trends-kcal');
+      pantry_estimate.textContent.trim().endsWith('Estimated burn 2580') && pantry_values.length == 2 &&
+      pantry_values[1].textContent == '2580' && getComputedStyle(pantry_values[1]).color != getComputedStyle(pantry_estimate).color;''')
 
     cdp(browser, 'Page.navigate', {'url':url + '?slow'}, session)
     waitFor(browser, session, 'location.search == "?slow" && document.querySelector(".site-version")')
@@ -110,11 +128,33 @@ def main(chrome):
 
     waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight')
     evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
+      g_mass_events[todayISO()] = [
+        {id:'morning', event_type:'checkpoint_weight', body_mass_kg:76},
+        {id:'midday', event_type:'checkpoint_weight', body_mass_kg:82},
+        {id:'evening', event_type:'checkpoint_weight', body_mass_kg:80},
+        {id:'deleted', event_type:'checkpoint_weight', body_mass_kg:110, delete_count:1},
+        {id:'other', event_type:'post_meal_weight', body_mass_kg:95}
+      ];
+      let ride_input = document.querySelector('[data-dailyactivity="ebike_minutes"]');
+      ride_input.value = '20';
+      ride_input.dispatchEvent(new Event('input', {bubbles:true}));
       let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       training_input.value = '0';
       training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
     waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 0 && !readUnsyncedFlag() && g_input_save_timer == null')
     assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 0')
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
+      document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
+      let estimate_details = document.getElementById('trends-estimates').textContent;
+      estimate_details.includes('123 /½hr') && estimate_details.includes('50 ± 16 /kstep') &&
+      estimate_details.includes('120 ± 84 /12 min');''')
+    assert evaluate(browser, session, '''let energy_card = document.querySelector('#trends-estimates .trends-card');
+      let energy_value = energy_card.querySelector('dd > .trends-kcal');
+      let energy_color = getComputedStyle(energy_value).color;
+      energy_card.querySelectorAll('dd > .trends-kcal').length == 4 &&
+      energy_color == getComputedStyle(energy_card.nextElementSibling.querySelector('dd.trends-kcal')).color &&
+      energy_color != getComputedStyle(energy_value.parentElement).color;''')
 
     open(fixture.name + '/worker-update', 'w', encoding='utf-8').close()
     evaluate(browser, session, '''window.oldWorker = navigator.serviceWorker.controller;
@@ -133,11 +173,15 @@ def main(chrome):
     assert evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent.includes("Matches the newest version")')
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopStyle') == 'dashed'
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopColor') == 'rgb(203, 187, 127)'
+    assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
     evaluate(browser, session, '''let cleared_training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       cleared_training_input.value = '';
-      cleared_training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
+      cleared_training_input.dispatchEvent(new Event('input', {bubbles:true}));
+      let offline_ride = document.querySelector('[data-dailyactivity="ebike_minutes"]');
+      offline_ride.value = '0';
+      offline_ride.dispatchEvent(new Event('input', {bubbles:true}));''')
     waitFor(browser, session, 'readUnsyncedFlag() && g_input_save_timer == null')
     new_version = '2099-01-01T00:00:00-06:00'
     evaluate(browser, session, f'localStorage.setItem(PROTEIN_HIGHEST_VERSION_KEY, {json.dumps(new_version)})')
@@ -146,10 +190,12 @@ def main(chrome):
         tags:'', macro_mode:'serving', macro_protein:'0', macro_kcal:'0', water_content:'100'
     }; saveAddItemDraft();''')
     assert evaluate(browser, session, 'readUnsyncedFlag() && g_scoop_items.some(item => item.name == "Offline test tea")')
+    evaluate(browser, session, 'window.beforeOfflineRefresh = true')
     cdp(browser, 'Page.reload', {}, session)
-    waitFor(browser, session, 'document.querySelector(".cached-version-status") && g_scoop_items.some(item => item.name == "Offline test tea")')
+    waitFor(browser, session, '!window.beforeOfflineRefresh && document.querySelector(".cached-version-status") && g_scoop_items.some(item => item.name == "Offline test tea")')
     banner = evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent')
     assert version in banner and new_version in banner and 'newer version was seen' in banner
+    assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2540');''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '';''')
 
@@ -162,6 +208,7 @@ def main(chrome):
     assert any(item['name'] == 'Offline test tea' for item in data['protein-loadout:v1']['scoop_items'])
     date = evaluate(browser, session, 'todayISO()')
     assert data['protein-loadout:v1']['daily_activity'][date]['training_minutes'] == None
+    assert data['protein-loadout:v1']['daily_activity'][date]['ebike_minutes_entered']
     print('PASS: slow live navigation, cache retention across worker updates, offline refresh, version warning, local save and Pi sync on reconnect')
 
 
