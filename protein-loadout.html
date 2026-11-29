@@ -7670,7 +7670,7 @@ function renderBodyCompDayEstimate(totals)
 
   let result = bodyCompBurnForDate(g_view_date, estimates);
   let remaining = Math.max(0, result.burn_kcal - g_cut_kcal) - totals.kcal;
-  let balance_text = remaining < 0 ? 'over estimated budget' : 'left with your cut';
+  let balance_text = remaining < 0 ? 'over' : 'left w/cut';
   let activity_text = result.used_averages ? ' · Includes projected steps' : '';
   let mass_label = result.used_checkpoint ? 'highest checkpoint' : 'model reference';
   let mass_text = fmt2(result.mass_kg) + ' kg for e-bike · ' + mass_label;
