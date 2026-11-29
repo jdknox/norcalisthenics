@@ -108,6 +108,14 @@ def main(chrome):
     waitFor(browser, session, 'location.search == "?slow" && document.querySelector(".site-version")')
     assert evaluate(browser, session, '!document.querySelector(".cached-version-status")'), 'slow live refresh uses the Pi response'
 
+    waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight')
+    evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
+      let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
+      training_input.value = '0';
+      training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
+    waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 0 && !readUnsyncedFlag() && g_input_save_timer == null')
+    assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 0')
+
     open(fixture.name + '/worker-update', 'w', encoding='utf-8').close()
     evaluate(browser, session, '''window.oldWorker = navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', function recordWorkerUpdate()
@@ -125,6 +133,12 @@ def main(chrome):
     assert evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent.includes("Matches the newest version")')
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopStyle') == 'dashed'
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopColor') == 'rgb(203, 187, 127)'
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
+      document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
+    evaluate(browser, session, '''let cleared_training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
+      cleared_training_input.value = '';
+      cleared_training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
+    waitFor(browser, session, 'readUnsyncedFlag() && g_input_save_timer == null')
     new_version = '2099-01-01T00:00:00-06:00'
     evaluate(browser, session, f'localStorage.setItem(PROTEIN_HIGHEST_VERSION_KEY, {json.dumps(new_version)})')
     evaluate(browser, session, '''g_scoop_add_draft = {
@@ -136,6 +150,8 @@ def main(chrome):
     waitFor(browser, session, 'document.querySelector(".cached-version-status") && g_scoop_items.some(item => item.name == "Offline test tea")')
     banner = evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent')
     assert version in banner and new_version in banner and 'newer version was seen' in banner
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
+      document.querySelector('[data-dailyactivity="training_minutes"]').value == '';''')
 
     startServer(port, fixture.name)
     cdp(browser, 'Page.reload', {}, session)
@@ -144,6 +160,8 @@ def main(chrome):
     data = json.load(handle)
     handle.close()
     assert any(item['name'] == 'Offline test tea' for item in data['protein-loadout:v1']['scoop_items'])
+    date = evaluate(browser, session, 'todayISO()')
+    assert data['protein-loadout:v1']['daily_activity'][date]['training_minutes'] == None
     print('PASS: slow live navigation, cache retention across worker updates, offline refresh, version warning, local save and Pi sync on reconnect')
 
 
