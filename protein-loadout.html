@@ -844,7 +844,7 @@ let g_flatten_sort = 'name';    /* 'name' | 'ratio_asc' while flat view is activ
 let g_group_rename_key = null;  /* lowercase group key currently being renamed, or null */
 let g_group_rename_draft = '';
 let g_export_open = false;
-let g_export_fmt = 'diary';     /* 'diary' | 'tsv' | 'json' | 'bodyweight_kcal_csv' */
+let g_export_fmt = 'diary';     /* 'diary' | 'tsv' | 'bodyweight_kcal_csv' */
 let g_copy_status = '';
 let g_import_open = false;
 let g_import_text = '';
@@ -4581,10 +4581,7 @@ function buildDiaryText()
 
 function buildExportJSON()
 {
-  let payload = makeSavePayload();
-  let estimates = makeBodyCompBackup();
-  if (estimates) payload.desktop_estimates = estimates;
-  return JSON.stringify(payload, null, 2);
+  return JSON.stringify(makeSavePayload(), null, 2);
 }
 
 function makeBodyCompBackup()
@@ -5115,7 +5112,6 @@ function buildCurrentExportText()
 {
   switch (g_export_fmt)
   {
-    case 'json': return buildExportJSON();
     case 'tsv':
     {
       let result = buildBackupTSV();
@@ -5821,38 +5817,23 @@ function renderImportPreview(mode)
 function parseImportText()
 {
   g_import_pending = null;
-  let text = g_import_text.trim();
 
-  if (!text)
+  if (!g_import_text.trim())
   {
-    g_import_status = 'paste JSON or TSV, or choose a file first';
+    g_import_status = 'paste TSV or choose a file first';
     render();
     return;
   }
 
-  let payload;
-  if (text.startsWith('{'))
+  let parsed = parseBackupTSV(g_import_text);
+  if (!parsed.ok)
   {
-    payload = parseOptionalJson(text);
-    if (!payload)
-    {
-      g_import_status = 'not valid JSON';
-      render();
-      return;
-    }
-  }
-  else
-  {
-    let parsed = parseBackupTSV(g_import_text);
-    if (!parsed.ok)
-    {
-      g_import_status = 'not valid TSV — ' + parsed.error;
-      render();
-      return;
-    }
-    payload = parsed.payload;
+    g_import_status = 'not valid TSV — ' + parsed.error;
+    render();
+    return;
   }
 
+  let payload = parsed.payload;
   if (!payload || !Array.isArray(payload.foods) || !Array.isArray(payload.scoop_items))
   {
     g_import_status = 'a full backup needs loadout foods and pantry items';
@@ -9875,7 +9856,6 @@ function renderScoopSection()
   {
     let diary_on = g_export_fmt == 'diary' ? ' on' : '';
     let tsv_on = g_export_fmt == 'tsv' ? ' on' : '';
-    let json_on = g_export_fmt == 'json' ? ' on' : '';
     let bodyweight_kcal_csv_on = g_export_fmt == 'bodyweight_kcal_csv' ? ' on' : '';
     let export_text = esc(buildCurrentExportText());
     let copy_status = g_copy_status ? `<span class="fetchstatus" style="padding:6px 0 0">${esc(g_copy_status)}</span>` : '';
@@ -9885,7 +9865,6 @@ function renderScoopSection()
         <button class="smallbtn${diary_on}" data-a="export-fmt" data-f="diary">diary (text)</button>
         <button class="smallbtn${bodyweight_kcal_csv_on}" data-a="export-fmt" data-f="bodyweight_kcal_csv">bodymass/kcal (csv)</button>
         <button class="smallbtn${tsv_on}" data-a="export-fmt" data-f="tsv">full backup (tsv)</button>
-        <button class="smallbtn${json_on}" data-a="export-fmt" data-f="json">full backup (json)</button>
       </div>
       <textarea class="exp-out" readonly spellcheck="false">${export_text}</textarea>
       <div class="btnrow2">
@@ -9899,9 +9878,9 @@ function renderScoopSection()
   if (g_import_open)
   {
     h += `<div class="exportbox">
-      <div class="hint" style="margin-top:0">Restore a full backup (JSON or TSV). Merge adds missing log data. Replace makes the backup authoritative for the log. Both keep the newest desktop estimates available.</div>
-      <input type="file" accept=".json,.tsv,application/json,text/tab-separated-values,text/plain" data-a="import-file">
-      <textarea class="exp-out" placeholder="…or paste exported JSON or TSV here" data-field="import-text">${esc(g_import_text)}</textarea>
+      <div class="hint" style="margin-top:0">Restore a full backup (TSV). Merge adds missing log data. Replace makes the backup authoritative for the log. Both keep the newest desktop estimates available.</div>
+      <input type="file" accept=".tsv,text/tab-separated-values,text/plain" data-a="import-file">
+      <textarea class="exp-out" placeholder="…or paste exported TSV here" data-field="import-text">${esc(g_import_text)}</textarea>
       <div class="btnrow2">
         <button class="smallbtn" data-a="import-parse">check</button>`;
 
@@ -11005,7 +10984,6 @@ document.addEventListener('click', function(ev)
         }
         downloadText('protein-loadout-export-' + todayISO() + '.tsv', 'text/tab-separated-values', result.text);
       }
-      else if (g_export_fmt == 'json') downloadText('protein-loadout-export-' + todayISO() + '.json', 'application/json', buildExportJSON());
       else if (g_export_fmt == 'bodyweight_kcal_csv') downloadText('protein-bodyweight-kcal-' + todayISO() + '.csv', 'text/csv', buildBodyweightKcalCSV());
       else downloadText('protein-loadout-export-' + todayISO() + '.txt', 'text/plain', buildDiaryText());
       return;
