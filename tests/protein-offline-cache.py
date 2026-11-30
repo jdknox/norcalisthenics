@@ -197,7 +197,7 @@ def main(chrome):
       let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       training_input.value = '7.4';
       training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
-    assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2500';''')
+    assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2507';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
       document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)' &&
       document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
@@ -207,7 +207,7 @@ def main(chrome):
     assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
       document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim() == 'Estimated burn 2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
+      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim() == 'Estimated burn 2200 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     assert evaluate(browser, session, '''let prior_intake = g_log[g_view_date][0];
       prior_intake.kcal = 2284;
       let surplus = historicalFatChangeSuffix(g_view_date);
@@ -279,6 +279,23 @@ def main(chrome):
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '7.5';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
       document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="admin-toggle"]').click();
+      let past_steps = document.querySelector('[data-dailyactivity="steps"]');
+      past_steps.value = '7000';
+      past_steps.dispatchEvent(new Event('input', {bubbles:true}));
+      if (historicalBurnKcalText(g_view_date) != '2257') throw Error('first step correction');
+      past_steps.value = '8000';
+      past_steps.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent.startsWith('2307 (-97 g;');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
+      document.querySelector('.body-comp-day-estimate').textContent.trim().startsWith('Estimated burn 2300 (-97 g;') &&
+      parseBackupTSV(buildBackupTSV().text).payload.daily_activity[g_view_date].steps_burn_adjustment.baseline_steps == 6000;''')
+    assert evaluate(browser, session, '''let saved_desktop_totals = g_body_comp_daily_totals;
+      g_body_comp_daily_totals = {...saved_desktop_totals, updated_at:'2099-01-01T00:00:00Z'};
+      let new_archive_burn = historicalBurnKcalText(g_view_date);
+      g_body_comp_daily_totals = saved_desktop_totals;
+      new_archive_burn == '2207';''')
+    evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     evaluate(browser, session, '''let cleared_training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       cleared_training_input.value = '';
@@ -300,6 +317,7 @@ def main(chrome):
     banner = evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent')
     assert version in banner and new_version in banner and 'newer version was seen' in banner
     assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2340');''')
+    assert evaluate(browser, session, '''historicalBurnKcalText(shiftDateISO(todayISO(), -1)) == '2307';''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '';''')
 
@@ -313,6 +331,9 @@ def main(chrome):
     date = evaluate(browser, session, 'todayISO()')
     assert data['protein-loadout:v1']['daily_activity'][date]['training_minutes'] == None
     assert data['protein-loadout:v1']['daily_activity'][date]['ebike_minutes_entered']
+    previous_date = evaluate(browser, session, 'shiftDateISO(todayISO(), -1)')
+    assert data['protein-loadout:v1']['daily_activity'][previous_date]['steps'] == 8000
+    assert data['protein-loadout:v1']['daily_activity'][previous_date]['steps_burn_adjustment']['baseline_steps'] == 6000
     print('PASS: slow live navigation, cache retention across worker updates, offline refresh, version warning, local save and Pi sync on reconnect')
 
 
