@@ -844,7 +844,7 @@ let g_flatten_sort = 'name';    /* 'name' | 'ratio_asc' while flat view is activ
 let g_group_rename_key = null;  /* lowercase group key currently being renamed, or null */
 let g_group_rename_draft = '';
 let g_export_open = false;
-let g_export_fmt = 'diary';     /* 'diary' | 'tsv' | 'bodyweight_kcal_csv' */
+let g_export_fmt = 'diary';     /* 'diary' | 'tsv' | 'json' | 'bodyweight_kcal_csv' */
 let g_copy_status = '';
 let g_import_open = false;
 let g_import_text = '';
@@ -4581,7 +4581,21 @@ function buildDiaryText()
 
 function buildExportJSON()
 {
-  return JSON.stringify(makeSavePayload(), null, 2);
+  let payload = makeSavePayload();
+  let estimates = makeBodyCompBackup();
+  if (estimates) payload.desktop_estimates = estimates;
+  return JSON.stringify(payload, null, 2);
+}
+
+function makeBodyCompBackup()
+{
+  let date = Object.keys(g_body_comp_history || {}).sort().pop();
+  if (!date && !g_body_comp_daily_totals) return null;
+  return {
+    daily_totals:g_body_comp_daily_totals,
+    model_date:date ?? null,
+    model_snapshot:date ? g_body_comp_history[date] : null
+  };
 }
 
 function pushBackupTsvRow(lines, values, state)
@@ -4632,6 +4646,20 @@ function buildBackupTSV()
   pushBackupTsvRow(lines, ['bodyweight_kg', g_bodyweight_kg], state);
   pushBackupTsvRow(lines, ['height_cm', g_height.cm], state);
   pushBackupTsvRow(lines, ['height_updated_at', g_height.updated_at], state);
+
+  let estimates = makeBodyCompBackup();
+  if (estimates)
+  {
+    pushBackupTsvSection(lines, 'desktop_estimates', ['kind', 'date', 'json'], state);
+    if (estimates.daily_totals)
+    {
+      pushBackupTsvRow(lines, ['daily_totals', estimates.daily_totals.first_date, JSON.stringify(estimates.daily_totals)], state);
+    }
+    if (estimates.model_snapshot)
+    {
+      pushBackupTsvRow(lines, ['model_snapshot', estimates.model_date, JSON.stringify(estimates.model_snapshot)], state);
+    }
+  }
 
   pushBackupTsvSection(lines, 'bodyweight', ['date', 'kg'], state);
   for (let date in g_bodyweight_by_date)
@@ -5087,6 +5115,7 @@ function buildCurrentExportText()
 {
   switch (g_export_fmt)
   {
+    case 'json': return buildExportJSON();
     case 'tsv':
     {
       let result = buildBackupTSV();
@@ -5290,6 +5319,23 @@ function parseBackupTSV(text)
       else if (row.key == 'height_cm') payload.height.cm = value;
       else if (row.key == 'height_updated_at' && value != null) payload.height.updated_at = value;
     }
+  }
+
+  let desktop_estimates = parsed.sections.desktop_estimates;
+  if (desktop_estimates)
+  {
+    let backup = { daily_totals:null, model_date:null, model_snapshot:null };
+    for (let cells of desktop_estimates.rows)
+    {
+      let row = tsvRowObject(desktop_estimates.headers, cells);
+      if (row.kind == 'daily_totals') backup.daily_totals = parseOptionalJson(row.json);
+      if (row.kind == 'model_snapshot')
+      {
+        backup.model_date = row.date;
+        backup.model_snapshot = parseOptionalJson(row.json);
+      }
+    }
+    payload.desktop_estimates = backup;
   }
 
   let bodyweight = parsed.sections.bodyweight;
@@ -5774,34 +5820,47 @@ function renderImportPreview(mode)
 
 function parseImportText()
 {
-  let parsed;
-
   g_import_pending = null;
+  let text = g_import_text.trim();
 
-  if (!g_import_text.trim())
+  if (!text)
   {
-    g_import_status = 'paste TSV or choose a file first';
+    g_import_status = 'paste JSON or TSV, or choose a file first';
     render();
     return;
   }
 
-  parsed = parseBackupTSV(g_import_text);
-
-  if (!parsed.ok)
+  let payload;
+  if (text.startsWith('{'))
   {
-    g_import_status = 'not valid TSV — ' + parsed.error;
+    payload = parseOptionalJson(text);
+    if (!payload)
+    {
+      g_import_status = 'not valid JSON';
+      render();
+      return;
+    }
+  }
+  else
+  {
+    let parsed = parseBackupTSV(g_import_text);
+    if (!parsed.ok)
+    {
+      g_import_status = 'not valid TSV — ' + parsed.error;
+      render();
+      return;
+    }
+    payload = parsed.payload;
+  }
+
+  if (!payload || !Array.isArray(payload.foods) || !Array.isArray(payload.scoop_items))
+  {
+    g_import_status = 'a full backup needs loadout foods and pantry items';
     render();
     return;
   }
 
-  if (!parsed.payload || typeof parsed.payload != 'object' || !Array.isArray(parsed.payload.foods) || !Array.isArray(parsed.payload.scoop_items))
-  {
-    g_import_status = 'this doesn\'t look like a protein-loadout TSV export — missing foods/pantry_items';
-    render();
-    return;
-  }
-
-  g_import_pending = parsed.payload;
+  g_import_pending = payload;
   g_import_status = '';
   render();
 }
@@ -5963,6 +6022,7 @@ function applyReplaceImport()
   let parsed = g_import_pending;
 
   if (!parsed) return;
+  restoreBodyCompBackup(parsed.desktop_estimates);
 
   if (parsed.target != null)
   {
@@ -6038,6 +6098,7 @@ function applyMergeImport()
   let pantry_keys = keyedArraySet(g_scoop_items);
 
   if (!parsed) return;
+  restoreBodyCompBackup(parsed.desktop_estimates);
 
   mergeLeanMassDates(parsed.lean_mass_by_date);
   mergeHeight(parsed.height);
@@ -6366,6 +6427,27 @@ function validBodyCompDailyTotals(totals)
     && Number.isFinite(Date.parse(totals.first_date)) && Number.isFinite(Date.parse(totals.updated_at));
 }
 
+function saveBodyCompDailyTotals(totals)
+{
+  if (!validBodyCompDailyTotals(totals)) return false;
+  if (g_body_comp_daily_totals && Date.parse(totals.updated_at) <= Date.parse(g_body_comp_daily_totals.updated_at)) return false;
+  g_body_comp_daily_totals = totals;
+  saveLocalText(BODY_COMP_DAILY_CACHE_KEY, JSON.stringify(totals));
+  return true;
+}
+
+function restoreBodyCompBackup(backup)
+{
+  if (!backup || typeof backup != 'object') return;
+  saveBodyCompDailyTotals(backup.daily_totals);
+  if (!backup.model_date || !backup.model_snapshot) return;
+  if (!g_body_comp_history) g_body_comp_history = {};
+  if (mergeBodyCompEstimateHistory({[backup.model_date]:backup.model_snapshot}))
+  {
+    saveLocalText(BODY_COMP_HISTORY_KEY, JSON.stringify(g_body_comp_history));
+  }
+}
+
 function requestBodyCompDailyTotals()
 {
   let request = new XMLHttpRequest();
@@ -6376,11 +6458,7 @@ function requestBodyCompDailyTotals()
   {
     g_body_comp_daily_request_pending = false;
     if (request.status != 200 || !request.response) return;
-    let totals = parseOptionalJson(request.response.value);
-    if (!validBodyCompDailyTotals(totals)) return;
-    if (g_body_comp_daily_totals && Date.parse(totals.updated_at) <= Date.parse(g_body_comp_daily_totals.updated_at)) return;
-    g_body_comp_daily_totals = totals;
-    saveLocalText(BODY_COMP_DAILY_CACHE_KEY, JSON.stringify(totals));
+    if (!saveBodyCompDailyTotals(parseOptionalJson(request.response.value))) return;
     refreshNutritionSummary();
     refreshMassBurnEstimates();
   };
@@ -7627,7 +7705,7 @@ function renderTargetRow()
     <label>g/day <span class="protein-target-control">
       <input type="text" inputmode="decimal" id="target-input"
           class="${g_target_manual ? 'manual-target' : ''}"
-          value="${g_target_raw}">
+          value="${esc(g_target_raw)}">
         <span id="target-protein-ratio" class="protein-target-ratio">
           ${proteinTargetRatioText()}
         </span>
@@ -7911,7 +7989,7 @@ function renderTrendsEstimates()
         <dt>Lean mass</dt><dd>${lean_text}</dd>
         <dt>Estimated fat mass</dt><dd>${fat_text}</dd>
         <dt>FMI</dt><dd>${fmt2(projection.fat/(height_m*height_m))}</dd>
-        <dt>Height</dt><dd class="trends-height">${g_height.cm} cm</dd>
+        <dt>Height</dt><dd class="trends-height">${esc(g_height.cm)} cm</dd>
       </dl>
     </section>
 
@@ -7938,8 +8016,8 @@ function renderTrendsSection()
   if (g_admin_mode)
   {
     h += `<div class="trends-settings">
-      <label for="lean-mass-input">Lean kg (from ${esc(g_view_date)})<input type="text" inputmode="decimal" id="lean-mass-input" value="${lean != null ? lean : ''}"></label>
-      <label for="height-input">Height (cm)<input type="text" inputmode="decimal" id="height-input" value="${g_height.cm != null ? g_height.cm : ''}"></label>
+      <label for="lean-mass-input">Lean kg (from ${esc(g_view_date)})<input type="text" inputmode="decimal" id="lean-mass-input" value="${esc(lean ?? '')}"></label>
+      <label for="height-input">Height (cm)<input type="text" inputmode="decimal" id="height-input" value="${esc(g_height.cm ?? '')}"></label>
       <p class="note">Lean mass carries forward until the next dated estimate. Clear the field to remove the estimate on this date and use the preceding one.</p>
     </div>`;
   }
@@ -9797,6 +9875,7 @@ function renderScoopSection()
   {
     let diary_on = g_export_fmt == 'diary' ? ' on' : '';
     let tsv_on = g_export_fmt == 'tsv' ? ' on' : '';
+    let json_on = g_export_fmt == 'json' ? ' on' : '';
     let bodyweight_kcal_csv_on = g_export_fmt == 'bodyweight_kcal_csv' ? ' on' : '';
     let export_text = esc(buildCurrentExportText());
     let copy_status = g_copy_status ? `<span class="fetchstatus" style="padding:6px 0 0">${esc(g_copy_status)}</span>` : '';
@@ -9806,6 +9885,7 @@ function renderScoopSection()
         <button class="smallbtn${diary_on}" data-a="export-fmt" data-f="diary">diary (text)</button>
         <button class="smallbtn${bodyweight_kcal_csv_on}" data-a="export-fmt" data-f="bodyweight_kcal_csv">bodymass/kcal (csv)</button>
         <button class="smallbtn${tsv_on}" data-a="export-fmt" data-f="tsv">full backup (tsv)</button>
+        <button class="smallbtn${json_on}" data-a="export-fmt" data-f="json">full backup (json)</button>
       </div>
       <textarea class="exp-out" readonly spellcheck="false">${export_text}</textarea>
       <div class="btnrow2">
@@ -9819,9 +9899,9 @@ function renderScoopSection()
   if (g_import_open)
   {
     h += `<div class="exportbox">
-      <div class="hint" style="margin-top:0">Restore a "full backup (tsv)" export from another machine. Merge keeps current data and adds anything missing; replace makes the backup authoritative.</div>
-      <input type="file" accept=".tsv,text/tab-separated-values,text/plain" data-a="import-file">
-      <textarea class="exp-out" placeholder="…or paste exported TSV here" data-field="import-text">${esc(g_import_text)}</textarea>
+      <div class="hint" style="margin-top:0">Restore a full backup (JSON or TSV). Merge adds missing log data. Replace makes the backup authoritative for the log. Both keep the newest desktop estimates available.</div>
+      <input type="file" accept=".json,.tsv,application/json,text/tab-separated-values,text/plain" data-a="import-file">
+      <textarea class="exp-out" placeholder="…or paste exported JSON or TSV here" data-field="import-text">${esc(g_import_text)}</textarea>
       <div class="btnrow2">
         <button class="smallbtn" data-a="import-parse">check</button>`;
 
@@ -10925,6 +11005,7 @@ document.addEventListener('click', function(ev)
         }
         downloadText('protein-loadout-export-' + todayISO() + '.tsv', 'text/tab-separated-values', result.text);
       }
+      else if (g_export_fmt == 'json') downloadText('protein-loadout-export-' + todayISO() + '.json', 'application/json', buildExportJSON());
       else if (g_export_fmt == 'bodyweight_kcal_csv') downloadText('protein-bodyweight-kcal-' + todayISO() + '.csv', 'text/csv', buildBodyweightKcalCSV());
       else downloadText('protein-loadout-export-' + todayISO() + '.txt', 'text/plain', buildDiaryText());
       return;

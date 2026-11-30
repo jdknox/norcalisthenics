@@ -232,6 +232,32 @@ def main(chrome):
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopStyle') == 'dashed'
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopColor') == 'rgb(203, 187, 127)'
     assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="export-toggle"]').click();
+      document.querySelector('[data-a="export-fmt"][data-f="json"]').click();
+      let json_backup = document.querySelector('.exp-out').value;
+      document.querySelector('[data-a="export-fmt"][data-f="tsv"]').click();
+      let tsv_backup = document.querySelector('.exp-out').value;
+      let backup_payload = JSON.parse(json_backup);
+      backup_payload.daily_activity[todayISO()].training_minutes == 0 &&
+      backup_payload.desktop_estimates.daily_totals.maintenance_kcal[1] == 2100 &&
+      backup_payload.desktop_estimates.model_date == todayISO() &&
+      backup_payload.desktop_estimates.model_snapshot.maintenance_kcal.value == 2400 &&
+      JSON.stringify(parseBackupTSV(tsv_backup).payload.desktop_estimates) == JSON.stringify(backup_payload.desktop_estimates);''')
+    assert evaluate(browser, session, '''for (let backup_text of [json_backup, tsv_backup])
+      {
+        g_body_comp_history = {};
+        g_body_comp_daily_totals = null;
+        saveLocalText(BODY_COMP_HISTORY_KEY, null);
+        saveLocalText(BODY_COMP_DAILY_CACHE_KEY, null);
+        g_import_text = backup_text;
+        parseImportText();
+        if (!g_import_pending) throw Error('could not parse full backup');
+        applyMergeImport();
+        if (readLocalJson(BODY_COMP_DAILY_CACHE_KEY).maintenance_kcal[1] != 2100) throw Error('missing restored maintenance');
+        if (historicalBurnKcalText(shiftDateISO(todayISO(), -1)) != '2207') throw Error('missing restored historical burn');
+        if (readLocalJson(BODY_COMP_HISTORY_KEY)[todayISO()].maintenance_kcal.value != 2400) throw Error('missing restored model');
+      }
+      document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();

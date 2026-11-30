@@ -481,7 +481,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .tagsuggestitem:hover{background:var(--orange);color:var(--orange-ink)}
 .btnrow2{display:flex;gap:8px;margin:12px 0 16px;flex-wrap:wrap;align-items:center}
 .exportbox{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:12px;margin-bottom:16px}
-.exp-tabs{display:flex;gap:6px;margin-bottom:10px}
+.exp-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .exp-tabs .smallbtn.on{background:var(--green);color:#132014;border-color:var(--green);font-weight:666}
 .exp-out{width:100%;min-height:220px;font-family:var(--mono);font-size:12px;line-height:1.5;color:#aaa;background:#12100f;border-color:var(--line);white-space:pre;overflow:auto}
 .startup-error{border:1px solid var(--red);border-radius:6px;background:var(--panel);padding:14px;margin-top:16px}
