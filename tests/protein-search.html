@@ -119,7 +119,14 @@ function deleteCharacter()
   search.setRangeText('', 2, 4, 'start');
   search.dispatchEvent(new app_window.InputEvent('input', {bubbles:true, inputType:'deleteContentBackward'}));
   check(search.isConnected && search.value == 'abef' && search.selectionStart == 2 && search.selectionEnd == 2, 'deleting a selection preserves the editor and caret');
-  document.getElementById('result').textContent = 'PASS: repeated deletion to empty, input identity, focus, caret, composition, matching, ranking, paste, and unrelated controls';
+  let clear = app_document.getElementById('scoop-search-clear');
+  check(!clear.disabled, 'clear is enabled for a query');
+  updateSearch('egg');
+  clear.click();
+  check(search.value == '' && evaluate('g_scoop_search_raw') == '', 'clear resets search');
+  check(app_document.activeElement != search && search.isConnected, 'clear leaves the search field unfocused and attached');
+  check(clear.disabled && results.querySelector('.searchmatch') == null, 'clear resets matches and disables the button');
+  document.getElementById('result').textContent = 'PASS: repeated deletion to empty, input identity, focus, caret, composition, matching, ranking, paste, clear, and unrelated controls';
 }
 </script>
 </html>

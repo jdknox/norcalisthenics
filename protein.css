@@ -240,15 +240,19 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .datejumpbtn[data-dir="back"]::before{content:'‹';font-size:1em;margin-left:-5px}
 .datejumpbtn[data-dir="fwd"]::after  {content:'›';font-size:1em;margin-right:-5px}
 .tagfilterbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
-.scoopsearch{margin:0 0 10px}
+.scoopsearch{display:flex;align-items:center;gap:6px;margin:0 0 10px}
 .scoopsearch input {
   width: 100%;
+  min-width: 0;
   font-family: var(--mono);
   font-size: 12px;
   background: var(--line);
   border-color: var(--search-hi);
   color: var(--search-hi)
 }
+#scoop-search::-webkit-search-cancel-button{display:none}
+.scoopsearch .editbtn{flex:none;min-width:32px;min-height:32px}
+.scoopsearch .editbtn:disabled{opacity:.4;cursor:default}
 .scooprow.searchmatch td{background:#2a281f}
 .groupheader.searchmatch td{background:#2d3023}
 .searchmatch .foodname,.searchmatch .grouptoggle{color:var(--search-hi)}
@@ -382,7 +386,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .measurestack span{display:block}
 .editbtn{font-size:11px;color:var(--faint);background:none;border:none;cursor:pointer;padding:0 2px;vertical-align:middle}
 .editbtn:hover{color:var(--text)}
-.editbtn[data-a="recipe-amount-edit"],.editbtn[data-a="recipe-field-clear"]{color:var(--search-hi)}
+.editbtn[data-a="recipe-amount-edit"],.editbtn[data-a="recipe-field-clear"],.editbtn[data-a="scoop-search-clear"]{color:var(--search-hi)}
 .favoritebtn{font-size:19px;line-height:1;min-width:36px;min-height:36px;margin-right:3px;padding:4px;color:var(--faint);background:none;border:1px solid transparent;border-radius:4px;cursor:pointer;vertical-align:middle}
 .favoritebtn[aria-pressed="true"]{color:var(--orange)}
 .favoritebtn:focus-visible{outline:2px solid var(--orange);outline-offset:1px}

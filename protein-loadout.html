@@ -9650,6 +9650,8 @@ function renderScoopSearch()
 
   h += `<div class="scoopsearch">
     <input id="scoop-search" type="search" autocomplete="off" placeholder="search pantry" value="${esc(g_scoop_search_raw)}">
+    <button type="button" class="editbtn" id="scoop-search-clear" data-a="scoop-search-clear"
+      title="Clear pantry search" aria-label="Clear pantry search"${g_scoop_search_raw ? '' : ' disabled'}>⌫</button>
   </div>`;
 
   return h;
@@ -10165,6 +10167,7 @@ document.addEventListener('input', function(ev)
   if (target.id == 'scoop-search')
   {
     g_scoop_search_raw = target.value;
+    document.getElementById('scoop-search-clear').disabled = g_scoop_search_raw == '';
     // Keep the native editor attached so held backspace and composition continue.
     let items = document.getElementById('pantry-items');
     items.innerHTML = renderGroupedItems(viewDateIsEditable()) + renderArchivedItems();
@@ -10708,6 +10711,13 @@ document.addEventListener('click', function(ev)
         g_temporary_meals.splice(index, 1);
         render();
       }
+      return;
+
+    case 'scoop-search-clear':
+      let search_input = document.getElementById('scoop-search');
+      search_input.value = '';
+      search_input.blur();
+      search_input.dispatchEvent(new Event('input', {bubbles:true}));
       return;
 
     case 'scoop-add':
