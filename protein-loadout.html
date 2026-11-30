@@ -1614,15 +1614,24 @@ function dailyActivityFromValue(source)
   {
     let minutes = source.training_minutes;
     if (minutes == null) activity.training_minutes = null;
-    else if (Number.isFinite(minutes) && minutes >= 0) activity.training_minutes = Math.round(minutes*2)/2;
+    else if (Number.isFinite(minutes) && minutes >= 0) activity.training_minutes = roundTrainingMinutes(minutes);
   }
-  let adjustment = source.steps_burn_adjustment;
-  if (adjustment && typeof adjustment.source_updated_at == 'string'
-      && (adjustment.baseline_steps == null || Number.isFinite(adjustment.baseline_steps)))
-  {
-    activity.steps_burn_adjustment = adjustment;
-  }
+  if (validHistoricalBurnAdjustment(source.steps_burn_adjustment, 'baseline_steps'))
+    activity.steps_burn_adjustment = source.steps_burn_adjustment;
+  if (validHistoricalBurnAdjustment(source.training_burn_adjustment, 'baseline_minutes'))
+    activity.training_burn_adjustment = source.training_burn_adjustment;
   return activity;
+}
+
+function roundTrainingMinutes(minutes)
+{
+  return Math.round(minutes*2)/2;
+}
+
+function validHistoricalBurnAdjustment(adjustment, baseline_field)
+{
+  return adjustment && typeof adjustment.source_updated_at == 'string'
+    && (adjustment[baseline_field] == null || Number.isFinite(adjustment[baseline_field]));
 }
 
 function dailyActivityHasData(activity)
@@ -1640,6 +1649,7 @@ function setDailyActivityField(date, field, value_text)
   let value = String(value_text == null ? '' : value_text).trim();
   let activity = dailyActivityForDate(date);
   let previous_steps = loggedDailyActivityValue(activity, 'steps');
+  let previous_training = activity.training_minutes ?? 0;
   let num;
 
   if (!viewDateIsEditable()) return;
@@ -1672,7 +1682,7 @@ function setDailyActivityField(date, field, value_text)
         activity[field] = Math.round(num);
         break;
       case 'training_minutes':
-        activity[field] = num;
+        activity[field] = roundTrainingMinutes(num);
         break;
       case 'ebike_km':
         activity[field] = Math.round(num*100)/100;
@@ -1683,7 +1693,16 @@ function setDailyActivityField(date, field, value_text)
   }
 
   if (field == 'steps' || field == 'ebike_minutes') activity[field + '_entered'] = value != '';
-  if (field == 'steps') recordHistoricalStepEdit(date, activity, previous_steps);
+  if (field == 'steps')
+  {
+    recordHistoricalActivityEdit(date, activity, 'steps_burn_adjustment', 'baseline_steps',
+      previous_steps, loggedDailyActivityValue(activity, 'steps'));
+  }
+  if (field == 'training_minutes')
+  {
+    recordHistoricalActivityEdit(date, activity, 'training_burn_adjustment', 'baseline_minutes',
+      previous_training, activity.training_minutes ?? 0);
+  }
   setDailyActivityRecord(date, activity);
   g_daily_activity_dirty_dates[date] = true;
   refreshDailyActivitySummary();
@@ -1722,7 +1741,7 @@ function setDailyActivityRecord(date, activity)
   // Keep an explicit clear so it can reach the Pi even after an offline reload.
   if (dailyActivityHasData(clean) || Object.hasOwn(clean, 'training_minutes')
       || Object.hasOwn(clean, 'steps_entered') || Object.hasOwn(clean, 'ebike_minutes_entered')
-      || clean.steps_burn_adjustment)
+      || clean.steps_burn_adjustment || clean.training_burn_adjustment)
   {
     g_daily_activity[date] = clean;
   }
@@ -1736,15 +1755,15 @@ function loggedDailyActivityValue(activity, field)
   return null;
 }
 
-function recordHistoricalStepEdit(date, activity, previous_steps)
+function recordHistoricalActivityEdit(date, activity, adjustment_field, baseline_field, before, after)
 {
   let totals = g_body_comp_daily_totals;
-  if (!totals || desktopBurnKcalForDate(date) == null || loggedDailyActivityValue(activity, 'steps') == previous_steps) return;
-  if (activity.steps_burn_adjustment?.source_updated_at == totals.updated_at) return;
+  if (before == after || !totals || desktopBurnKcalForDate(date) == null) return;
+  if (activity[adjustment_field]?.source_updated_at == totals.updated_at) return;
 
-  activity.steps_burn_adjustment =
+  activity[adjustment_field] =
   {
-    baseline_steps:previous_steps,
+    [baseline_field]:before,
     source_updated_at:totals.updated_at
   };
 }
@@ -1756,10 +1775,19 @@ function replaceDailyActivityDates(remote_activity, mark_dirty, preserve_missing
   for (let date in remote_activity)
   {
     let activity = remote_activity[date];
-    if (preserve_missing_training && dailyActivityFromValue(activity).training_minutes == null)
+    if (preserve_missing_training && dailyActivityFromValue(activity).training_minutes == null
+        && !validHistoricalBurnAdjustment(activity?.training_burn_adjustment, 'baseline_minutes'))
     {
-      let minutes = dailyActivityForDate(date).training_minutes;
-      if (minutes != null) activity = { ...activity, training_minutes:minutes };
+      let current = dailyActivityForDate(date);
+      if (current.training_minutes != null || current.training_burn_adjustment)
+      {
+        activity =
+        {
+          ...activity,
+          training_minutes:current.training_minutes,
+          training_burn_adjustment:current.training_burn_adjustment
+        };
+      }
     }
     setDailyActivityRecord(date, activity);
     if (mark_dirty) g_daily_activity_dirty_dates[date] = true;
@@ -4707,14 +4735,16 @@ function buildBackupTSV()
     pushBackupTsvRow(lines, [key, backupTsvBool(g_collapsed_groups[key])], state);
   }
 
-  pushBackupTsvSection(lines, 'daily_activity', ['date', 'steps', 'ebike_minutes', 'ebike_km', 'training_minutes', 'steps_burn_adjustment'], state);
+  pushBackupTsvSection(lines, 'daily_activity', ['date', 'steps', 'ebike_minutes', 'ebike_km', 'training_minutes',
+    'steps_burn_adjustment', 'training_burn_adjustment'], state);
   for (let date in g_daily_activity)
   {
     let activity = dailyActivityForDate(date);
-    if (!dailyActivityHasData(activity) && !activity.steps_burn_adjustment) continue;
+    if (!dailyActivityHasData(activity) && !activity.steps_burn_adjustment && !activity.training_burn_adjustment) continue;
     pushBackupTsvRow(lines, [date, loggedDailyActivityValue(activity, 'steps'),
       loggedDailyActivityValue(activity, 'ebike_minutes'), activity.ebike_km || '', activity.training_minutes,
-      activity.steps_burn_adjustment ? JSON.stringify(activity.steps_burn_adjustment) : ''], state);
+      activity.steps_burn_adjustment ? JSON.stringify(activity.steps_burn_adjustment) : '',
+      activity.training_burn_adjustment ? JSON.stringify(activity.training_burn_adjustment) : ''], state);
   }
 
   pushBackupTsvSection(lines, 'favorites', ['item_key', 'favorite', 'updated_at'], state);
@@ -5429,10 +5459,11 @@ function parseBackupTSV(text)
       setIfNumber(activity, 'ebike_km', row.ebike_km);
       setIfNumber(activity, 'training_minutes', row.training_minutes);
       if (row.steps_burn_adjustment) activity.steps_burn_adjustment = parseOptionalJson(row.steps_burn_adjustment);
+      if (row.training_burn_adjustment) activity.training_burn_adjustment = parseOptionalJson(row.training_burn_adjustment);
       if (activity.steps == 0) activity.steps_entered = true;
       if (activity.ebike_minutes == 0) activity.ebike_minutes_entered = true;
 
-      if (row.date && (dailyActivityHasData(activity) || activity.steps_burn_adjustment))
+      if (row.date && (dailyActivityHasData(activity) || activity.steps_burn_adjustment || activity.training_burn_adjustment))
       {
         payload.daily_activity[row.date] = activity;
       }
@@ -5754,8 +5785,9 @@ function importTrainingChangeStats(import_activity, replace)
   for (let date of dates)
   {
     let before = dailyActivityForDate(date).training_minutes;
-    let after = dailyActivityFromValue(import_activity[date]).training_minutes;
-    if (!replace && after == null) after = before;
+    let incoming = dailyActivityFromValue(import_activity[date]);
+    let after = incoming.training_minutes;
+    if (!replace && after == null && !incoming.training_burn_adjustment) after = before;
     if (after != null) ++result.total;
     if (before == after) continue;
     if (before == null) ++result.added;
@@ -7950,7 +7982,7 @@ function desktopBurnKcalForDate(date)
   return Number.isFinite(burn) && burn >= 0 ? burn : null;
 }
 
-function historicalStepModel(totals)
+function historicalBurnModel(totals)
 {
   let timestamp = Date.parse(totals.updated_at);
   let closest = null;
@@ -7972,15 +8004,28 @@ function historicalBurnKcal(date)
   if (burn == null) return null;
 
   let activity = dailyActivityForDate(date);
-  let adjustment = activity.steps_burn_adjustment;
+  let steps_edit = activity.steps_burn_adjustment;
+  let training_edit = activity.training_burn_adjustment;
   let totals = g_body_comp_daily_totals;
-  if (!adjustment || adjustment.source_updated_at != totals.updated_at) return burn;
+  let steps_changed = steps_edit?.source_updated_at == totals.updated_at;
+  let training_changed = training_edit?.source_updated_at == totals.updated_at;
+  if (!steps_changed && !training_changed) return burn;
 
-  let model = historicalStepModel(totals);
+  let model = historicalBurnModel(totals);
   if (!model) return burn;
-  let steps = loggedDailyActivityValue(activity, 'steps') ?? model.averages.steps;
-  let baseline_steps = adjustment.baseline_steps ?? model.averages.steps;
-  return Math.max(0, burn + model.kcal_per_1000_steps.value*(steps - baseline_steps)/1000);
+  if (steps_changed)
+  {
+    let steps = loggedDailyActivityValue(activity, 'steps') ?? model.averages.steps;
+    let baseline_steps = steps_edit.baseline_steps ?? model.averages.steps;
+    burn += model.kcal_per_1000_steps.value*(steps - baseline_steps)/1000;
+  }
+  if (training_changed)
+  {
+    let minutes = activity.training_minutes ?? 0;
+    let baseline_minutes = training_edit.baseline_minutes ?? 0;
+    burn += model.training_kcal_per_min.value*(minutes - baseline_minutes);
+  }
+  return Math.max(0, burn);
 }
 
 function historicalBurnKcalText(date)
@@ -8030,7 +8075,7 @@ function renderBodyCompDayEstimate(totals)
   {
     let burn = historicalBurnKcal(g_view_date);
     let burn_text = burn == null ? '—' : formatPantryEstimatedBurn(burn);
-    return `<div class="body-comp-day-estimate" title="Desktop estimate with any step edits for this date">Estimated burn <span class="trends-kcal">${burn_text}</span>${historicalFatChangeSuffix(g_view_date)}</div>`;
+    return `<div class="body-comp-day-estimate" title="Desktop estimate with any step or training edits for this date">Estimated burn <span class="trends-kcal">${burn_text}</span>${historicalFatChangeSuffix(g_view_date)}</div>`;
   }
   let estimates = bodyCompEstimateForDate(g_view_date);
   if (!estimates) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Estimated burn —</div>';
@@ -8433,7 +8478,7 @@ function renderMassSummary()
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
-    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step edits for this date'}">est. burn (kcal)</div>
+    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn (kcal)</div>
       <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
   </div>`;
 
