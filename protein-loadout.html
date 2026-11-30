@@ -126,8 +126,11 @@ let g_unsynced_key = g_storage_key + ':unsynced';
 const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
 const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
 const BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1';
+const BODY_COMP_DAILY_CACHE_KEY = 'body-comp-daily-totals:v1';
 let g_body_comp_history = null;
 let g_body_comp_request_pending = false;
+let g_body_comp_daily_totals = null;
+let g_body_comp_daily_request_pending = false;
 
 let g_foods = [
   { key:'egg',          name:'Egg',                     kind:'unit', unit_grams:50,  unit_protein:6,  daily:2,   price:null, package_units:12 },
@@ -3477,8 +3480,8 @@ function refreshRecipeDisplays()
 
 function scrollBelowTabs(node)
 {
-  let tabs = document.querySelector('.apptabs');
-  let offset = tabs.offsetHeight + parseFloat(getComputedStyle(tabs).top) + 8;
+  let navigation = document.querySelector('.app-navigation');
+  let offset = navigation.offsetHeight + parseFloat(getComputedStyle(navigation).top) + 8;
   window.scrollTo({top:window.scrollY + node.getBoundingClientRect().top - offset, behavior:'instant'});
 }
 
@@ -6321,6 +6324,20 @@ function bodyCompEstimateForDate(date)
   return latest_date ? g_body_comp_history[latest_date] : null;
 }
 
+function mergeLatestBodyCompEstimate(estimates)
+{
+  if (!validBodyCompEstimates(estimates)) return false;
+  let formatter = new Intl.DateTimeFormat('sv-SE',
+  {
+    timeZone:'America/Mexico_City',
+    year:'numeric',
+    month:'2-digit',
+    day:'2-digit'
+  });
+  let date = formatter.format(Date.parse(estimates.updated_at));
+  return mergeBodyCompEstimateHistory({[date]:estimates});
+}
+
 function refreshBodyCompEstimates()
 {
   if (!g_body_comp_history)
@@ -6328,42 +6345,74 @@ function refreshBodyCompEstimates()
     g_body_comp_history = {};
     let saved_history = readLocalJson(BODY_COMP_HISTORY_KEY);
     mergeBodyCompEstimateHistory(saved_history);
-    if (!saved_history)
-    {
-      let saved = readLocalJson(BODY_COMP_ESTIMATES_KEY);
-      if (validBodyCompEstimates(saved))
-      {
-        let formatter = new Intl.DateTimeFormat('sv-SE',
-        {
-          timeZone:'America/Mexico_City',
-          year:'numeric',
-          month:'2-digit',
-          day:'2-digit'
-        });
-        let date = formatter.format(Date.parse(saved.updated_at));
-        g_body_comp_history[date] = saved;
-      }
-    }
+    if (!saved_history) mergeLatestBodyCompEstimate(readLocalJson(BODY_COMP_ESTIMATES_KEY));
+    let saved_daily_totals = readLocalJson(BODY_COMP_DAILY_CACHE_KEY);
+    if (validBodyCompDailyTotals(saved_daily_totals)) g_body_comp_daily_totals = saved_daily_totals;
   }
-  if (!navigator.onLine || g_body_comp_request_pending) return;
+  if (!navigator.onLine) return;
 
+  if (!g_body_comp_request_pending)
+  {
+    g_body_comp_request_pending = true;
+    requestBodyCompEstimates(true);
+  }
+  if (!g_body_comp_daily_request_pending) requestBodyCompDailyTotals();
+}
+
+function validBodyCompDailyTotals(totals)
+{
+  return totals && totals.version == 1 && Array.isArray(totals.burn_kcal) && totals.burn_kcal.length > 0
+    && totals.burn_kcal.length == totals.days && /^\d{4}-\d{2}-\d{2}$/.test(totals.first_date)
+    && Number.isFinite(Date.parse(totals.first_date)) && Number.isFinite(Date.parse(totals.updated_at));
+}
+
+function requestBodyCompDailyTotals()
+{
   let request = new XMLHttpRequest();
-  request.open('GET', '/api/body-comp-estimates/history');
+  request.open('GET', '/api/storage?key=' + encodeURIComponent(BODY_COMP_HISTORY_KEY));
   request.responseType = 'json';
   request.timeout = 10000;
-  request.onload = function receiveBodyCompEstimates()
+  request.onloadend = function receiveBodyCompDailyTotals()
   {
-    if (request.status != 200 || !mergeBodyCompEstimateHistory(request.response)) return;
+    g_body_comp_daily_request_pending = false;
+    if (request.status != 200 || !request.response) return;
+    let totals = parseOptionalJson(request.response.value);
+    if (!validBodyCompDailyTotals(totals)) return;
+    if (g_body_comp_daily_totals && Date.parse(totals.updated_at) <= Date.parse(g_body_comp_daily_totals.updated_at)) return;
+    g_body_comp_daily_totals = totals;
+    saveLocalText(BODY_COMP_DAILY_CACHE_KEY, JSON.stringify(totals));
+    refreshNutritionSummary();
+    refreshMassBurnEstimates();
+  };
+  g_body_comp_daily_request_pending = true;
+  request.send();
+}
+
+function requestBodyCompEstimates(use_history)
+{
+  let request = new XMLHttpRequest();
+  let url = use_history ? '/api/body-comp-estimates/history' : '/api/storage?key=' + encodeURIComponent(BODY_COMP_ESTIMATES_KEY);
+  request.open('GET', url);
+  request.responseType = 'json';
+  request.timeout = 10000;
+  request.onloadend = function receiveBodyCompEstimates()
+  {
+    if (use_history && request.status == 404)
+    {
+      requestBodyCompEstimates(false);
+      return;
+    }
+    g_body_comp_request_pending = false;
+    if (request.status != 200 || !request.response) return;
+    let changed = use_history
+      ? mergeBodyCompEstimateHistory(request.response)
+      : mergeLatestBodyCompEstimate(parseOptionalJson(request.response.value));
+    if (!changed) return;
     saveLocalText(BODY_COMP_HISTORY_KEY, JSON.stringify(g_body_comp_history));
     refreshNutritionSummary();
     refreshMassBurnEstimates();
     refreshTrendsEstimates();
   };
-  request.onloadend = function finishBodyCompRequest()
-  {
-    g_body_comp_request_pending = false;
-  };
-  g_body_comp_request_pending = true;
   request.send();
 }
 
@@ -7530,13 +7579,42 @@ function renderTabBar()
   let trends_on = g_active_tab == 'trends' ? ' on' : '';
   let mass_on = g_active_tab == 'mass' ? ' on' : '';
 
-  h += `<div id="tab-top" aria-hidden="true"></div><div class="apptabs">
+  h += `<div id="tab-top" aria-hidden="true"></div><div class="app-navigation"><div class="apptabs">
     <button class="tabbtn${pantry_on}" data-a="tab-open" data-tab="pantry">pantry log</button>
     <button class="tabbtn${mass_on}" data-a="tab-open" data-tab="mass">hydration &amp; mass balance</button>
     <button class="tabbtn${trends_on}" data-a="tab-open" data-tab="trends">trends &amp; estimates</button>
-  </div>`;
+  </div>${renderDateControls()}</div>`;
 
   return h;
+}
+
+function renderDateControls()
+{
+  if (g_active_tab == 'loadout') return '';
+  let is_pantry = g_active_tab == 'pantry';
+  let is_today = g_view_date == todayISO();
+  let next_disabled = g_view_date >= todayISO() ? ' disabled' : '';
+  let arrows = `
+    <button class="smallbtn" data-a="date-prev" aria-label="Previous day">${is_pantry ? '‹' : '←'}</button>
+    <span class="datelabel">${esc(g_view_date)}</span>
+    <button class="smallbtn" data-a="date-next" aria-label="Next day"${next_disabled}>${is_pantry ? '›' : '→'}</button>`;
+
+  let h = '<div class="dateblock"><div class="datenav">';
+  if (g_active_tab == 'trends') h += arrows;
+  else
+  {
+    let weekday = weekdayNameForDate(g_view_date);
+    let today_text = is_pantry && is_today ? ' · today' : '';
+    h += `<span class="datecore">
+      <span class="dateweekday">${esc(weekday)}${today_text}</span>
+      <span class="datecore-nav">${arrows}</span>
+    </span>`;
+  }
+  if (!is_pantry || !is_today)
+  {
+    h += `<button class="smallbtn" data-a="date-today">${is_pantry ? 'back to today' : 'today'}</button>`;
+  }
+  return h + '</div>' + renderDateJumpButtons() + '</div>';
 }
 
 function renderTargetRow()
@@ -7711,12 +7789,27 @@ function formatEstimatedBurn(burn_kcal)
   return fmt_1(burn_kcal - 10);
 }
 
+function historicalBurnKcalText(date)
+{
+  let totals = g_body_comp_daily_totals;
+  if (!totals || date >= todayISO()) return '—';
+  let days_since_start = (Date.parse(date) - Date.parse(totals.first_date))/86400000;
+  let burn = totals.burn_kcal[days_since_start];
+  return Number.isFinite(burn) && burn >= 0 ? fmt0(burn) : '—';
+}
+
 function renderBodyCompDayEstimate(totals)
 {
+  if (g_view_date != todayISO())
+  {
+    return `<div class="body-comp-day-estimate" title="Saved desktop estimate for this date">Estimated burn <span class="trends-kcal">${historicalBurnKcalText(g_view_date)}</span></div>`;
+  }
   let estimates = bodyCompEstimateForDate(g_view_date);
-  if (!estimates || g_view_date != todayISO()) return '';
+  if (!estimates) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Estimated burn —</div>';
 
   let result = bodyCompBurnForDate(g_view_date, estimates);
+  let burn_text = `Estimated burn <span class="trends-kcal">${formatEstimatedBurn(result.burn_kcal)}</span>`;
+
   let remaining = Math.max(0, result.burn_kcal - g_cut_kcal) - totals.kcal;
   let balance_text = remaining < 0 ? 'over' : 'left w/cut';
   let activity_text = result.used_averages ? ' · Includes projected steps' : '';
@@ -7725,7 +7818,7 @@ function renderBodyCompDayEstimate(totals)
   return `<div class="body-comp-day-estimate">
     <strong>
       <span class="trends-kcal">${fmt_1(Math.abs(remaining) - 10)}</span> ${balance_text}</strong>
-      · Estimated burn <span class="trends-kcal">${formatEstimatedBurn(result.burn_kcal)}</span>
+      · ${burn_text}
     </div>`;
     // <small>${bodyCompDataDateText(estimates)}${activity_text}<br>${mass_text}</small>
 }
@@ -7841,12 +7934,7 @@ function refreshTrendsEstimates()
 function renderTrendsSection()
 {
   let lean = leanMassForDate(g_view_date);
-  let h = `<div class="dateblock"><div class="datenav">
-    <button class="smallbtn" data-a="date-prev" aria-label="Previous day">←</button>
-    <span class="datelabel">${esc(g_view_date)}</span>
-    <button class="smallbtn" data-a="date-next" aria-label="Next day"${g_view_date >= todayISO() ? ' disabled' : ''}>→</button>
-    <button class="smallbtn" data-a="date-today">today</button>
-    </div>${renderDateJumpButtons()}</div>`;
+  let h = '';
   if (g_admin_mode)
   {
     h += `<div class="trends-settings">
@@ -8067,6 +8155,7 @@ function renderMassEntryDraft()
 
 function massBurnKcalText(date)
 {
+  if (date != todayISO()) return historicalBurnKcalText(date);
   let estimates = bodyCompEstimateForDate(date);
   if (!estimates) return '—';
   return formatEstimatedBurn(bodyCompBurnForDate(date, estimates).burn_kcal);
@@ -8108,7 +8197,7 @@ function renderMassSummary()
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
-    <div class="cell"><div class="lab" title="Uses activity for this date and the newest model saved on or before it">est. burn (kcal)</div>
+    <div class="cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Saved desktop estimate for this date'}">est. burn (kcal)</div>
       <div class="val"><span class="trends-kcal" data-mass-burn-date="${esc(g_view_date)}">${massBurnKcalText(g_view_date)}</span></div></div>
   </div>`;
 
@@ -8397,22 +8486,6 @@ function renderMassExportPanel()
 function renderMassSection()
 {
   let h = '';
-  let weekday = weekdayNameForDate(g_view_date);
-
-  h += `<div class="dateblock mass-dateblock">
-    <div class="datenav">
-      <span class="datecore">
-        <span class="dateweekday">${esc(weekday)}</span>
-        <span class="datecore-nav">
-          <button class="smallbtn" data-a="date-prev">←</button>
-          <span class="datelabel">${esc(g_view_date)}</span>
-          <button class="smallbtn" data-a="date-next"${g_view_date >= todayISO() ? ' disabled' : ''}>→</button>
-        </span>
-      </span>
-      <button class="smallbtn" data-a="date-today">today</button>
-    </div>
-    ${renderDateJumpButtons()}
-  </div>`;
 
   h += renderMassQuickActions();
   h += renderDailyActivityControls();
@@ -9555,32 +9628,7 @@ function calculateMeanLoggedProtein(start_date, ndays, now = new Date())
 function renderPantryDaySummary()
 {
   let h = '';
-  let is_today = g_view_date == todayISO();
-  let is_editable = viewDateIsEditable();
   let totals = dayTotals(g_view_date);
-  let today_text = is_today ? ' · today' : '';
-  let next_disabled = g_view_date >= todayISO() ? ' disabled' : '';
-  let weekday = weekdayNameForDate(g_view_date);
-
-  h += `<div class="dateblock">
-    <div class="datenav">
-      <span class="datecore">
-        <span class="dateweekday">${esc(weekday)}${today_text}</span>
-        <span class="datecore-nav">
-          <button class="smallbtn" data-a="date-prev">‹</button>
-          <span class="datelabel">${esc(g_view_date)}</span>
-          <button class="smallbtn" data-a="date-next"${next_disabled}>›</button>
-        </span>
-      </span>`;
-
-    if (!is_today)
-    {
-      h += `<button class="smallbtn" data-a="date-today">back to today</button>`;
-    }
-
-  h += `</div>
-  ${renderDateJumpButtons()}
-  </div>`;
 
   h += renderPantryNutritionSummary(totals);
   h += renderProteinKgScale(totals.protein);

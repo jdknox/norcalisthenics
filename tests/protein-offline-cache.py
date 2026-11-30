@@ -22,6 +22,8 @@ def serve(port, directory):
     def getFixture(request):
         if request.path == '/protein-loadout.html?slow':
             time.sleep(2)
+        if request.path == '/api/body-comp-estimates/history' and os.access(directory + '/legacy-estimates', os.F_OK):
+            return request.send_error(404)
         if os.access(directory + '/worker-update', os.F_OK):
             if request.path == '/protein-loadout.html':
                 return request.send_error(503)
@@ -106,16 +108,27 @@ def main(chrome):
     }
     first_estimates = dict(estimates, as_of=first_date, updated_at=first_date + 'T18:00:00Z',
                           maintenance_kcal={'value':2300, 'sd':37})
+    daily_totals = {
+        'version':1, 'model':'steps', 'first_date':first_date, 'as_of':date.isoformat(),
+        'updated_at':estimates['updated_at'], 'days':3, 'burn_kcal':[2015, 2207, 999],
+        'maintenance_kcal':[2100, 2100, 2100], 'burn_sd':[40, 40, 40], 'maintenance_sd':[30, 30, 30]
+    }
     handle = open(fixture.name + '/storage.json', 'w', encoding='utf-8')
-    json.dump({'body-comp-estimates:v1':first_estimates}, handle)
+    json.dump({
+        'body-comp-estimates:v1':first_estimates,
+        'body-comp-estimates-history:v1':{first_date:first_estimates}
+    }, handle)
     handle.close()
     server, port = startServer(0, fixture.name)
     url = f'http://127.0.0.1:{port}/protein-loadout.html'
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
     history_path = '/api/body-comp-estimates/history'
     estimates_path = '/api/storage?key=body-comp-estimates%3Av1'
+    daily_path = '/api/storage?key=body-comp-estimates-history%3Av1'
     connection.request('GET', history_path)
     assert json.load(connection.getresponse()) == {first_date:first_estimates}
+    connection.request('POST', daily_path, json.dumps(daily_totals), {'Content-Type':'application/json'})
+    assert json.load(connection.getresponse())['ok']
     stale_estimates = dict(estimates, updated_at=date.isoformat() + 'T18:00:00Z',
                            maintenance_kcal={'value':2350, 'sd':37})
     for snapshot in [stale_estimates, estimates, stale_estimates]:
@@ -123,7 +136,10 @@ def main(chrome):
         assert json.load(connection.getresponse())['ok']
     connection.request('GET', history_path)
     assert json.load(connection.getresponse()) == {first_date:first_estimates, date.isoformat():estimates}
+    connection.request('GET', daily_path)
+    assert json.loads(json.load(connection.getresponse())['value']) == daily_totals
     connection.close()
+    open(fixture.name + '/legacy-estimates', 'w', encoding='utf-8').close()
     browser = subprocess.Popen([
         'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome,
         '--headless=new', '--disable-gpu', '--no-sandbox', '--remote-debugging-pipe',
@@ -136,12 +152,18 @@ def main(chrome):
     waitFor(browser, session, 'navigator.serviceWorker.controller && document.querySelector(".site-version")')
     version = evaluate(browser, session, 'PROTEIN_VERSION')
     assert evaluate(browser, session, 'localStorage.getItem(PROTEIN_HIGHEST_VERSION_KEY)') == version
-    waitFor(browser, session, 'document.querySelector(".body-comp-day-estimate")')
+    waitFor(browser, session, 'document.querySelector(".body-comp-day-estimate").textContent.includes("Estimated burn 2290")')
+    os.remove(fixture.name + '/legacy-estimates')
+    evaluate(browser, session, 'refreshBodyCompEstimates()')
+    waitFor(browser, session, 'document.querySelector(".body-comp-day-estimate").textContent.includes("Estimated burn 2340")')
+    waitFor(browser, session, 'historicalBurnKcalText(shiftDateISO(todayISO(), -1)) == "2207"')
     assert evaluate(browser, session, '''massBurnKcalText(shiftDateISO(todayISO(), -3)) == '—';''')
     assert evaluate(browser, session, '''let pantry_estimate = document.querySelector('.body-comp-day-estimate');
       let pantry_values = pantry_estimate.querySelectorAll('.trends-kcal');
       pantry_estimate.textContent.trim().endsWith('Estimated burn 2340') && pantry_values.length == 2 &&
       pantry_values[1].textContent == '2340' && getComputedStyle(pantry_values[1]).color != getComputedStyle(pantry_estimate).color;''')
+    assert evaluate(browser, session, '''g_view_date = shiftDateISO(todayISO(), -3); render();
+      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent == 'Estimated burn —';''')
     assert evaluate(browser, session, '''projectedStepsForToday(4000, 10000, new Date(2026, 10, 29, 9)) == 10000 &&
       projectedStepsForToday(4000, 10000, new Date(2026, 10, 29, 16)) == 7000 &&
       projectedStepsForToday(4000, 10000, new Date(2026, 10, 29, 22)) == 4000 &&
@@ -171,13 +193,16 @@ def main(chrome):
       training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
     assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2430';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2220' &&
-      document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2220';''')
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207' &&
+      document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 0 && !readUnsyncedFlag() && g_input_save_timer == null')
     assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 0')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
-      document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
+      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim() == 'Estimated burn 2207';''')
+    evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
       let estimate_details = document.getElementById('trends-estimates').textContent;
       estimate_details.includes('123 /½hr') && estimate_details.includes('50 ± 16 /kstep') &&
@@ -210,7 +235,7 @@ def main(chrome):
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2220';''')
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     evaluate(browser, session, '''let cleared_training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       cleared_training_input.value = '';

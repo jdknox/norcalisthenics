@@ -203,9 +203,10 @@ tfoot td{border-top:2px solid var(--line2);font-family:var(--mono);font-weight:6
 .note{font-size:12px;color:var(--faint);margin-top:-8px;margin-bottom:20px}
 .reset{font-family:var(--mono);font-size:11px;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 10px;background:var(--panel);cursor:pointer}
 .reset:hover{color:var(--text);border-color:var(--line2)}
-.apptabs{position:sticky;top:env(safe-area-inset-top,0px);z-index:10;display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 18px;background:var(--page-bg,var(--bg))}
+.app-navigation{position:sticky;top:env(safe-area-inset-top,0px);z-index:10;background:var(--page-bg,var(--bg));padding-bottom:12px}
+.apptabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 8px}
 #tab-top{scroll-margin-top:env(safe-area-inset-top,0px)}
-body.admin-mode .apptabs{top:calc(58px + env(safe-area-inset-top,0px))}
+body.admin-mode .app-navigation{top:calc(58px + env(safe-area-inset-top,0px))}
 body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0px))}
 .tabbtn{font-family:var(--mono);font-size:12px;color:var(--muted);border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;padding:8px 12px;background:none;cursor:pointer}
 .tabbtn:hover{color:var(--text);background:var(--panel)}
@@ -229,12 +230,12 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .smallbtn[data-a="scoop-add-item-cancel"]:hover,.smallbtn[data-a="scoop-edit-cancel"]:hover{color:var(--bg);background:var(--coral)}
 .admin-toggle.admin-on{color:#1b0f0b;background:var(--coral);border-color:#f0b09c;font-weight:666}
 .datenav{display:flex;align-items:center;gap:10px;margin:0px 0 12px}
-.dateblock{display:block;width:max-content;margin:0 0 12px}
+.dateblock{display:block;width:max-content;max-width:100%}
 .dateblock .datenav{align-items:flex-end;margin:0px 0 0}
 .datecore{display:inline-flex;flex-direction:column;align-items:center;gap:0}
 .datecore-nav{display:inline-flex;align-items:center;gap:10px}
 .dateweekday{text-align:center;font-family:var(--mono);font-size:12px;color:var(--faint)}
-.datejump{display:flex;gap:3px;margin-top:6px;}
+.datejump{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px;}
 .datejump .smallbtn{padding:0px 6px;color:var(--line2)}
 .datejumpbtn[data-dir="back"]::before{content:'‹';font-size:1em;margin-left:-5px}
 .datejumpbtn[data-dir="fwd"]::after  {content:'›';font-size:1em;margin-right:-5px}

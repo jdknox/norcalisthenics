@@ -25,6 +25,7 @@ default_host = '0.0.0.0'
 default_port = 8010
 BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1'
 BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1'
+BODY_COMP_SNAPSHOTS_KEY = 'body-comp-model-snapshots:v1'
 BODY_COMP_TIME_ZONE = ZoneInfo('America/Mexico_City')
 
 
@@ -209,9 +210,20 @@ def addBodyCompSnapshot(history, estimates):
 
 
 def bodyCompEstimateHistory(data):
-    history = (data.get(BODY_COMP_HISTORY_KEY) or {}).copy()
+    history = (data.get(BODY_COMP_SNAPSHOTS_KEY) or {}).copy()
+    legacy_history = data.get(BODY_COMP_HISTORY_KEY)
+    if isinstance(legacy_history, dict):
+        for estimates in legacy_history.values():
+            addBodyCompSnapshot(history, estimates)
     addBodyCompSnapshot(history, data.get(BODY_COMP_ESTIMATES_KEY))
     return history
+
+
+def validBodyCompDailyHistory(value):
+    if not isinstance(value, dict) or value.get('version') != 1:
+        return False
+    burn = value.get('burn_kcal')
+    return isinstance(burn, list) and len(burn) > 0 and value.get('days') == len(burn)
 
 
 def writeSharedStorageFile(data):
@@ -469,12 +481,14 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                 return writeJsonText(self, 400, {'error': 'invalid key'})
 
             expected_revision = self.headers.get('If-Match', '')
-            if key == BODY_COMP_HISTORY_KEY:
-                return writeJsonText(self, 405, {'error': 'estimate history is read-only'})
+            if key == BODY_COMP_SNAPSHOTS_KEY:
+                return writeJsonText(self, 405, {'error': 'model snapshots are read-only'})
             if key == 'protein-loadout:v1' and not expected_revision:
                 return writeJsonText(self, 428, {'error': 'storage revision required'})
 
             new_value = parseStorageValue(text)
+            if key == BODY_COMP_HISTORY_KEY and not validBodyCompDailyHistory(new_value):
+                return writeJsonText(self, 400, {'error': 'invalid daily estimates'})
             storage_lock.acquire()
             try:
                 data = readSharedStorageFile()
@@ -489,10 +503,11 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                         'revision': current_revision
                     })
 
-                if key == BODY_COMP_ESTIMATES_KEY:
+                if key == BODY_COMP_ESTIMATES_KEY or key == BODY_COMP_HISTORY_KEY:
                     history = bodyCompEstimateHistory(data)
-                    addBodyCompSnapshot(history, new_value)
-                    data[BODY_COMP_HISTORY_KEY] = history
+                    if key == BODY_COMP_ESTIMATES_KEY:
+                        addBodyCompSnapshot(history, new_value)
+                    data[BODY_COMP_SNAPSHOTS_KEY] = history
                 data[key] = new_value
                 writeSharedStorageFile(data)
                 new_revision = storageRevision(new_value)
