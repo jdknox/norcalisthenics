@@ -1725,13 +1725,19 @@ function loggedDailyActivityValue(activity, field)
   return null;
 }
 
-function replaceDailyActivityDates(remote_activity, mark_dirty)
+function replaceDailyActivityDates(remote_activity, mark_dirty, preserve_missing_training = false)
 {
   if (!remote_activity || typeof remote_activity != 'object') return;
 
   for (let date in remote_activity)
   {
-    setDailyActivityRecord(date, remote_activity[date]);
+    let activity = remote_activity[date];
+    if (preserve_missing_training && dailyActivityFromValue(activity).training_minutes == null)
+    {
+      let minutes = dailyActivityForDate(date).training_minutes;
+      if (minutes != null) activity = { ...activity, training_minutes:minutes };
+    }
+    setDailyActivityRecord(date, activity);
     if (mark_dirty) g_daily_activity_dirty_dates[date] = true;
   }
 }
@@ -5713,6 +5719,26 @@ function importDailyActivityChangeStats(import_activity, replace)
   return result;
 }
 
+function importTrainingChangeStats(import_activity, replace)
+{
+  let dates = new Set(Object.keys(g_daily_activity));
+  for (let date in import_activity) dates.add(date);
+
+  let result = { total:0, added:0, updated:0, removed:0 };
+  for (let date of dates)
+  {
+    let before = dailyActivityForDate(date).training_minutes;
+    let after = dailyActivityFromValue(import_activity[date]).training_minutes;
+    if (!replace && after == null) after = before;
+    if (after != null) ++result.total;
+    if (before == after) continue;
+    if (before == null) ++result.added;
+    else if (after == null) ++result.removed;
+    else ++result.updated;
+  }
+  return result;
+}
+
 function importBodyweightChangeStats(import_bodyweight, replace)
 {
   let current_dates = {};
@@ -5765,9 +5791,10 @@ function importChangeHtml(label, stats)
   h += `<div class="import-change">
     <span>${esc(stats.total)} ${label}</span>`;
 
-  if (stats.added || stats.removed)
+  if (stats.added || stats.updated || stats.removed)
   {
     if (stats.added) h += ` <span class="import-plus">+${esc(stats.added)}</span>`;
+    if (stats.updated) h += ` <span class="import-plus">${esc(stats.updated)} updated</span>`;
     if (stats.removed) h += ` <span class="import-minus">-${esc(stats.removed)}</span>`;
   }
   else
@@ -5778,6 +5805,29 @@ function importChangeHtml(label, stats)
   h += `</div>`;
 
   return h;
+}
+
+function renderDesktopEstimateImportPreview(backup)
+{
+  let totals = backup?.daily_totals;
+  let history_text = 'absent from backup';
+  if (validBodyCompDailyTotals(totals))
+  {
+    let status = canSaveBodyCompDailyTotals(totals) ? 'will restore' : 'saved copy kept';
+    history_text = totals.days + ' days · ' + status;
+  }
+
+  let model_text = 'absent from backup';
+  let model_date = backup?.model_date;
+  let snapshot = backup?.model_snapshot;
+  if (validDatedBodyCompEstimate(model_date, snapshot))
+  {
+    let status = canMergeBodyCompEstimate(model_date, snapshot) ? 'will restore' : 'saved copy kept';
+    model_text = model_date + ' · ' + status;
+  }
+
+  return `<div class="import-change">Desktop burn and maintenance history <span class="import-neutral">(${esc(history_text)})</span></div>
+    <div class="import-change">Desktop model snapshot <span class="import-neutral">(${esc(model_text)})</span></div>`;
 }
 
 function renderImportPreview(mode)
@@ -5809,6 +5859,8 @@ function renderImportPreview(mode)
     ${importChangeHtml('logged food items', entry_stats)}
     ${importChangeHtml('mass events', mass_stats)}
     ${importChangeHtml('daily activity days', activity_stats)}
+    ${importChangeHtml('training entries', importTrainingChangeStats(parsed.daily_activity || {}, replace))}
+    ${renderDesktopEstimateImportPreview(parsed.desktop_estimates)}
   </div>`;
 
   return h;
@@ -6122,7 +6174,7 @@ function applyMergeImport()
   mergeLogEntries(parsed.log);
   applyLegacyDeletedLogEntries(parsed.deleted_log_entry_ids, parsed.deleted_log_entries);
   mergeMassEvents(parsed.mass_events);
-  replaceDailyActivityDates(parsed.daily_activity, true);
+  replaceDailyActivityDates(parsed.daily_activity, true, true);
   applyLegacyDeletedMassEvents(parsed.deleted_mass_event_ids);
 
   if (parsed.collapsed_groups && typeof parsed.collapsed_groups == 'object')
@@ -6340,6 +6392,18 @@ function validBodyCompEstimates(estimates)
     && Number.isFinite(ebike.reference_mass_kg) && ebike.reference_mass_kg > 0;
 }
 
+function validDatedBodyCompEstimate(date, estimates)
+{
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && validBodyCompEstimates(estimates);
+}
+
+function canMergeBodyCompEstimate(date, estimates)
+{
+  if (!validDatedBodyCompEstimate(date, estimates)) return false;
+  let previous = g_body_comp_history?.[date];
+  return !previous || Date.parse(estimates.updated_at) > Date.parse(previous.updated_at);
+}
+
 function mergeBodyCompEstimateHistory(history)
 {
   if (!history || typeof history != 'object') return false;
@@ -6347,9 +6411,7 @@ function mergeBodyCompEstimateHistory(history)
   for (let date in history)
   {
     let estimates = history[date];
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !validBodyCompEstimates(estimates)) continue;
-    let previous = g_body_comp_history[date];
-    if (previous && Date.parse(estimates.updated_at) <= Date.parse(previous.updated_at)) continue;
+    if (!canMergeBodyCompEstimate(date, estimates)) continue;
     g_body_comp_history[date] = estimates;
     changed = true;
   }
@@ -6408,10 +6470,15 @@ function validBodyCompDailyTotals(totals)
     && Number.isFinite(Date.parse(totals.first_date)) && Number.isFinite(Date.parse(totals.updated_at));
 }
 
-function saveBodyCompDailyTotals(totals)
+function canSaveBodyCompDailyTotals(totals)
 {
   if (!validBodyCompDailyTotals(totals)) return false;
-  if (g_body_comp_daily_totals && Date.parse(totals.updated_at) <= Date.parse(g_body_comp_daily_totals.updated_at)) return false;
+  return !g_body_comp_daily_totals || Date.parse(totals.updated_at) > Date.parse(g_body_comp_daily_totals.updated_at);
+}
+
+function saveBodyCompDailyTotals(totals)
+{
+  if (!canSaveBodyCompDailyTotals(totals)) return false;
   g_body_comp_daily_totals = totals;
   saveLocalText(BODY_COMP_DAILY_CACHE_KEY, JSON.stringify(totals));
   return true;

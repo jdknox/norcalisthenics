@@ -244,14 +244,24 @@ def main(chrome):
       g_body_comp_daily_totals = null;
       saveLocalText(BODY_COMP_HISTORY_KEY, null);
       saveLocalText(BODY_COMP_DAILY_CACHE_KEY, null);
+      setDailyActivityField(todayISO(), 'training_minutes', '8');
+      document.querySelector('[data-a="import-toggle"]').click();
       g_import_text = tsv_backup;
       parseImportText();
       if (!g_import_pending) throw Error('could not parse full backup');
+      let preview = document.querySelector('.import-preview').textContent;
+      if (!preview.includes('training entries 1 updated') || !preview.includes('3 days · will restore')
+          || !preview.includes(todayISO() + ' · will restore')) throw Error('estimate or training changes missing from preview');
       applyMergeImport();
       if (readLocalJson(BODY_COMP_DAILY_CACHE_KEY).maintenance_kcal[1] != 2100) throw Error('missing restored maintenance');
       if (historicalBurnKcalText(shiftDateISO(todayISO(), -1)) != '2207') throw Error('missing restored historical burn');
       if (readLocalJson(BODY_COMP_HISTORY_KEY)[todayISO()].maintenance_kcal.value != 2400) throw Error('missing restored model');
       document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+    assert evaluate(browser, session, '''g_import_pending = {daily_activity:{[todayISO()]:{ebike_minutes:20}}};
+      let legacy_preview = renderImportPreview('merge');
+      if (!legacy_preview.includes('absent from backup')) throw Error('missing absent-estimate status');
+      applyMergeImport();
+      dailyActivityForDate(todayISO()).training_minutes == 0;''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
