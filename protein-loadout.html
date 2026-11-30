@@ -1614,7 +1614,7 @@ function dailyActivityFromValue(source)
   {
     let minutes = source.training_minutes;
     if (minutes == null) activity.training_minutes = null;
-    else if (Number.isFinite(minutes) && minutes >= 0) activity.training_minutes = Math.round(minutes);
+    else if (Number.isFinite(minutes) && minutes >= 0) activity.training_minutes = Math.round(minutes*2)/2;
   }
   return activity;
 }
@@ -1662,8 +1662,10 @@ function setDailyActivityField(date, field, value_text)
     {
       case 'steps':
       case 'ebike_minutes':
-      case 'training_minutes':
         activity[field] = Math.round(num);
+        break;
+      case 'training_minutes':
+        activity[field] = num;
         break;
       case 'ebike_km':
         activity[field] = Math.round(num*100)/100;
@@ -7915,20 +7917,61 @@ function formatEstimatedBurn(burn_kcal)
   return fmt_1(burn_kcal - 10);
 }
 
-function historicalBurnKcalText(date)
+function historicalBurnKcal(date)
 {
   let totals = g_body_comp_daily_totals;
-  if (!totals || date >= todayISO()) return '—';
+  if (!totals || date >= todayISO()) return null;
   let days_since_start = (Date.parse(date) - Date.parse(totals.first_date))/86400000;
   let burn = totals.burn_kcal[days_since_start];
-  return Number.isFinite(burn) && burn >= 0 ? fmt0(burn) : '—';
+  return Number.isFinite(burn) && burn >= 0 ? burn : null;
+}
+
+function historicalBurnKcalText(date)
+{
+  let burn = historicalBurnKcal(date);
+  return burn == null ? '—' : fmt0(burn);
+}
+
+function historicalFatChangeKg(date)
+{
+  let burn = historicalBurnKcal(date);
+  if (burn == null) return null;
+
+  let intake = dayTotals(date).kcal;
+  if (!(intake > 0)) return null;
+  return (intake - burn)/g_kcal_per_kg_bodyfat;
+}
+
+function signedFatChangeText(change, decimals, unit)
+{
+  let magnitude = Math.abs(change).toFixed(decimals);
+  if (Number(magnitude) == 0) return '—';
+  return (change < 0 ? '-' : '+') + magnitude + ' ' + unit;
+}
+
+function historicalFatChangeSuffix(date)
+{
+  let daily_kg = historicalFatChangeKg(date);
+  if (daily_kg == null) return '';
+
+  let week_kg = daily_kg;
+  let month_kg = daily_kg;
+  for (let days_ago = 1; days_ago < 30; ++days_ago)
+  {
+    let change_kg = historicalFatChangeKg(shiftDateISO(date, -days_ago));
+    if (change_kg == null) continue;
+    if (days_ago < 7) week_kg += change_kg;
+    month_kg += change_kg;
+  }
+
+  return ` (${signedFatChangeText(daily_kg*1000, 0, 'g')}; W:${signedFatChangeText(week_kg, 2, 'kg')}; M:${signedFatChangeText(month_kg, 1, 'kg')})`;
 }
 
 function renderBodyCompDayEstimate(totals)
 {
   if (g_view_date != todayISO())
   {
-    return `<div class="body-comp-day-estimate" title="Saved desktop estimate for this date">Estimated burn <span class="trends-kcal">${historicalBurnKcalText(g_view_date)}</span></div>`;
+    return `<div class="body-comp-day-estimate" title="Saved desktop estimate for this date">Estimated burn <span class="trends-kcal">${historicalBurnKcalText(g_view_date)}</span>${historicalFatChangeSuffix(g_view_date)}</div>`;
   }
   let estimates = bodyCompEstimateForDate(g_view_date);
   if (!estimates) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Estimated burn —</div>';
@@ -8220,7 +8263,7 @@ function renderDailyActivityControls()
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">training min</span>
-      <input type="text" inputmode="numeric" data-dailyactivity="training_minutes" value="${activity.training_minutes == null ? '' : esc(activity.training_minutes)}"${disabled}>
+      <input type="text" inputmode="decimal" data-dailyactivity="training_minutes" value="${activity.training_minutes == null ? '' : esc(activity.training_minutes)}"${disabled}>
     </label>
   </div>`;
 
@@ -8287,11 +8330,19 @@ function massBurnKcalText(date)
   return formatEstimatedBurn(bodyCompBurnForDate(date, estimates).burn_kcal);
 }
 
+function massBurnEstimateHtml(date)
+{
+  let fat_change = historicalFatChangeSuffix(date);
+  let h = `<span class="trends-kcal">${massBurnKcalText(date)}</span>`;
+  if (fat_change) h += ` <span class="mass-fat-change">${fat_change.trim()}</span>`;
+  return h;
+}
+
 function refreshMassBurnEstimates()
 {
   for (let node of document.querySelectorAll('[data-mass-burn-date]'))
   {
-    node.textContent = massBurnKcalText(node.dataset.massBurnDate);
+    node.innerHTML = massBurnEstimateHtml(node.dataset.massBurnDate);
   }
 }
 
@@ -8323,8 +8374,8 @@ function renderMassSummary()
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
-    <div class="cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Saved desktop estimate for this date'}">est. burn (kcal)</div>
-      <div class="val"><span class="trends-kcal" data-mass-burn-date="${esc(g_view_date)}">${massBurnKcalText(g_view_date)}</span></div></div>
+    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Saved desktop estimate for this date'}">est. burn (kcal)</div>
+      <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
   </div>`;
 
   return h;
@@ -8536,7 +8587,7 @@ function renderMassDailySummaries()
       <td class="num">${s.ebike_minutes ? esc(Math.round(s.ebike_minutes)) + ' min' : '—'}</td>
       <td class="num">${s.ebike_km ? esc(fmt2(s.ebike_km)) + ' km' : '—'}</td>
       <td class="num">${trainingMinutesText(s.training_minutes)}</td>
-      <td class="num"><span class="trends-kcal" data-mass-burn-date="${esc(s.date)}">${massBurnKcalText(s.date)}</span></td>
+      <td class="num" data-mass-burn-date="${esc(s.date)}">${massBurnEstimateHtml(s.date)}</td>
       <td class="num">${esc(s.first_mass_kg != null ? fmt2(s.first_mass_kg) : '—')}</td>
       <td class="num">${esc(s.last_mass_kg != null ? fmt2(s.last_mass_kg) : '—')}</td>
       <td class="num">${esc(s.mass_change_kg != null ? formatMassKg(s.mass_change_kg, true) : '—')}</td>

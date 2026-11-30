@@ -108,10 +108,13 @@ def main(chrome):
     }
     first_estimates = dict(estimates, as_of=first_date, updated_at=first_date + 'T18:00:00Z',
                           maintenance_kcal={'value':2300, 'sd':37})
+    burn_history = [None]*30
+    burn_history[20] = 2300
+    burn_history[27:30] = [2015, 2207, 999]
     daily_totals = {
-        'version':1, 'model':'steps', 'first_date':first_date, 'as_of':date.isoformat(),
-        'updated_at':estimates['updated_at'], 'days':3, 'burn_kcal':[2015, 2207, 999],
-        'maintenance_kcal':[2100, 2100, 2100], 'burn_sd':[40, 40, 40], 'maintenance_sd':[30, 30, 30]
+        'version':1, 'model':'steps', 'first_date':(date - timedelta(days=29)).isoformat(), 'as_of':date.isoformat(),
+        'updated_at':estimates['updated_at'], 'days':30, 'burn_kcal':burn_history,
+        'maintenance_kcal':[2100]*30, 'burn_sd':[40]*30, 'maintenance_sd':[30]*30
     }
     handle = open(fixture.name + '/storage.json', 'w', encoding='utf-8')
     json.dump({
@@ -178,6 +181,9 @@ def main(chrome):
       let previous_date = shiftDateISO(todayISO(), -1);
       g_daily_activity[previous_date] = {steps:6000, ebike_minutes:15, training_minutes:12};
       g_mass_events[previous_date] = [{id:'prior-checkpoint', event_type:'checkpoint_weight', body_mass_kg:80}];
+      g_log[previous_date] = [{id:'prior-intake', item_key:'custom', kcal:1560}];
+      g_log[shiftDateISO(todayISO(), -2)] = [{id:'weekly-intake', item_key:'custom', kcal:1938}];
+      g_log[shiftDateISO(todayISO(), -9)] = [{id:'monthly-intake', item_key:'custom', kcal:1530}];
       g_mass_events[todayISO()] = [
         {id:'morning', event_type:'checkpoint_weight', body_mass_kg:76},
         {id:'midday', event_type:'checkpoint_weight', body_mass_kg:82},
@@ -189,19 +195,26 @@ def main(chrome):
       ride_input.value = '20';
       ride_input.dispatchEvent(new Event('input', {bubbles:true}));
       let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
-      training_input.value = '0';
+      training_input.value = '7.4';
       training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
-    assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2430';''')
+    assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2500';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207' &&
-      document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207';''')
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)' &&
+      document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
-    waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 0 && !readUnsyncedFlag() && g_input_save_timer == null')
-    assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 0')
+    waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 7.5 && !readUnsyncedFlag() && g_input_save_timer == null')
+    assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 7.5')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
-      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim() == 'Estimated burn 2207';''')
+      document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim() == 'Estimated burn 2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
+    assert evaluate(browser, session, '''let prior_intake = g_log[g_view_date][0];
+      prior_intake.kcal = 2284;
+      let surplus = historicalFatChangeSuffix(g_view_date);
+      prior_intake.kcal = 2207;
+      let even = historicalFatChangeSuffix(g_view_date);
+      prior_intake.kcal = 1560;
+      surplus == ' (+10 g; W:—; M:-0.1 kg)' && even == ' (—; W:-0.01 kg; M:-0.1 kg)';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
       let estimate_details = document.getElementById('trends-estimates').textContent;
@@ -231,12 +244,12 @@ def main(chrome):
     assert evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent.includes("Matches the newest version")')
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopStyle') == 'dashed'
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopColor') == 'rgb(203, 187, 127)'
-    assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+    assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="export-toggle"]').click();
       document.querySelector('[data-a="export-fmt"][data-f="tsv"]').click();
       let tsv_backup = document.querySelector('.exp-out').value;
       let backup_payload = parseBackupTSV(tsv_backup).payload;
-      backup_payload.daily_activity[todayISO()].training_minutes == 0 &&
+      backup_payload.daily_activity[todayISO()].training_minutes == 7.5 &&
       backup_payload.desktop_estimates.daily_totals.maintenance_kcal[1] == 2100 &&
       backup_payload.desktop_estimates.model_date == todayISO() &&
       backup_payload.desktop_estimates.model_snapshot.maintenance_kcal.value == 2400;''')
@@ -250,22 +263,22 @@ def main(chrome):
       parseImportText();
       if (!g_import_pending) throw Error('could not parse full backup');
       let preview = document.querySelector('.import-preview').textContent;
-      if (!preview.includes('training entries 1 updated') || !preview.includes('3 days · will restore')
+      if (!preview.includes('training entries 1 updated') || !preview.includes('30 days · will restore')
           || !preview.includes(todayISO() + ' · will restore')) throw Error('estimate or training changes missing from preview');
       applyMergeImport();
       if (readLocalJson(BODY_COMP_DAILY_CACHE_KEY).maintenance_kcal[1] != 2100) throw Error('missing restored maintenance');
       if (historicalBurnKcalText(shiftDateISO(todayISO(), -1)) != '2207') throw Error('missing restored historical burn');
       if (readLocalJson(BODY_COMP_HISTORY_KEY)[todayISO()].maintenance_kcal.value != 2400) throw Error('missing restored model');
-      document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
+      document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
     assert evaluate(browser, session, '''g_import_pending = {daily_activity:{[todayISO()]:{ebike_minutes:20}}};
       let legacy_preview = renderImportPreview('merge');
       if (!legacy_preview.includes('absent from backup')) throw Error('missing absent-estimate status');
       applyMergeImport();
-      dailyActivityForDate(todayISO()).training_minutes == 0;''')
+      dailyActivityForDate(todayISO()).training_minutes == 7.5;''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
-      document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
+      document.querySelector('[data-dailyactivity="training_minutes"]').value == '7.5';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207';''')
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     evaluate(browser, session, '''let cleared_training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       cleared_training_input.value = '';
