@@ -21,7 +21,7 @@ ssh -t rpi "use_color=$use_color"'
 set -e
 cd dev/norcalisthenics
 git pull --ff-only
-reload_message="Server checkout updated. Reload the site."
+reload_message="Server repo updated. Reload the site."
 if [ "$use_color" -eq 1 ]; then
     printf "\033[0;34m%s\033[0m\n" "$reload_message"
 else
