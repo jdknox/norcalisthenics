@@ -16,11 +16,16 @@ import subprocess
 import threading
 import time
 import urllib.parse
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 
 default_host = '0.0.0.0'
 default_port = 8010
+BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1'
+BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1'
+BODY_COMP_TIME_ZONE = ZoneInfo('America/Mexico_City')
 
 
 def fileExists(path):
@@ -174,12 +179,39 @@ def readSharedStorageFile():
     return json.loads(text)
 
 
-def readSharedStorageValue(key):
+def readSharedStorageSnapshot():
     storage_lock.acquire()
     try:
-        return readSharedStorageFile().get(key)
+        return readSharedStorageFile()
     finally:
         storage_lock.release()
+
+
+def readSharedStorageValue(key):
+    return readSharedStorageSnapshot().get(key)
+
+
+def addBodyCompSnapshot(history, estimates):
+    if not isinstance(estimates, dict) or estimates.get('version') != 1:
+        return
+
+    timestamp = estimates.get('updated_at')
+    if not isinstance(timestamp, str) or not timestamp:
+        return
+    updated_at = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+    if not updated_at.tzinfo:
+        return
+    date = updated_at.astimezone(BODY_COMP_TIME_ZONE).date().isoformat()
+    previous = history.get(date)
+    if previous and updated_at <= datetime.fromisoformat(previous['updated_at'].replace('Z', '+00:00')):
+        return
+    history[date] = estimates
+
+
+def bodyCompEstimateHistory(data):
+    history = (data.get(BODY_COMP_HISTORY_KEY) or {}).copy()
+    addBodyCompSnapshot(history, data.get(BODY_COMP_ESTIMATES_KEY))
+    return history
 
 
 def writeSharedStorageFile(data):
@@ -401,6 +433,9 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             text = buildProteinBodyweightKcalCSV(payload or {})
             return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
 
+        if path == '/api/body-comp-estimates/history':
+            return writeJsonText(self, 200, bodyCompEstimateHistory(readSharedStorageSnapshot()))
+
         if path == '/api/storage':
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             key = query.get('key', [''])[0]
@@ -434,6 +469,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                 return writeJsonText(self, 400, {'error': 'invalid key'})
 
             expected_revision = self.headers.get('If-Match', '')
+            if key == BODY_COMP_HISTORY_KEY:
+                return writeJsonText(self, 405, {'error': 'estimate history is read-only'})
             if key == 'protein-loadout:v1' and not expected_revision:
                 return writeJsonText(self, 428, {'error': 'storage revision required'})
 
@@ -452,6 +489,10 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                         'revision': current_revision
                     })
 
+                if key == BODY_COMP_ESTIMATES_KEY:
+                    history = bodyCompEstimateHistory(data)
+                    addBodyCompSnapshot(history, new_value)
+                    data[BODY_COMP_HISTORY_KEY] = history
                 data[key] = new_value
                 writeSharedStorageFile(data)
                 new_revision = storageRevision(new_value)

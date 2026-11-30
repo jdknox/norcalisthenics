@@ -125,7 +125,8 @@ let g_storage_key = 'protein-loadout:v1';
 let g_unsynced_key = g_storage_key + ':unsynced';
 const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
 const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
-let g_body_comp_estimates = null;
+const BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1';
+let g_body_comp_history = null;
 let g_body_comp_request_pending = false;
 
 let g_foods = [
@@ -1692,6 +1693,8 @@ function refreshDailyActivitySummary()
 
   node = document.querySelector('[data-dailyactivity-summary="training_minutes"]');
   if (node) node.textContent = trainingMinutesText(activity.training_minutes);
+
+  refreshMassBurnEstimates();
 }
 
 function trainingMinutesText(minutes)
@@ -6292,28 +6295,68 @@ function validBodyCompEstimates(estimates)
     && Number.isFinite(ebike.reference_mass_kg) && ebike.reference_mass_kg > 0;
 }
 
+function mergeBodyCompEstimateHistory(history)
+{
+  if (!history || typeof history != 'object') return false;
+  let changed = false;
+  for (let date in history)
+  {
+    let estimates = history[date];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !validBodyCompEstimates(estimates)) continue;
+    let previous = g_body_comp_history[date];
+    if (previous && Date.parse(estimates.updated_at) <= Date.parse(previous.updated_at)) continue;
+    g_body_comp_history[date] = estimates;
+    changed = true;
+  }
+  return changed;
+}
+
+function bodyCompEstimateForDate(date)
+{
+  let latest_date = '';
+  for (let snapshot_date in g_body_comp_history)
+  {
+    if (snapshot_date <= date && snapshot_date > latest_date) latest_date = snapshot_date;
+  }
+  return latest_date ? g_body_comp_history[latest_date] : null;
+}
+
 function refreshBodyCompEstimates()
 {
-  if (!g_body_comp_estimates)
+  if (!g_body_comp_history)
   {
-    let saved = readLocalJson(BODY_COMP_ESTIMATES_KEY);
-    if (validBodyCompEstimates(saved)) g_body_comp_estimates = saved;
+    g_body_comp_history = {};
+    let saved_history = readLocalJson(BODY_COMP_HISTORY_KEY);
+    mergeBodyCompEstimateHistory(saved_history);
+    if (!saved_history)
+    {
+      let saved = readLocalJson(BODY_COMP_ESTIMATES_KEY);
+      if (validBodyCompEstimates(saved))
+      {
+        let formatter = new Intl.DateTimeFormat('sv-SE',
+        {
+          timeZone:'America/Mexico_City',
+          year:'numeric',
+          month:'2-digit',
+          day:'2-digit'
+        });
+        let date = formatter.format(Date.parse(saved.updated_at));
+        g_body_comp_history[date] = saved;
+      }
+    }
   }
   if (!navigator.onLine || g_body_comp_request_pending) return;
 
   let request = new XMLHttpRequest();
-  request.open('GET', '/api/storage?key=' + encodeURIComponent(BODY_COMP_ESTIMATES_KEY));
+  request.open('GET', '/api/body-comp-estimates/history');
   request.responseType = 'json';
   request.timeout = 10000;
   request.onload = function receiveBodyCompEstimates()
   {
-    if (request.status != 200 || !request.response) return;
-    let estimates = parseOptionalJson(request.response.value);
-    if (!validBodyCompEstimates(estimates)) return;
-    if (g_body_comp_estimates && Date.parse(estimates.updated_at) < Date.parse(g_body_comp_estimates.updated_at)) return;
-    g_body_comp_estimates = estimates;
-    saveLocalText(BODY_COMP_ESTIMATES_KEY, JSON.stringify(estimates));
+    if (request.status != 200 || !mergeBodyCompEstimateHistory(request.response)) return;
+    saveLocalText(BODY_COMP_HISTORY_KEY, JSON.stringify(g_body_comp_history));
     refreshNutritionSummary();
+    refreshMassBurnEstimates();
     refreshTrendsEstimates();
   };
   request.onloadend = function finishBodyCompRequest()
@@ -7663,9 +7706,14 @@ function bodyCompDataDateText(estimates)
   return text;
 }
 
+function formatEstimatedBurn(burn_kcal)
+{
+  return fmt_1(burn_kcal - 10);
+}
+
 function renderBodyCompDayEstimate(totals)
 {
-  let estimates = g_body_comp_estimates;
+  let estimates = bodyCompEstimateForDate(g_view_date);
   if (!estimates || g_view_date != todayISO()) return '';
 
   let result = bodyCompBurnForDate(g_view_date, estimates);
@@ -7677,7 +7725,7 @@ function renderBodyCompDayEstimate(totals)
   return `<div class="body-comp-day-estimate">
     <strong>
       <span class="trends-kcal">${fmt_1(Math.abs(remaining) - 10)}</span> ${balance_text}</strong>
-      · Estimated burn <span class="trends-kcal">${fmt_1(result.burn_kcal - 10)}</span>
+      · Estimated burn <span class="trends-kcal">${formatEstimatedBurn(result.burn_kcal)}</span>
     </div>`;
     // <small>${bodyCompDataDateText(estimates)}${activity_text}<br>${mass_text}</small>
 }
@@ -7691,10 +7739,10 @@ function bodyCompRateText(rate, scale = 1)
 
 function renderBodyCompEstimateDetails()
 {
-  let estimates = g_body_comp_estimates;
+  let estimates = bodyCompEstimateForDate(g_view_date);
   if (!estimates) return '';
-  let today = bodyCompBurnForDate(todayISO(), estimates);
-  let ebike_kcal_per_hour = estimates.ebike.kcal_per_kg_min*today.mass_kg*60/2;
+  let selected_day = bodyCompBurnForDate(g_view_date, estimates);
+  let ebike_kcal_per_hour = estimates.ebike.kcal_per_kg_min*selected_day.mass_kg*60/2;
   let tissue = estimates.tissue;
   let tissue_html = '';
   if (tissue && Number.isFinite(tissue.kg) && Number.isFinite(tissue.kg_per_week_14d))
@@ -8017,6 +8065,21 @@ function renderMassEntryDraft()
   return h;
 }
 
+function massBurnKcalText(date)
+{
+  let estimates = bodyCompEstimateForDate(date);
+  if (!estimates) return '—';
+  return formatEstimatedBurn(bodyCompBurnForDate(date, estimates).burn_kcal);
+}
+
+function refreshMassBurnEstimates()
+{
+  for (let node of document.querySelectorAll('[data-mass-burn-date]'))
+  {
+    node.textContent = massBurnKcalText(node.dataset.massBurnDate);
+  }
+}
+
 function renderMassSummary()
 {
   let ledger = computeMassLedger(g_view_date);
@@ -8045,6 +8108,8 @@ function renderMassSummary()
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
+    <div class="cell"><div class="lab" title="Uses activity for this date and the newest model saved on or before it">est. burn (kcal)</div>
+      <div class="val"><span class="trends-kcal" data-mass-burn-date="${esc(g_view_date)}">${massBurnKcalText(g_view_date)}</span></div></div>
   </div>`;
 
   return h;
@@ -8232,6 +8297,7 @@ function renderMassDailySummaries()
       <th class="num">e-bike min</th>
       <th class="num">e-bike km</th>
       <th class="num">training min</th>
+      <th class="num">est. burn (kcal)</th>
       <th class="num">first</th>
       <th class="num">last</th>
       <th class="num">change</th>
@@ -8255,6 +8321,7 @@ function renderMassDailySummaries()
       <td class="num">${s.ebike_minutes ? esc(Math.round(s.ebike_minutes)) + ' min' : '—'}</td>
       <td class="num">${s.ebike_km ? esc(fmt2(s.ebike_km)) + ' km' : '—'}</td>
       <td class="num">${trainingMinutesText(s.training_minutes)}</td>
+      <td class="num"><span class="trends-kcal" data-mass-burn-date="${esc(s.date)}">${massBurnKcalText(s.date)}</span></td>
       <td class="num">${esc(s.first_mass_kg != null ? fmt2(s.first_mass_kg) : '—')}</td>
       <td class="num">${esc(s.last_mass_kg != null ? fmt2(s.last_mass_kg) : '—')}</td>
       <td class="num">${esc(s.mass_change_kg != null ? formatMassKg(s.mass_change_kg, true) : '—')}</td>
@@ -11017,7 +11084,11 @@ function retryMissingAppResources()
 function refreshTodayCalorieWeight()
 {
   if (document.visibilityState != 'visible' || g_view_date != todayISO()) return;
-  if (g_body_comp_estimates) refreshNutritionSummary();
+  if (bodyCompEstimateForDate(g_view_date))
+  {
+    refreshNutritionSummary();
+    refreshMassBurnEstimates();
+  }
   refreshProteinKgScale();
   refreshTrendsEstimates();
 }

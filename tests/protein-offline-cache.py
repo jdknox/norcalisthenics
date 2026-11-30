@@ -1,6 +1,7 @@
 """Run from the repo root with python3 tests/protein-offline-cache.py /path/to/chrome."""
 
 import atexit
+import http.client
 import http.server
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta
 
 
 def serve(port, directory):
@@ -89,8 +91,11 @@ def waitFor(browser, session, expression):
 def main(chrome):
     fixture = tempfile.TemporaryDirectory(prefix='protein-offline-test-')
     atexit.register(fixture.cleanup)
+    date = (datetime.now() - timedelta(hours=1)).date()
+    first_date = (date - timedelta(days=2)).isoformat()
+    next_date = (date + timedelta(days=1)).isoformat()
     estimates = {
-        'version':1, 'model':'steps', 'as_of':'2026-10-01', 'updated_at':'2026-10-02T00:00:00Z',
+        'version':1, 'model':'steps', 'as_of':date.isoformat(), 'updated_at':next_date + 'T01:00:00Z',
         'maintenance_kcal':{'value':2400, 'sd':37},
         'kcal_per_1000_steps':{'value':50, 'sd':16},
         'training_kcal_per_min':{'value':10, 'sd':7},
@@ -99,11 +104,26 @@ def main(chrome):
         'averages':{'steps':10000, 'ebike_minutes':10, 'training_minutes':20},
         'tissue':{'kg':75, 'kg_per_week_14d':-0.34}
     }
+    first_estimates = dict(estimates, as_of=first_date, updated_at=first_date + 'T18:00:00Z',
+                          maintenance_kcal={'value':2300, 'sd':37})
     handle = open(fixture.name + '/storage.json', 'w', encoding='utf-8')
-    json.dump({'body-comp-estimates:v1':estimates}, handle)
+    json.dump({'body-comp-estimates:v1':first_estimates}, handle)
     handle.close()
     server, port = startServer(0, fixture.name)
     url = f'http://127.0.0.1:{port}/protein-loadout.html'
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    history_path = '/api/body-comp-estimates/history'
+    estimates_path = '/api/storage?key=body-comp-estimates%3Av1'
+    connection.request('GET', history_path)
+    assert json.load(connection.getresponse()) == {first_date:first_estimates}
+    stale_estimates = dict(estimates, updated_at=date.isoformat() + 'T18:00:00Z',
+                           maintenance_kcal={'value':2350, 'sd':37})
+    for snapshot in [stale_estimates, estimates, stale_estimates]:
+        connection.request('POST', estimates_path, json.dumps(snapshot), {'Content-Type':'application/json'})
+        assert json.load(connection.getresponse())['ok']
+    connection.request('GET', history_path)
+    assert json.load(connection.getresponse()) == {first_date:first_estimates, date.isoformat():estimates}
+    connection.close()
     browser = subprocess.Popen([
         'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome,
         '--headless=new', '--disable-gpu', '--no-sandbox', '--remote-debugging-pipe',
@@ -117,6 +137,7 @@ def main(chrome):
     version = evaluate(browser, session, 'PROTEIN_VERSION')
     assert evaluate(browser, session, 'localStorage.getItem(PROTEIN_HIGHEST_VERSION_KEY)') == version
     waitFor(browser, session, 'document.querySelector(".body-comp-day-estimate")')
+    assert evaluate(browser, session, '''massBurnKcalText(shiftDateISO(todayISO(), -3)) == '—';''')
     assert evaluate(browser, session, '''let pantry_estimate = document.querySelector('.body-comp-day-estimate');
       let pantry_values = pantry_estimate.querySelectorAll('.trends-kcal');
       pantry_estimate.textContent.trim().endsWith('Estimated burn 2340') && pantry_values.length == 2 &&
@@ -132,6 +153,9 @@ def main(chrome):
 
     waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight')
     evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
+      let previous_date = shiftDateISO(todayISO(), -1);
+      g_daily_activity[previous_date] = {steps:6000, ebike_minutes:15, training_minutes:12};
+      g_mass_events[previous_date] = [{id:'prior-checkpoint', event_type:'checkpoint_weight', body_mass_kg:80}];
       g_mass_events[todayISO()] = [
         {id:'morning', event_type:'checkpoint_weight', body_mass_kg:76},
         {id:'midday', event_type:'checkpoint_weight', body_mass_kg:82},
@@ -145,6 +169,11 @@ def main(chrome):
       let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       training_input.value = '0';
       training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
+    assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2430';''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2220' &&
+      document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2220';''')
+    evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 0 && !readUnsyncedFlag() && g_input_save_timer == null')
     assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 0')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
@@ -180,6 +209,9 @@ def main(chrome):
     assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2430');''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '0';''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
+      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2220';''')
+    evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     evaluate(browser, session, '''let cleared_training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       cleared_training_input.value = '';
       cleared_training_input.dispatchEvent(new Event('input', {bubbles:true}));
