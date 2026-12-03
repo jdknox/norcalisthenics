@@ -491,9 +491,9 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .startup-error{border:1px solid var(--red);border-radius:6px;background:var(--panel);padding:14px;margin-top:16px}
 .startup-error-title{font-family:var(--mono);font-size:13px;font-weight:666;color:var(--red);margin-bottom:8px}
 .startup-error-message{font-family:var(--mono);font-size:12px;line-height:1.5;color:var(--muted);white-space:pre-wrap;word-break:break-word;margin-bottom:12px}
-.mass-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 8px}
+.mass-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 8px}
 .mass-primary-action,.mass-action{font-family:var(--mono);font-size:13px;color:var(--text);border:1px solid var(--line2);border-radius:6px;background:var(--panel);padding:13px 8px;cursor:pointer;min-height:48px}
-.mass-primary-action{grid-column:1/-1;color:#132014;background:var(--green-hi);border-color:var(--green-hi);font-weight:666}
+.mass-primary-action{color:#132014;background:var(--green-hi);border-color:var(--green-hi);font-weight:666}
 .mass-action:hover,.mass-primary-action:hover{filter:brightness(1.08)}
 .mass-action:disabled,.mass-primary-action:disabled{opacity:.45;cursor:default;filter:none}
 .mass-water-slider {
@@ -501,8 +501,8 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) var(--mass-water-input-width);
   grid-template-areas:
-    "log log amount"
-    "label slider slider"
+    "scan log amount"
+    "slider slider slider"
     ;
   gap: 8px;
   align-items: center;
@@ -513,10 +513,11 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
   padding: 9px 10px
 }
 .mass-slider-label{grid-area:label;font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
-.mass-water-slider input[type=range]{grid-area:slider;width:100%;accent-color:var(--green)}
+.mass-water-slider input[type=range]{grid-area:slider;width:100%;margin:0;accent-color:var(--green)}
 .mass-water-input{grid-area:amount;align-self:stretch;justify-self:end;min-height:46px}
 .mass-water-input input{width:100%;height:100%;color:var(--blue);font-size:24px;font-weight:666;text-align:right;padding:7px 42px 7px 10px}
 .mass-water-input .unitghost{top:50%;bottom:auto;transform:translateY(-50%);font-size:14px}
+.mass-slider-scan{grid-area:scan;height:100%;white-space:nowrap}
 .mass-slider-log{grid-area:log;width:100%;height:100%}
 .recipe-editor{display:flex;flex-direction:column;align-items:stretch;gap:14px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .recipe-editor .mass-section-head{margin:0}
@@ -580,11 +581,13 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .mass-entry-panel .mass-kg-input{flex:1 1 0;min-width:0}
 .mass-entry-panel .mass-kg-input input{width:100%}
 .mass-entry-break{flex:1 0 100%;height:0}
-.mass-summary{margin-bottom:10px}
+.mass-summary,.mass-summary-top{margin-bottom:10px}
+.mass-summary-top .cell:first-child{flex:none}
+.mass-summary-top .mass-burn-cell{min-width:0}
 [data-mass-burn-date]{white-space:nowrap}
 .mass-fat-change{color:var(--muted)}
-.mass-summary .mass-fat-change{font-size:clamp(10px,3.2vw,14px);font-weight:400}
-.mass-summary .mass-burn-cell .val{overflow-x:auto}
+.mass-summary-top .mass-fat-change{font-size:clamp(10px,3.2vw,14px);font-weight:400}
+.mass-summary-top .mass-burn-cell .val{overflow-x:auto}
 .summary.mass-summary{
   display:grid;
   grid-template-columns:repeat(3,minmax(0,1fr));
@@ -599,7 +602,6 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .summary.mass-summary .cell:nth-last-child(-n+3){
   border-bottom:none;
 }
-.summary.mass-summary .cell.mass-burn-cell{grid-column:span 2;border-right:none}
 .mass-section-head{font-family:var(--mono);font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:16px 0 8px}
 .mass-log{border-top:1px solid var(--line);margin-top:16px}
 .mass-event{display:grid;grid-template-columns:50px minmax(0,1fr) 58px;grid-template-areas:"time main actions" "edit main actions";gap:0 10px;align-items:start;border-bottom:1px solid var(--line);padding:10px 0}
@@ -665,7 +667,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
   .exp-out{font-size:calc(13px*var(--mobile-text-scale))}
   .startup-error-title{font-size:calc(14px*var(--mobile-text-scale))}
   .startup-error-message{font-size:calc(13px*var(--mobile-text-scale))}
-  .mass-actions{grid-template-columns:1fr 1fr;gap:7px}
+  .mass-actions{gap:7px}
   .mass-primary-action,.mass-action{font-size:calc(12.5px*var(--mobile-text-scale));min-height:52px}
   .mass-water-slider{gap:7px}
 .summary.mass-summary{
@@ -677,10 +679,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .summary.mass-summary .cell:nth-child(2n){
   border-right:none;
 }
-.summary.mass-summary .cell:nth-last-child(-n+1){
-  border-bottom:1px solid var(--line);
-}
-.summary.mass-summary .cell:nth-last-child(-n+2){
+.summary.mass-summary .cell:nth-last-child(-n+3){
   border-bottom:1px solid var(--line);
 }
 .summary.mass-summary .cell:last-child{

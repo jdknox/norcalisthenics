@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20260929-ratio">
+<link rel="stylesheet" href="protein.css?v=20261202-water-slider">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -8327,11 +8327,9 @@ function renderMassQuickActions()
     <button class="mass-action" data-a="mass-entry-open" data-type="checkpoint_weight"${disabled}>Checkpoint</button>
   </div>`;
 
-  h += `<div class="btnrow2"><button class="smallbtn" data-a="drink-scan-open"${disabled}>Scan drink</button></div>`;
-
   h += `<div class="mass-water-slider">
-    <label class="mass-slider-label" for="mass-water-slider">water</label>
-    <input id="mass-water-slider" type="range"
+    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open"${disabled}>Scan drink</button>
+    <input id="mass-water-slider" type="range" aria-label="Water amount"
       min="${g_water_slider_min_ml}" max="${g_water_slider_max_ml}"
       step="${g_water_slider_step_ml}" value="${g_water_slider_ml}"
       data-masswater="slider"${disabled}>
@@ -8450,18 +8448,24 @@ function refreshMassBurnEstimates()
   }
 }
 
-function renderMassSummary()
+function renderMassSummaryTop(totals)
 {
-  let ledger = computeMassLedger(g_view_date);
-  let t = ledger.totals;
+  return `<div class="summary mass-summary-top">
+    <div class="cell"><div class="lab">water in</div><div class="val water">
+      ${Math.round(totals.water_in_ml)} mL</div></div>
+    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn (kcal)</div>
+      <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
+  </div>`;
+}
+
+function renderMassSummary(t)
+{
   let activity = dailyActivityForDate(g_view_date);
   let net = t.total_mass_in_kg - t.inferred_mass_out_kg;
   let latest = t.latest_mass_kg != null ? formatMassKgPlain(t.latest_mass_kg) : '—';
   let h = '';
 
   h += `<div class="summary mass-summary">
-    <div class="cell"><div class="lab">water in</div><div class="val water">
-      ${Math.round(t.water_in_ml)} mL</div></div>
     <div class="cell"><div class="lab">total mass in</div><div class="val">
       ${formatMassKg(t.total_mass_in_kg, false)}</div></div>
     <div class="cell"><div class="lab">food mass in</div><div class="val">
@@ -8478,8 +8482,6 @@ function renderMassSummary()
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
-    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn (kcal)</div>
-      <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
   </div>`;
 
   return h;
@@ -8766,12 +8768,14 @@ function renderMassExportPanel()
 
 function renderMassSection()
 {
+  let ledger = computeMassLedger(g_view_date);
   let h = '';
 
+  h += renderMassSummaryTop(ledger.totals);
   h += renderMassQuickActions();
   h += renderDailyActivityControls();
   h += renderMassEntryDraft();
-  h += renderMassSummary();
+  h += renderMassSummary(ledger.totals);
   h += renderMassEventLog();
   h += renderMassDailySummaries();
   h += renderMassExportPanel();

@@ -197,9 +197,9 @@ def main(chrome):
       let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       training_input.value = '7.4';
       training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
-    assert evaluate(browser, session, '''document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2507';''')
+    assert evaluate(browser, session, '''document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent == '2507';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)' &&
+      document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)' &&
       document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 7.5 && !readUnsyncedFlag() && g_input_save_timer == null')
@@ -278,7 +278,7 @@ def main(chrome):
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="training_minutes"]').value == '7.5';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
+      document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="admin-toggle"]').click();
       let past_steps = document.querySelector('[data-dailyactivity="steps"]');
       past_steps.value = '7000';
@@ -286,14 +286,14 @@ def main(chrome):
       if (historicalBurnKcalText(g_view_date) != '2257') throw Error('first step correction');
       past_steps.value = '8000';
       past_steps.dispatchEvent(new Event('input', {bubbles:true}));
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent.startsWith('2307 (-97 g;');''')
+      document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent.startsWith('2307 (-97 g;');''')
     assert evaluate(browser, session, '''let past_training = document.querySelector('[data-dailyactivity="training_minutes"]');
       past_training.value = '';
       past_training.dispatchEvent(new Event('input', {bubbles:true}));
       if (historicalBurnKcalText(g_view_date) != '2187') throw Error('clearing historical training');
       past_training.value = '16.4';
       past_training.dispatchEvent(new Event('input', {bubbles:true}));
-      document.querySelector('.mass-summary [data-mass-burn-date]').textContent.startsWith('2352 (-103 g;');''')
+      document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent.startsWith('2352 (-103 g;');''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
       let adjusted_activity = parseBackupTSV(buildBackupTSV().text).payload.daily_activity[g_view_date];
       document.querySelector('.body-comp-day-estimate').textContent.trim().startsWith('Estimated burn 2350 (-103 g;') &&
