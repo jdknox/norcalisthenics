@@ -12,6 +12,7 @@ import io
 import json
 import math
 import os
+import re
 import subprocess
 import threading
 import time
@@ -27,6 +28,7 @@ BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1'
 BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1'
 BODY_COMP_SNAPSHOTS_KEY = 'body-comp-model-snapshots:v1'
 BODY_COMP_TIME_ZONE = ZoneInfo('America/Mexico_City')
+WATCH_STEPS_KEY = 'watch-steps:v1'
 
 
 def fileExists(path):
@@ -290,7 +292,16 @@ def proteinMassEventSortKey(event, date):
     return date + 'T' + timestamp[:5]
 
 
-def buildProteinBodyweightKcalCSV(payload):
+def validWatchSteps(value):
+    if not isinstance(value, dict):
+        return False
+    for date, steps in value.items():
+        if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', date) or type(steps) != int or steps < 0:
+            return False
+    return True
+
+
+def buildProteinBodyweightKcalCSV(payload, watch_steps):
     bodyweights = payload.get('bodyweight_by_date') or {}
     log = payload.get('log') or {}
     mass_events = payload.get('mass_events') or {}
@@ -312,7 +323,7 @@ def buildProteinBodyweightKcalCSV(payload):
     writer = csv.writer(output, lineterminator='\n')
     writer.writerow(['date', 'body_mass_kg', 'daily_kcal', 'water_in_kg', 'mass_in_kg', 'steps', 'ebike_minutes', 'ebike_km'])
 
-    for date in sorted(bodyweights.keys() | log.keys() | mass_events.keys() | daily_activity.keys()):
+    for date in sorted(bodyweights.keys() | log.keys() | mass_events.keys() | daily_activity.keys() | watch_steps.keys()):
         bodyweight_kg = bodyweights.get(date)
         if bodyweight_kg != None:
             bodyweight_kg = float(bodyweight_kg or 0)
@@ -371,12 +382,16 @@ def buildProteinBodyweightKcalCSV(payload):
                         bodyweight_kg = weight_kg
 
         activity = daily_activity.get(date) or {}
-        steps = roundProteinExportNumber(float(activity.get('steps') or 0))
+        steps = float(activity.get('steps') or 0)
+        if steps > 0 or activity.get('steps_entered'):
+            steps = roundProteinExportNumber(steps)
+        else:
+            steps = watch_steps.get(date)
         ebike_minutes = roundProteinExportNumber(float(activity.get('ebike_minutes') or 0))
         ebike_km = roundProteinExportNumber(float(activity.get('ebike_km') or 0)*100)/100
         # Paired meal deltas only affect row inclusion, and those days already have a weigh-in.
         total_mass_g = roundProteinExportNumber((water_kg + manual_food_kg + pantry_kg)*1000)
-        if bodyweight_kg == None and kcal <= 0 and not (water_in_ml or total_mass_g or steps or ebike_minutes or ebike_km):
+        if bodyweight_kg == None and kcal <= 0 and steps == None and not (water_in_ml or total_mass_g or ebike_minutes or ebike_km):
             continue
 
         water_kg += food_water_kg
@@ -387,7 +402,7 @@ def buildProteinBodyweightKcalCSV(payload):
             formatProteinExportNumber(kcal, 0),
             formatProteinExportNumber(water_kg, 3) if water_kg else '',
             formatProteinExportNumber(pantry_kg, 3) if pantry_kg else '',
-            steps or '',
+            steps if steps != None else '',
             ebike_minutes or '',
             formatProteinExportNumber(ebike_km, 2) if ebike_km else ''
         ])
@@ -439,10 +454,14 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writePlainText(self, 200, text, 'text/tab-separated-values; charset=utf-8')
 
         if path == '/api/protein-bodyweight-kcal.csv':
-            payload = readSharedStorageValue('protein-loadout:v1')
+            snapshot = readSharedStorageSnapshot()
+            payload = snapshot.get('protein-loadout:v1')
             if isinstance(payload, str):
                 payload = parseStorageValue(payload)
-            text = buildProteinBodyweightKcalCSV(payload or {})
+            watch_steps = snapshot.get(WATCH_STEPS_KEY, {})
+            if not validWatchSteps(watch_steps):
+                watch_steps = {}
+            text = buildProteinBodyweightKcalCSV(payload or {}, watch_steps)
             return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
 
         if path == '/api/body-comp-estimates/history':
@@ -489,6 +508,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             new_value = parseStorageValue(text)
             if key == BODY_COMP_HISTORY_KEY and not validBodyCompDailyHistory(new_value):
                 return writeJsonText(self, 400, {'error': 'invalid daily estimates'})
+            if key == WATCH_STEPS_KEY and not validWatchSteps(new_value):
+                return writeJsonText(self, 400, {'error': 'invalid watch steps'})
             storage_lock.acquire()
             try:
                 data = readSharedStorageFile()

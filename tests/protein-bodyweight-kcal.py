@@ -56,17 +56,27 @@ def main(chrome):
             '2026-10-06': [{'id': 'removed', 'event_type': 'checkpoint_weight', 'body_mass_kg': 79, 'delete_count': 1}]
         },
         'deleted_mass_event_ids': {'legacy-deleted': True},
-        'daily_activity': {'2026-10-04': {'steps': 123.5, 'ebike_minutes': 8.5, 'ebike_km': 2.125}}
+        'daily_activity': {
+            '2026-10-04': {'steps': 123.5, 'ebike_minutes': 8.5, 'ebike_km': 2.125},
+            '2026-10-08': {'steps': 0, 'steps_entered': True}
+        }
     }
     storage = runpy.run_path('shared-server.py')
     state = json.dumps({'protein-loadout:v1': json.dumps(payload), 'other-key': {'log': {}}})
     storage['writeTextFile'](fixture.name + '/storage.json', state)
+    watch_steps = {'2026-10-01': 8780, '2026-10-04': 9000, '2026-10-07': 100, '2026-10-08': 200}
+    connection.request('POST', '/api/storage?key=watch-steps%3Av1', json.dumps(watch_steps))
+    response = connection.getresponse()
+    assert response.status == 200
+    response.read()
     expected = HEADER + (
-        '2026-10-01,81.00,101,0.575,0.175,,,\n'
+        '2026-10-01,81.00,101,0.575,0.175,8780,,\n'
         '2026-10-02,81.25,0,,,,,\n'
         '2026-10-03,80.50,0,,,,,\n'
         '2026-10-04,,0,,,124,9,2.13\n'
         '2026-10-05,,47,,0.120,,,\n'
+        '2026-10-07,,0,,,100,,\n'
+        '2026-10-08,,0,,,0,,\n'
     )
     connection.request('GET', PATH)
     response = connection.getresponse()
@@ -79,7 +89,9 @@ def main(chrome):
     assert response.status == 404
     response.read()
     connection.close()
-    assert storage['readTextFile'](fixture.name + '/storage.json') == state
+    saved = json.loads(storage['readTextFile'](fixture.name + '/storage.json'))
+    assert saved['protein-loadout:v1'] == json.dumps(payload)
+    assert saved['watch-steps:v1'] == watch_steps
 
     browser = subprocess.Popen([
         'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome, '--headless=new', '--disable-gpu',
@@ -89,8 +101,12 @@ def main(chrome):
     target = cdp(browser, 'Target.createTarget', {'url': 'about:blank'})['result']['targetId']
     session = cdp(browser, 'Target.attachToTarget', {'targetId': target, 'flatten': True})['result']['sessionId']
     cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
-    waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight')
+    waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight && g_watch_steps["2026-10-01"] == 8780')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
+    assert evaluate(browser, session, '''g_view_date = '2026-10-01';
+      document.querySelector('[data-tab="mass"]').click();
+      document.querySelector('[data-dailyactivity="steps"]').placeholder == '8780' &&
+      document.querySelector('[data-dailyactivity-summary="steps"]').textContent == '8780';''')
     harness['stopProcess'](server)
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')

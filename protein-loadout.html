@@ -127,6 +127,9 @@ const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
 const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
 const BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1';
 const BODY_COMP_DAILY_CACHE_KEY = 'body-comp-daily-totals:v1';
+const WATCH_STEPS_KEY = 'watch-steps:v1';
+let g_watch_steps = null;
+let g_watch_steps_request_pending = false;
 let g_body_comp_history = null;
 let g_body_comp_request_pending = false;
 let g_body_comp_daily_totals = null;
@@ -1648,7 +1651,7 @@ function setDailyActivityField(date, field, value_text)
 {
   let value = String(value_text == null ? '' : value_text).trim();
   let activity = dailyActivityForDate(date);
-  let previous_steps = loggedDailyActivityValue(activity, 'steps');
+  let previous_steps = stepsForDate(date, activity);
   let previous_training = activity.training_minutes ?? 0;
   let num;
 
@@ -1696,7 +1699,7 @@ function setDailyActivityField(date, field, value_text)
   if (field == 'steps')
   {
     recordHistoricalActivityEdit(date, activity, 'steps_burn_adjustment', 'baseline_steps',
-      previous_steps, loggedDailyActivityValue(activity, 'steps'));
+      previous_steps, stepsForDate(date, activity));
   }
   if (field == 'training_minutes')
   {
@@ -1715,7 +1718,7 @@ function refreshDailyActivitySummary()
   let node;
 
   node = document.querySelector('[data-dailyactivity-summary="steps"]');
-  if (node) node.textContent = String(Math.round(activity.steps));
+  if (node) node.textContent = String(stepsForDate(g_view_date, activity) ?? 0);
 
   node = document.querySelector('[data-dailyactivity-summary="ebike_minutes"]');
   if (node) node.textContent = String(Math.round(activity.ebike_minutes)) + ' min';
@@ -1753,6 +1756,11 @@ function loggedDailyActivityValue(activity, field)
   // Older records used zero for blanks. The entry flag preserves an explicit zero.
   if (activity[field] > 0 || activity[field + '_entered']) return activity[field];
   return null;
+}
+
+function stepsForDate(date, activity)
+{
+  return loggedDailyActivityValue(activity, 'steps') ?? g_watch_steps?.[date] ?? null;
 }
 
 function recordHistoricalActivityEdit(date, activity, adjustment_field, baseline_field, before, after)
@@ -2294,7 +2302,7 @@ function massSummaryForDate(date)
     total_mass_in_g:Math.round(t.total_mass_in_kg*1000),
     inferred_mass_out_g:Math.round(t.inferred_mass_out_kg*1000),
     assumed_water_loss_kg:t.assumed_water_loss_kg,
-    steps:activity.steps,
+    steps:stepsForDate(date, activity),
     ebike_minutes:activity.ebike_minutes,
     ebike_km:activity.ebike_km,
     training_minutes:activity.training_minutes,
@@ -5127,6 +5135,7 @@ function sortedBodyweightKcalExportDates()
   for (let date in g_log) seen[date] = true;
   for (let date in g_mass_events) seen[date] = true;
   for (let date in g_daily_activity) seen[date] = true;
+  for (let date in g_watch_steps) seen[date] = true;
 
   for (let date in seen) dates.push(date);
   dates.sort();
@@ -5146,7 +5155,7 @@ function buildBodyweightKcalCSV()
     let totals = dayTotals(date);
     let mass_summary = massSummaryForDate(date);
     let lowest_weigh_in_kg = mass_summary.min_mass_kg;
-    let has_mass_data = mass_summary.checkpoint_count || mass_summary.water_in_ml || mass_summary.total_mass_in_g || mass_summary.steps || mass_summary.ebike_minutes || mass_summary.ebike_km;
+    let has_mass_data = mass_summary.checkpoint_count || mass_summary.water_in_ml || mass_summary.total_mass_in_g || mass_summary.steps != null || mass_summary.ebike_minutes || mass_summary.ebike_km;
 
     if (bodyweight_kg != null) bodyweight_kg = Number(bodyweight_kg);
     if (lowest_weigh_in_kg != null && (bodyweight_kg == null || lowest_weigh_in_kg < bodyweight_kg))
@@ -5160,7 +5169,7 @@ function buildBodyweightKcalCSV()
       + ',' + csvCell(fmt0(totals.kcal))
       + ',' + csvCell(mass_summary.water_in_kg ? fmt3(mass_summary.water_in_kg) : '')
       + ',' + csvCell(mass_summary.pantry_mass_in_kg ? fmt3(mass_summary.pantry_mass_in_kg) : '')
-      + ',' + csvCell(mass_summary.steps ? Math.round(mass_summary.steps) : '')
+      + ',' + csvCell(mass_summary.steps ?? '')
       + ',' + csvCell(mass_summary.ebike_minutes ? Math.round(mass_summary.ebike_minutes) : '')
       + ',' + csvCell(mass_summary.ebike_km ? fmt2(mass_summary.ebike_km) : '');
     lines.push(line);
@@ -6500,6 +6509,39 @@ function mergeLatestBodyCompEstimate(estimates)
   return mergeBodyCompEstimateHistory({[date]:estimates});
 }
 
+function refreshWatchSteps()
+{
+  if (!g_watch_steps) g_watch_steps = readLocalJson(WATCH_STEPS_KEY) || {};
+  if (!navigator.onLine || g_watch_steps_request_pending) return;
+
+  let request = new XMLHttpRequest();
+  request.open('GET', '/api/storage?key=' + encodeURIComponent(WATCH_STEPS_KEY));
+  request.responseType = 'json';
+  request.timeout = 10000;
+  request.onloadend = function receiveWatchSteps()
+  {
+    g_watch_steps_request_pending = false;
+    if (request.status != 200 || !request.response) return;
+    let steps = parseOptionalJson(request.response.value);
+    if (!steps || typeof steps != 'object' || Array.isArray(steps)) return;
+    let text = JSON.stringify(steps);
+    if (text == JSON.stringify(g_watch_steps)) return;
+
+    g_watch_steps = steps;
+    saveLocalText(WATCH_STEPS_KEY, text);
+    let input = document.querySelector('[data-dailyactivity="steps"]');
+    if (input) input.placeholder = g_watch_steps[g_view_date] ?? '';
+    let summaries = document.querySelector('.mass-daily');
+    if (summaries) summaries.outerHTML = renderMassDailySummaries();
+    let csv = document.getElementById('mass-bodyweight-kcal-export');
+    if (csv) csv.value = buildBodyweightKcalCSV();
+    refreshDailyActivitySummary();
+    refreshNutritionSummary();
+  };
+  g_watch_steps_request_pending = true;
+  request.send();
+}
+
 function refreshBodyCompEstimates()
 {
   if (!g_body_comp_history)
@@ -6609,7 +6651,7 @@ function projectedStepsForToday(steps, average_steps, now)
 function bodyCompBurnForDate(date, estimates)
 {
   let activity = dailyActivityForDate(date);
-  let steps = loggedDailyActivityValue(activity, 'steps');
+  let steps = stepsForDate(date, activity);
   let ebike_minutes = activity.ebike_minutes;
   let training_minutes = activity.training_minutes ?? 0;
   let checkpoint_kg = highestCheckpointMassForDate(date);
@@ -7527,6 +7569,7 @@ function load(tab_refresh = false)
 {
   if (g_load_in_flight) return;
   refreshBodyCompEstimates();
+  refreshWatchSteps();
   g_unsynced_changes = readUnsyncedFlag();
   let load_revision = g_local_revision;
 
@@ -8015,7 +8058,7 @@ function historicalBurnKcal(date)
   if (!model) return burn;
   if (steps_changed)
   {
-    let steps = loggedDailyActivityValue(activity, 'steps') ?? model.averages.steps;
+    let steps = stepsForDate(date, activity) ?? model.averages.steps;
     let baseline_steps = steps_edit.baseline_steps ?? model.averages.steps;
     burn += model.kcal_per_1000_steps.value*(steps - baseline_steps)/1000;
   }
@@ -8353,7 +8396,7 @@ function renderDailyActivityControls()
   h += `<div class="mass-activity-panel">
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">steps</span>
-      <input type="text" inputmode="numeric" data-dailyactivity="steps" value="${esc(loggedDailyActivityValue(activity, 'steps') ?? '')}"${disabled}>
+      <input type="text" inputmode="numeric" data-dailyactivity="steps" title="Watch steps are used when blank" placeholder="${esc(g_watch_steps?.[g_view_date] ?? '')}" value="${esc(loggedDailyActivityValue(activity, 'steps') ?? '')}"${disabled}>
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">e-bike min</span>
@@ -8478,7 +8521,7 @@ function renderMassSummary(t)
     <div class="cell"><div class="lab">net mass balance</div><div class="val">
       ${formatMassKg(net, true)}</div></div>
 
-    <div class="cell"><div class="lab">steps</div><div class="val" data-dailyactivity-summary="steps">${esc(Math.round(activity.steps))}</div></div>
+    <div class="cell"><div class="lab">steps</div><div class="val" data-dailyactivity-summary="steps">${esc(stepsForDate(g_view_date, activity) ?? 0)}</div></div>
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
@@ -8649,6 +8692,7 @@ function renderMassDailySummaries()
   {
     if (dailyActivityHasData(dailyActivityForDate(date))) dates[date] = true;
   }
+  for (let date in g_watch_steps) dates[date] = true;
   dates[g_view_date] = true;
 
   for (let date in dates) list.push(date);
@@ -8679,7 +8723,7 @@ function renderMassDailySummaries()
   for (let i = 0; i < list.length; ++i)
   {
     let s = massSummaryForDate(list[i]);
-    if (!s.checkpoint_count && !s.water_in_ml && !s.total_mass_in_g && !s.steps && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null) continue;
+    if (!s.checkpoint_count && !s.water_in_ml && !s.total_mass_in_g && s.steps == null && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null) continue;
 
     let delta_kg = (s.total_mass_in_g - s.inferred_mass_out_g)/1000.0;
     h += `<tr>
@@ -8689,7 +8733,7 @@ function renderMassDailySummaries()
       <td class="num">${formatMassKg(s.total_mass_in_g/1000)}</td>
       <td class="num">${formatMassKg(s.inferred_mass_out_g/1000)}</td>
       <td class="num">${formatMassKg(delta_kg)}</td>
-      <td class="num">${s.steps ? esc(Math.round(s.steps)) : '—'}</td>
+      <td class="num">${esc(s.steps ?? '—')}</td>
       <td class="num">${s.ebike_minutes ? esc(Math.round(s.ebike_minutes)) + ' min' : '—'}</td>
       <td class="num">${s.ebike_km ? esc(fmt2(s.ebike_km)) + ' km' : '—'}</td>
       <td class="num">${trainingMinutesText(s.training_minutes)}</td>
@@ -8716,7 +8760,7 @@ function renderMassExportPanel()
 
   h += `<div class="exportbox mass-exportbox">
     <div class="mass-section-head">bodymass/kcal export</div>
-    <textarea class="exp-out mass-exp-out" readonly spellcheck="false">${csv_text}</textarea>
+    <textarea id="mass-bodyweight-kcal-export" class="exp-out mass-exp-out" readonly spellcheck="false">${csv_text}</textarea>
     <div class="btnrow2">
       <button class="smallbtn" data-a="mass-export-copy">copy</button>
       <button class="smallbtn" data-a="mass-export-download">download</button>
@@ -11339,6 +11383,7 @@ function resumeSync()
   updateSyncChrome();
   if (!navigator.onLine) return;
   refreshBodyCompEstimates();
+  refreshWatchSteps();
   retrySync();
 }
 
@@ -11426,7 +11471,9 @@ function retryMissingAppResources()
 
 function refreshTodayCalorieWeight()
 {
-  if (document.visibilityState != 'visible' || g_view_date != todayISO()) return;
+  if (document.visibilityState != 'visible') return;
+  refreshWatchSteps();
+  if (g_view_date != todayISO()) return;
   if (bodyCompEstimateForDate(g_view_date))
   {
     refreshNutritionSummary();
