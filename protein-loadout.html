@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261202-water-slider">
+<link rel="stylesheet" href="protein.css?v=20261203-watch-step-relink">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -1715,10 +1715,20 @@ function setDailyActivityField(date, field, value_text)
 function refreshDailyActivitySummary()
 {
   let activity = dailyActivityForDate(g_view_date);
+  let steps = stepsForDate(g_view_date, activity);
+  let watch_status = watchStepsStatus(g_view_date, steps);
   let node;
 
   node = document.querySelector('[data-dailyactivity-summary="steps"]');
-  if (node) node.textContent = String(stepsForDate(g_view_date, activity) ?? 0);
+  if (node) node.textContent = String(steps ?? 0);
+  for (let indicator of document.querySelectorAll('[data-watch-steps-status]'))
+  {
+    indicator.dataset.watchStepsStatus = watch_status;
+  }
+  node = document.querySelector('.watch-steps-count');
+  if (node) node.textContent = g_watch_steps?.[g_view_date] ?? '';
+  node = document.querySelector('[data-a="watch-steps-relink"]');
+  if (node) node.hidden = !watch_status || loggedDailyActivityValue(activity, 'steps') == null;
 
   node = document.querySelector('[data-dailyactivity-summary="ebike_minutes"]');
   if (node) node.textContent = String(Math.round(activity.ebike_minutes)) + ' min';
@@ -1761,6 +1771,13 @@ function loggedDailyActivityValue(activity, field)
 function stepsForDate(date, activity)
 {
   return loggedDailyActivityValue(activity, 'steps') ?? g_watch_steps?.[date] ?? null;
+}
+
+function watchStepsStatus(date, steps)
+{
+  let watch_steps = g_watch_steps?.[date];
+  if (watch_steps == null) return '';
+  return steps == watch_steps ? 'match' : 'mismatch';
 }
 
 function recordHistoricalActivityEdit(date, activity, adjustment_field, baseline_field, before, after)
@@ -8390,14 +8407,26 @@ function renderMassQuickActions()
 function renderDailyActivityControls()
 {
   let activity = dailyActivityForDate(g_view_date);
+  let manual_steps = loggedDailyActivityValue(activity, 'steps');
+  let watch_steps = g_watch_steps?.[g_view_date] ?? '';
+  let watch_status = watchStepsStatus(g_view_date, stepsForDate(g_view_date, activity));
+  let relink_hidden = watch_status && manual_steps != null ? '' : ' hidden';
   let disabled = !viewDateIsEditable() ? ' disabled' : '';
   let h = '';
 
   h += `<div class="mass-activity-panel">
-    <label class="unitinput mass-activity-input">
-      <span class="mass-slider-label">steps</span>
-      <input type="text" inputmode="numeric" data-dailyactivity="steps" title="Watch steps are used when blank" placeholder="${esc(g_watch_steps?.[g_view_date] ?? '')}" value="${esc(loggedDailyActivityValue(activity, 'steps') ?? '')}"${disabled}>
-    </label>
+    <div class="unitinput mass-activity-input" data-watch-steps-status="${watch_status}">
+      <div class="mass-slider-label">
+        <label for="mass-steps-input">steps
+          <span class="watch-steps-icon watch-steps-match" role="img" aria-label="Matches watch steps" title="Matches watch steps"></span>
+          <span class="watch-steps-icon watch-steps-mismatch" role="img" aria-label="Differs from watch steps" title="Differs from watch steps"></span>
+          <span class="watch-steps-count" title="Watch steps">${esc(watch_steps)}</span>
+          <span class="watch-steps-missing">No watch data</span>
+        </label>
+        <button type="button" class="smallbtn watch-steps-relink" data-a="watch-steps-relink" aria-label="Follow watch steps" title="Follow watch steps"${relink_hidden}${disabled}>↻</button>
+      </div>
+      <input id="mass-steps-input" type="text" inputmode="numeric" data-dailyactivity="steps" title="Watch steps are used when blank" placeholder="${esc(watch_steps)}" value="${esc(manual_steps ?? '')}"${disabled}>
+    </div>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">e-bike min</span>
       <input type="text" inputmode="numeric" data-dailyactivity="ebike_minutes" value="${esc(loggedDailyActivityValue(activity, 'ebike_minutes') ?? '')}"${disabled}>
@@ -8504,6 +8533,7 @@ function renderMassSummaryTop(totals)
 function renderMassSummary(t)
 {
   let activity = dailyActivityForDate(g_view_date);
+  let steps = stepsForDate(g_view_date, activity);
   let net = t.total_mass_in_kg - t.inferred_mass_out_kg;
   let latest = t.latest_mass_kg != null ? formatMassKgPlain(t.latest_mass_kg) : '—';
   let h = '';
@@ -8521,7 +8551,7 @@ function renderMassSummary(t)
     <div class="cell"><div class="lab">net mass balance</div><div class="val">
       ${formatMassKg(net, true)}</div></div>
 
-    <div class="cell"><div class="lab">steps</div><div class="val" data-dailyactivity-summary="steps">${esc(stepsForDate(g_view_date, activity) ?? 0)}</div></div>
+    <div class="cell"><div class="lab">steps</div><div class="val" data-dailyactivity-summary="steps" data-watch-steps-status="${watchStepsStatus(g_view_date, steps)}">${esc(steps ?? 0)}</div></div>
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
     <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
@@ -10662,6 +10692,17 @@ document.addEventListener('change', function(ev)
 {
   let target = ev.target;
 
+  if (target.dataset.dailyactivity == 'steps' && viewDateIsEditable())
+  {
+    let watch_steps = g_watch_steps?.[g_view_date];
+    if (watch_steps != null && target.value.trim() && Number(target.value) == watch_steps)
+    {
+      target.value = '';
+      setDailyActivityField(g_view_date, 'steps', '');
+    }
+    return;
+  }
+
   if (target.dataset.mealentry)
   {
     let meal = g_temporary_meal_edit;
@@ -11131,6 +11172,12 @@ document.addEventListener('click', function(ev)
       feedback_bounds = target.getBoundingClientRect();
       feedback_message = addMassWater(parseWaterSliderText() || g_water_slider_ml);
       showAddFeedback(feedback_bounds, feedback_message);
+      return;
+
+    case 'watch-steps-relink':
+      if (!viewDateIsEditable() || g_watch_steps?.[g_view_date] == null) return;
+      setDailyActivityField(g_view_date, 'steps', '');
+      render();
       return;
 
     case 'mass-entry-open':

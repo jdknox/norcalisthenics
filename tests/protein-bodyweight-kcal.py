@@ -107,6 +107,45 @@ def main(chrome):
       document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="steps"]').placeholder == '8780' &&
       document.querySelector('[data-dailyactivity-summary="steps"]').textContent == '8780';''')
+    assert evaluate(browser, session, '''let match_icon = document.querySelector('.watch-steps-match');
+      let summary = document.querySelector('[data-dailyactivity-summary="steps"]');
+      getComputedStyle(match_icon).display == 'inline-block' &&
+      getComputedStyle(document.querySelector('.watch-steps-count')).display == 'none' &&
+      getComputedStyle(document.querySelector('.watch-steps-missing')).display == 'none' &&
+      getComputedStyle(summary).color == getComputedStyle(match_icon).color;''')
+    assert evaluate(browser, session, '''g_view_date = '2026-10-04';
+      render();
+      let count = document.querySelector('.watch-steps-count');
+      getComputedStyle(count).display == 'inline' && count.textContent == '9000' &&
+      getComputedStyle(document.querySelector('.watch-steps-mismatch')).display == 'inline-block' &&
+      getComputedStyle(document.querySelector('.watch-steps-match')).display == 'none';''')
+    assert evaluate(browser, session, '''g_view_date = '2026-10-02';
+      render();
+      getComputedStyle(document.querySelector('.watch-steps-mismatch')).display == 'none' &&
+      getComputedStyle(document.querySelector('.watch-steps-match')).display == 'none' &&
+      getComputedStyle(document.querySelector('.watch-steps-missing')).display == 'inline';''')
+    assert evaluate(browser, session, '''g_view_date = '2026-10-04';
+      render();
+      document.querySelector('[data-a="admin-toggle"]').click();
+      let relink = document.querySelector('[data-a="watch-steps-relink"]');
+      if (relink.hidden || relink.disabled) throw Error('missing re-link button');
+      relink.click();
+      let input = document.querySelector('[data-dailyactivity="steps"]');
+      input.value == '' && input.placeholder == '9000' &&
+      document.querySelector('[data-a="watch-steps-relink"]').hidden &&
+      document.querySelector('[data-dailyactivity-summary="steps"]').textContent == '9000';''')
+    assert evaluate(browser, session, '''g_view_date = '2026-10-08';
+      render();
+      let exact_input = document.querySelector('[data-dailyactivity="steps"]');
+      exact_input.value = '200';
+      exact_input.dispatchEvent(new Event('input', {bubbles:true}));
+      if (exact_input.value != '200') throw Error('matching prefix cleared during typing');
+      exact_input.dispatchEvent(new Event('change', {bubbles:true}));
+      exact_input.value == '' && loggedDailyActivityValue(dailyActivityForDate(g_view_date), 'steps') == null;''')
+    waitFor(browser, session, 'g_input_save_timer == null && !readUnsyncedFlag()')
+    expected = expected.replace(',,,124,9,2.13', ',,,9000,9,2.13')
+    expected = expected.replace('2026-10-08,,0,,,0,,', '2026-10-08,,0,,,200,,')
+    assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
     harness['stopProcess'](server)
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')
