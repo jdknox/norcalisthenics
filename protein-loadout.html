@@ -7582,7 +7582,7 @@ function saveAuthoritativeReplacement()
   save();
 }
 
-function load(tab_refresh = false)
+function load()
 {
   if (g_load_in_flight) return;
   refreshBodyCompEstimates();
@@ -7681,11 +7681,16 @@ function load(tab_refresh = false)
     receivePantryLink();
   }
 
-  let showed_cached_data = isCachedProteinPage() && !document.getElementById('app').hasChildNodes();
-  if (showed_cached_data)
+  let app_ready = !!document.getElementById('pantry-link-notice');
+  if (!app_ready)
   {
-    applyLoaded(readLocalJson(g_storage_key));
-    finishLoad();
+    let local_payload = readLocalJson(g_storage_key);
+    if (local_payload || isCachedProteinPage())
+    {
+      applyLoaded(local_payload);
+      finishLoad();
+      app_ready = true;
+    }
   }
 
   if (window.storage && window.storage.get)
@@ -7696,7 +7701,7 @@ function load(tab_refresh = false)
     window.storage.get(g_storage_key).then(function(result)
     {
       g_load_in_flight = false;
-      if (tab_refresh && isTextInputFocused())
+      if (app_ready && isTextInputFocused())
       {
         g_tab_sync_pending = true;
         return;
@@ -7740,7 +7745,7 @@ function load(tab_refresh = false)
     {
       g_load_in_flight = false;
       setSyncFailed('local only / sync failed', error);
-      if (!tab_refresh && !showed_cached_data && load_revision == g_local_revision)
+      if (!app_ready && load_revision == g_local_revision)
       {
         applyLoaded(readLocalJson(g_storage_key));
         finishLoad();
@@ -7754,8 +7759,11 @@ function load(tab_refresh = false)
     return;
   }
 
-  applyLoaded(readLocalJson(g_storage_key));
-  finishLoad();
+  if (!app_ready)
+  {
+    applyLoaded(readLocalJson(g_storage_key));
+    finishLoad();
+  }
   setSyncFailed('local only / shared storage unavailable');
 }
 
@@ -11449,7 +11457,7 @@ function syncAfterTabSwitch()
     return;
   }
   g_tab_sync_pending = false;
-  load(true);
+  load();
 }
 
 document.addEventListener('focusout', function()

@@ -4,13 +4,16 @@
 // usable page across worker updates, including updates installed off-LAN.
 const PROTEIN_PAGE_CACHE = 'protein-offline-page';
 const PROTEIN_PAGE_PATH = '/protein-loadout.html';
+const PROTEIN_LIVE_WAIT_MS = 2500;
 
 self.addEventListener('install', function installProteinWorker(event)
 {
   // The page that registers this worker may have loaded before it controls navigation.
-  event.waitUntil(fetch(PROTEIN_PAGE_PATH, {cache:'no-store'}).then(
-    cacheProteinPage, reportProteinCacheError
-  ).then(function activateProteinWorker()
+  event.waitUntil(useCachedProteinPage(null).then(function seedProteinCache(cached)
+  {
+    if (cached) return;
+    return fetch(PROTEIN_PAGE_PATH, {cache:'no-store'}).then(cacheProteinPage, reportProteinCacheError);
+  }).then(function activateProteinWorker()
   {
     return self.skipWaiting();
   }));
@@ -35,14 +38,22 @@ self.addEventListener('fetch', function openProteinPage(event)
     if (response.ok) return cacheProteinPage(response.clone());
   }, reportProteinCacheError));
 
-  event.respondWith(network.then(function useLiveProteinPage(response)
+  let live_page = network.then(function useLiveProteinPage(response)
   {
     if ([502, 503, 504].includes(response.status)) return useCachedProteinPage(response);
     return response;
   }, function useOfflineProteinPage()
   {
     return useCachedProteinPage(Response.error());
-  }));
+  });
+  let cache_deadline = new Promise(function waitForLiveProteinPage(resolve)
+  {
+    setTimeout(function openSavedProteinPage()
+    {
+      resolve(useCachedProteinPage(live_page));
+    }, PROTEIN_LIVE_WAIT_MS);
+  });
+  event.respondWith(Promise.race([live_page, cache_deadline]));
 });
 
 function cacheProteinPage(response)

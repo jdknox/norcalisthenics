@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 
 harness = runpy.run_path('tests/protein-offline-cache.py')
@@ -34,11 +35,13 @@ def main(chrome):
     atexit.register(harness['stopProcess'], browser)
 
     first = openTab(browser, url)
-    waitFor(browser, first, 'navigator.serviceWorker.controller && document.querySelector(".site-version") && !g_sync_in_flight')
-    harness['stopProcess'](server)
+    waitFor(browser, first, 'navigator.serviceWorker.controller && document.querySelector(".site-version") && !g_load_in_flight && !g_sync_in_flight')
     package_link = '#pantry-add?v=1&name=Caf%C3%A9%20%22Lime%22%20%26%20Tea%2B&barcode=012345678905&serving_g=500&volume_ml=480&basis=serving&protein_g=0&water_pct=0'
-    second = openTab(browser, url + package_link)
+    started = time.monotonic()
+    second = openTab(browser, url + '?stalled' + package_link)
     waitFor(browser, second, 'isCachedProteinPage() && g_scoop_add_draft && g_scoop_add_draft.pantry_link')
+    assert time.monotonic() - started < 5, 'pantry link waited on the stalled server'
+    assert evaluate(browser, second, 'g_load_in_flight'), 'pantry link opens while storage is pending'
     assert evaluate(browser, second, '''g_scoop_add_draft.name == 'Café "Lime" & Tea+' &&
       g_scoop_add_draft.barcode == '012345678905' && g_scoop_add_draft.volume == '480' &&
       g_scoop_add_draft.macro_protein == '0' && g_scoop_add_draft.macro_kcal == '' && g_scoop_add_draft.water_content == '0' ''')
@@ -53,7 +56,8 @@ def main(chrome):
     assert evaluate(browser, first, 'g_scoop_add_draft.name == "Noodle bowl" && document.getElementById("pantry-add-editor").textContent.includes("Estimated values")')
 
     evaluate(browser, second, 'document.querySelector(\'[data-a="scoop-add-item-save"]\').click()')
-    waitFor(browser, second, '!location.hash && findPantryBarcode("012345678905")')
+    waitFor(browser, second, '!location.hash && findPantryBarcode("012345678905") && readUnsyncedFlag()')
+    harness['stopProcess'](server)
     evaluate(browser, first, 'document.querySelector(\'[data-a="scoop-add-item-save"]\').click()')
     assert evaluate(browser, first, '!location.hash && g_scoop_items.some(item => item.name == "Noodle bowl")')
     # Simulate a tab persisting its older whole snapshot after a linked add.
@@ -87,7 +91,7 @@ def main(chrome):
     harness['startServer'](port, fixture.name)
     evaluate(browser, second, 'window.dispatchEvent(new Event("online"))')
     waitFor(browser, second, 'isCachedProteinPage() && !readUnsyncedFlag() && !Object.keys(localStorage).some(key => key.startsWith(PANTRY_LINK_ITEM_PREFIX))')
-    cdp(browser, 'Page.reload', {}, second)
+    cdp(browser, 'Page.navigate', {'url':url}, second)
     waitFor(browser, second, 'document.querySelector(".site-version") && !isCachedProteinPage() && !readUnsyncedFlag() && !Object.keys(localStorage).some(key => key.startsWith(PANTRY_LINK_ITEM_PREFIX))')
     handle = open(fixture.name + '/storage.json', encoding='utf-8')
     payload = json.load(handle)['protein-loadout:v1']

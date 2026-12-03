@@ -22,6 +22,8 @@ def serve(port, directory):
     def getFixture(request):
         if request.path == '/protein-loadout.html?slow':
             time.sleep(2)
+        if request.path == '/protein-loadout.html?stalled':
+            time.sleep(12)
         if request.path == '/api/body-comp-estimates/history' and os.access(directory + '/legacy-estimates', os.F_OK):
             return request.send_error(404)
         if os.access(directory + '/worker-update', os.F_OK):
