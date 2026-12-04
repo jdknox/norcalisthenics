@@ -1,0 +1,95 @@
+Weight: 80.15 kg
+Display Unit: KG
+Impedance: 529 Ω
+Body Mass Index: 26.17
+Body Fat Percentage: 20.0%
+Fat-Free Weight: 64.12 kg
+Subcutaneous Fat Percentage: 17.5%
+Visceral Fat Value: 8
+Body Water Percentage: 57.8%
+Basal Metabolic Rate: 1754 calories
+Skeletal Muscle Percentage: 51.7%
+Muscle Mass: 60.91 kg
+Bone Mass: 3.21 kg
+Protein Percentage: 18.2%
+Metabolic Age: 30 years
+
+Weight: 80.15 kg
+Display Unit: KG
+Impedance: 528 Ω
+Body Mass Index: 26.17
+Body Fat Percentage: 20.0%
+Fat-Free Weight: 64.12 kg
+Subcutaneous Fat Percentage: 17.5%
+Visceral Fat Value: 8
+Body Water Percentage: 57.8%
+Basal Metabolic Rate: 1754 calories
+Skeletal Muscle Percentage: 51.7%
+Muscle Mass: 60.91 kg
+Bone Mass: 3.21 kg
+Protein Percentage: 18.2%
+Metabolic Age: 30 years
+
+Weight: 80.15 kg
+Display Unit: KG
+Impedance: 530 Ω
+Body Mass Index: 26.17
+Body Fat Percentage: 20.0%
+Fat-Free Weight: 64.12 kg
+Subcutaneous Fat Percentage: 17.5%
+Visceral Fat Value: 8
+Body Water Percentage: 57.8%
+Basal Metabolic Rate: 1754 calories
+Skeletal Muscle Percentage: 51.7%
+Muscle Mass: 60.91 kg
+Bone Mass: 3.21 kg
+Protein Percentage: 18.2%
+Metabolic Age: 30 years
+
+Weight: 80.15 kg
+Display Unit: KG
+Impedance: 531 Ω
+Body Mass Index: 26.17
+Body Fat Percentage: 20.0%
+Fat-Free Weight: 64.12 kg
+Subcutaneous Fat Percentage: 17.5%
+Visceral Fat Value: 8
+Body Water Percentage: 57.8%
+Basal Metabolic Rate: 1754 calories
+Skeletal Muscle Percentage: 51.7%
+Muscle Mass: 60.91 kg
+Bone Mass: 3.21 kg
+Protein Percentage: 18.2%
+Metabolic Age: 30 years
+
+Weight: 79.9 kg
+Display Unit: KG
+Impedance: 525 Ω
+Body Mass Index: 26.08
+Body Fat Percentage: 19.8%
+Fat-Free Weight: 64.08 kg
+Subcutaneous Fat Percentage: 17.3%
+Visceral Fat Value: 8
+Body Water Percentage: 57.9%
+Basal Metabolic Rate: 1754 calories
+Skeletal Muscle Percentage: 51.8%
+Muscle Mass: 60.88 kg
+Bone Mass: 3.20 kg
+Protein Percentage: 18.3%
+Metabolic Age: 30 years
+
+Weight: 79.9 kg
+Display Unit: KG
+Impedance: 527 Ω
+Body Mass Index: 26.08
+Body Fat Percentage: 19.8%
+Fat-Free Weight: 64.08 kg
+Subcutaneous Fat Percentage: 17.3%
+Visceral Fat Value: 8
+Body Water Percentage: 57.9%
+Basal Metabolic Rate: 1754 calories
+Skeletal Muscle Percentage: 51.8%
+Muscle Mass: 60.88 kg
+Bone Mass: 3.20 kg
+Protein Percentage: 18.3%
+Metabolic Age: 30 years

@@ -1,0 +1,18 @@
+[Unit]
+Description=Log Etekcity scale measurements over Bluetooth
+Wants=bluetooth.service
+After=bluetooth.service
+PartOf=bluetooth.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=knox
+UMask=0077
+ExecStart=/home/knox/.local/share/norcalisthenics/bia/venv/bin/python /home/knox/.local/share/norcalisthenics/bia/pi_scale_logger.py D0:4D:00:3B:3F:58 /home/knox/.local/share/norcalisthenics/bia/impedance_data.csv
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
