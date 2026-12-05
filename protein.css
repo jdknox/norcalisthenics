@@ -714,11 +714,26 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .mass-exportbox{margin-top:16px}
 .mass-exp-out{min-height:130px}
 #printlist{display:none}
+@font-face{
+  font-family:'Roboto Condensed';
+  src:url('assets/protein-fonts/roboto-condensed-latin.woff2') format('woff2');
+  font-weight:100 900;
+  font-display:swap;
+}
+@font-face{
+  font-family:Iosevka;
+  src:url('assets/protein-fonts/iosevka-latin.woff2') format('woff2');
+  font-display:swap;
+}
 @media (max-width:520px){
-  :root{--mobile-text-scale:1.25}
+  :root{
+    --sans:'Roboto Condensed',Roboto,Arial,sans-serif;
+    --mono:Iosevka,ui-monospace,monospace;
+    --mobile-text-scale:1.25;
+  }
   .admin-banner{left:12px;right:12px}
   .mass-activity-panel{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .watch-steps-missing{font-size:9px}
+  .watch-steps-missing{font-size:10.5px}
   body{font-size:calc(16px*var(--mobile-text-scale))}
   main{padding-left:12px;padding-right:12px}
   .targetrow input{font-size:calc(16px*var(--mobile-text-scale))}

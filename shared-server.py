@@ -3,6 +3,7 @@
 # > [!WARNING]
 # > ⚠️ **AI-gerenated Code:**
 
+import base64
 import csv
 import glob
 import gzip
@@ -85,6 +86,12 @@ def versionHtmlScripts(html_text):
         css_start = html_text.index('<link rel="stylesheet" href="protein.css')
         css_end = html_text.index('>', css_start) + 1
         css_text = readTextFile('protein.css')
+        for font in ('roboto-condensed-latin.woff2', 'iosevka-latin.woff2'):
+            font_path = 'assets/protein-fonts/' + font
+            font_file = open(font_path, 'rb')
+            font_data = base64.b64encode(font_file.read()).decode('ascii')
+            font_file.close()
+            css_text = css_text.replace(f"url('{font_path}')", f"url('data:font/woff2;base64,{font_data}')")
         html_text = html_text[:css_start] + '<style id="protein-styles">\n' + css_text + '\n</style>' + html_text[css_end:]
         storage_script = readTextFile('protein-shared-storage.js')
         html_text = html_text.replace('<script src="protein-shared-storage.js"></script>', '<script id="protein-storage">\n' + storage_script + '\n</script>')
