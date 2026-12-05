@@ -6661,7 +6661,7 @@ function requestBodyCompEstimates(use_history)
 
 function projectedStepsForToday(steps, average_steps, now)
 {
-  let elapsed = todayCalorieWeight(now);
+  let elapsed = todayStepsWeight(now);
   return steps + Math.max(0, average_steps - steps)*(1 - elapsed);
 }
 
@@ -9928,10 +9928,29 @@ function renderTagFilterBar()
   return h;
 }
 
-function todayCalorieWeight(now)
+function todayStepsWeight(now)
 {
   let hours = now.getHours() + now.getMinutes()/60 + now.getSeconds()/3600;
   return Math.max(0, Math.min(1, (hours - 10)/12));
+}
+
+// Mean cumulative intake from 57 pantry log days, Oct 1 through Dec 3, 2026.
+const KCAL_INTAKE_SHARE_BY_HOUR = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                       // 00:00–09:00
+  0.0002, 0.0249, 0.0939, 0.1569, 0.1757, 0.2586,     // 10:00–15:00
+  0.4246, 0.5584, 0.6122, 0.7048, 0.7365, 0.7986,     // 16:00–21:00
+  0.8771, 0.9753, 0.9928, 1                           // 22:00–01:00 next day
+];
+
+function todayKcalIntakeWeight(now)
+{
+  let hour = now.getHours();
+  // The pantry day rolls over at 01:00.
+  if (hour == 0) hour = 24;
+  let fraction = now.getMinutes()/60 + now.getSeconds()/3600;
+  let start = KCAL_INTAKE_SHARE_BY_HOUR[hour];
+  let end = KCAL_INTAKE_SHARE_BY_HOUR[hour + 1];
+  return start + (end - start)*fraction;
 }
 
 function calculateMeanLoggedProtein(start_date, ndays, now = new Date())
@@ -9971,7 +9990,7 @@ function calculateMeanLoggedProtein(start_date, ndays, now = new Date())
   let kcal_weight = kcal_days;
   if (today_kcal > 0)
   {
-    let today_weight = today == currentCalendarISO(now) ? todayCalorieWeight(now) : 1;
+    let today_weight = todayKcalIntakeWeight(now);
     if (ndays == 7)
     {
       if (readLocalText(WEEKLY_KCAL_FULL_WEIGHT_KEY) == today) today_weight = 1;
