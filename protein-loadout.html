@@ -8178,7 +8178,7 @@ function renderBodyCompDayEstimate(totals)
     // <small>${bodyCompDataDateText(estimates)}${activity_text}<br>${mass_text}</small>
 }
 
-function bodyCompRateText(rate, scale = 1)
+function bodyCompRateText(rate, scale=1)
 {
   let text = fmt0(rate.value*scale);
   if (Number.isFinite(rate.sd)) text += ' ± ' + fmt0(rate.sd*scale);
@@ -8196,7 +8196,8 @@ function renderBodyCompEstimateDetails()
   if (tissue && Number.isFinite(tissue.kg) && Number.isFinite(tissue.kg_per_week_14d))
   {
     let sign = tissue.kg_per_week_14d > 0 ? '+' : '';
-    tissue_html = `<dt>Tissue trend, last 14 days</dt><dd>${fmt2(tissue.kg)} kg · ${sign}${fmt2(tissue.kg_per_week_14d)} kg/week</dd>`;
+    tissue_html = `<dt>Tissue trend, last 14 days</dt>
+      <dd>${fmt2(tissue.kg)} kg · ${sign}${fmt2(tissue.kg_per_week_14d)} kg/week</dd>`;
   }
   return `<section class="trends-card"><h2>Desktop energy estimate</h2>
     <dl class="trends-values">
@@ -8204,7 +8205,11 @@ function renderBodyCompEstimateDetails()
       <dt>Baseline maintenance</dt><dd><span class="trends-kcal">${bodyCompRateText(estimates.maintenance_kcal)}</span> /day</dd>
       <dt>Steps</dt><dd><span class="trends-kcal">${bodyCompRateText(estimates.kcal_per_1000_steps)}</span> /kstep</dd>
       <dt>E-bike</dt><dd><span class="trends-kcal">${fmt0(ebike_kcal_per_hour)}</span> /½hr</dd>
-      <dt>Training</dt><dd><span class="trends-kcal">${bodyCompRateText(estimates.training_kcal_per_min, 12)}</span> /12 min</dd>
+      <dt>Training</dt>
+        <dd>
+          <span class="trends-kcal">
+          ${bodyCompRateText(estimates.training_kcal_per_min, 6)}</span> /6 min
+        </dd>
       ${tissue_html}
     </dl><p class="note">${bodyCompDataDateText(estimates)}. ± values show model standard deviations.</p>
   </section>`;
