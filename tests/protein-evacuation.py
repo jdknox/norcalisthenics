@@ -87,6 +87,8 @@ def main(chrome):
     assert rows[0]['raw_weight_kg'] == '78.250' and rows[0]['impedance_ohms'] == '520'
     assert rows[0]['adjusted_reference_kg'] == '77.750'
     assert rows[1]['impedance_ohms'] == '530' and rows[1]['linked_checkpoint_id'] == 'checkpoint:linked-checkpoint'
+    assert rows[1]['checkpoint_id'] == ''
+    assert rows[2]['checkpoint_id'] == rows[1]['linked_checkpoint_id']
     assert rows[2]['impedance_ohms'] == '' and rows[3]['impedance_ohms'] == ''
     assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
       let grams = document.querySelector('[data-scale-edit="grams"]');
@@ -219,7 +221,10 @@ def main(chrome):
     assert after_late['adjusted_reference_kg'] == ref['adjusted_reference_kg']
     assert after_late['linked_checkpoint_id'] == 'checkpoint:mean-checkpoint' and after_late['impedance_ohms'] == '525.0'
     assert any(row['impedance_ohms'] == '580' and row['source'] == 'bluetooth' for row in rows)
-    assert all(row['source'] != 'bluetooth_average' for row in exportRows(connection, '/api/protein-weigh-ins.csv?raw=1'))
+    raw_rows = exportRows(connection, '/api/protein-weigh-ins.csv?raw=1')
+    assert all(row['source'] != 'bluetooth_average' for row in raw_rows)
+    assert any(row['checkpoint_id'] == after_late['linked_checkpoint_id'] for row in raw_rows)
+    assert any(row['linked_checkpoint_id'] == after_late['linked_checkpoint_id'] for row in raw_rows)
     evaluate(browser, session, 'refreshBluetoothWeighIns()')
     waitFor(browser, session, 'g_bluetooth_weigh_ins.some(reading => reading.impedance_ohms == 580) && !g_bluetooth_weigh_ins_pending')
     connection.close()

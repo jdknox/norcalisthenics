@@ -571,7 +571,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
     writer = csv.writer(output, lineterminator='\n')
     writer.writerow(['date', 'timestamp', 'source', 'raw_weight_kg', 'corrected_weight_kg', 'impedance_ohms',
                      'daily_reference', 'reference_weight_kg', 'evacuation_delta_kg', 'adjusted_reference_kg',
-                     'linked_checkpoint_id', 'reading_count', 'impedance_count'])
+                     'linked_checkpoint_id', 'reading_count', 'impedance_count', 'checkpoint_id'])
     for date in sorted(readings_by_date.keys() | events_by_date.keys()):
         readings = readings_by_date.get(date, {})
         events = activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids)
@@ -628,6 +628,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
             is_reference = reading['id'] == reference_id
             impedance = reading['impedance_ohms']
             is_mean = reading['source'] == 'bluetooth_average'
+            checkpoint_id = reading['id'] if reading['source'] == 'checkpoint' else ''
             corrected_grams = reading['corrected_grams'] if is_mean else scaleAdjustedGrams(reading, records)
             corrected_weight = formatProteinExportNumber(corrected_grams/1000, 3)
             writer.writerow([
@@ -636,7 +637,8 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
                 int(is_reference),
                 (reference_weight or corrected_weight) if is_reference else '',
                 delta if is_reference else '', adjusted if is_reference else '', linked_checkpoints.get(reading['id'], ''),
-                reading.get('reading_count', 1), reading.get('impedance_count', int(impedance != None))
+                reading.get('reading_count', 1), reading.get('impedance_count', int(impedance != None)),
+                checkpoint_id
             ])
     return output.getvalue()
 
