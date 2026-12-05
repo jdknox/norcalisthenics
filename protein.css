@@ -28,6 +28,10 @@ html[data-protein-offline] body::before{border-color:var(--search-hi)}
 body.admin-mode::after{content:'';position:fixed;inset:14px;border:3px solid var(--coral);border-radius:6px;pointer-events:none;z-index:9997}
 .admin-banner {
   position: fixed;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   left: 15%;
   top: 12px;
   transform: translateX(-0%);
@@ -231,6 +235,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .smallbtn[data-a="scoop-add-item-cancel"],.smallbtn[data-a="scoop-edit-cancel"]{color:var(--coral);border-color:var(--coral)}
 .smallbtn[data-a="scoop-add-item-cancel"]:hover,.smallbtn[data-a="scoop-edit-cancel"]:hover{color:var(--bg);background:var(--coral)}
 .admin-toggle.admin-on{color:#1b0f0b;background:var(--coral);border-color:#f0b09c;font-weight:666}
+.admin-banner .admin-toggle{padding:2px 6px;font-size:11px;white-space:nowrap}
 .datenav{display:flex;align-items:center;gap:10px;margin:0px 0 12px}
 .dateblock{display:block;width:max-content;max-width:100%}
 .dateblock .datenav{align-items:flex-end;margin:0px 0 0}
@@ -660,6 +665,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 #printlist{display:none}
 @media (max-width:520px){
   :root{--mobile-text-scale:1.25}
+  .admin-banner{left:12px;right:12px}
   .mass-activity-panel{grid-template-columns:repeat(2,minmax(0,1fr))}
   .watch-steps-missing{font-size:9px}
   body{font-size:calc(16px*var(--mobile-text-scale))}
