@@ -1,0 +1,239 @@
+"""Run from the repo root with python3 tests/protein-evacuation.py /path/to/chrome."""
+
+import atexit
+import csv
+import http.client
+import io
+import runpy
+import subprocess
+import sys
+import tempfile
+
+
+def exportRows(connection, path='/api/protein-weigh-ins.csv'):
+    connection.request('GET', path)
+    response = connection.getresponse()
+    assert response.status == 200
+    return list(csv.DictReader(io.StringIO(response.read().decode())))
+
+
+def main(chrome):
+    harness = runpy.run_path('tests/protein-offline-cache.py')
+    cdp = harness['cdp']
+    evaluate = harness['evaluate']
+    waitFor = harness['waitFor']
+    fixture = tempfile.TemporaryDirectory(prefix='protein-evacuation-test-')
+    atexit.register(fixture.cleanup)
+    header = 'unix_timestamp,iso8601_timestamp,weight_kg,impedance_ohms\n'
+    inputs = {
+        'impedance_data.csv': (
+            '1796389200,2026-12-04T07:00:00-06:00,78.250,520\n'
+            '1796414400,2026-12-04T14:00:00-06:00,79.000,530\n'
+        ),
+        'weight_only.csv': '1796414760,2026-12-04T14:06:00-06:00,78.650,\n',
+        'household_impedance_data.csv': '1796389260,2026-12-04T07:01:00-06:00,65.000,550\n'
+    }
+    for filename, rows in inputs.items():
+        handle = open(fixture.name + '/' + filename, 'w', encoding='utf-8')
+        handle.write(header + rows)
+        handle.close()
+    server, port = harness['startServer'](0, fixture.name)
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    assert len(exportRows(connection)) == 3
+    browser = subprocess.Popen([
+        'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome, '--headless=new', '--disable-gpu',
+        '--no-sandbox', '--remote-debugging-pipe', '--user-data-dir=' + fixture.name + '/chrome', 'about:blank'
+    ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    atexit.register(harness['stopProcess'], browser)
+    target = cdp(browser, 'Target.createTarget', {'url': 'about:blank'})['result']['targetId']
+    session = cdp(browser, 'Target.attachToTarget', {'targetId': target, 'flatten': True})['result']['sessionId']
+    cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
+    waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight')
+    evaluate(browser, session, '''g_view_date = '2026-12-04';
+      document.querySelector('[data-tab="mass"]').click();''')
+    waitFor(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row").length == 3 && !g_load_in_flight && !g_sync_in_flight')
+    assert evaluate(browser, session, '''let summary = document.getElementById('mass-summary-details');
+      if (summary.open) throw Error('mass summary should start collapsed');
+      summary.querySelector('summary').click();
+      render();
+      document.getElementById('mass-summary-details').open;''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
+      let reference = document.querySelector('[data-scale-edit="reference"]');
+      reference.click();
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      let marked = document.querySelector('.scale-reference');
+      document.querySelectorAll('.scale-reference-marker').length == 1 &&
+      getComputedStyle(marked.querySelector('.mass-event-title')).color ==
+        getComputedStyle(marked.querySelector('.scale-reference-marker')).color;''')
+    assert evaluate(browser, session, '''g_mass_events[g_view_date].push({
+        id:'linked-checkpoint', timestamp:g_view_date + 'T14:01', event_type:'checkpoint_weight', body_mass_kg:79
+      });
+      render();
+      document.querySelector('[data-a="scale-reading-edit"][data-reading="checkpoint:linked-checkpoint"]').click();
+      let link = document.querySelector('[data-scale-edit="link"]');
+      link.selectedIndex = 1;
+      link.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('[data-scale-edit="clothing"]').click();
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      document.querySelectorAll('#mass-event-log .scale-log-row').length == 3 &&
+      document.querySelector('.scale-log-row[data-reading="checkpoint:linked-checkpoint"]').textContent.includes('530 Ω');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
+      document.querySelector('.scale-log-row [data-role="before"]').click();
+      document.querySelector('.scale-log-row [data-role="after"]').click();
+      document.getElementById('evacuation-preview').textContent == '78.10 kg − 0.35 kg = 77.75 kg';''')
+    evaluate(browser, session, 'document.querySelector(\'[data-a="evacuation-save"]\').click()')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    rows = exportRows(connection)
+    assert rows[0]['raw_weight_kg'] == '78.250' and rows[0]['impedance_ohms'] == '520'
+    assert rows[0]['adjusted_reference_kg'] == '77.750'
+    assert rows[1]['impedance_ohms'] == '530' and rows[1]['linked_checkpoint_id'] == 'checkpoint:linked-checkpoint'
+    assert rows[2]['impedance_ohms'] == '' and rows[3]['impedance_ohms'] == ''
+    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
+      let grams = document.querySelector('[data-scale-edit="grams"]');
+      grams.value = '225';
+      grams.dispatchEvent(new Event('input', {bubbles:true}));
+      if (document.getElementById('scale-edit-preview').textContent != 'Corrected ' + fmt2(78.025) + ' kg'
+          || !document.querySelector('.scale-adjusted-reference').textContent.includes('77.75 kg')) throw Error('unsaved clothing preview');
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      document.querySelector('.scale-adjusted-reference').textContent.includes(fmt2(77.675) + ' kg');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
+      document.querySelector('[data-scale-edit="clothing"]').click();
+      if (document.getElementById('scale-edit-preview').textContent != 'Corrected 78.25 kg') throw Error('toggle preview');
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      document.querySelector('.scale-adjusted-reference').textContent.includes('77.90 kg');''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
+      document.querySelector('[data-a="evacuation-pick"][data-role="after"][data-reading="manual"]').click();
+      let manual = document.querySelector('[data-evacuation-weight="after"]');
+      manual.value = '78.60';
+      manual.dispatchEvent(new Event('input', {bubbles:true}));
+      document.getElementById('evacuation-preview').textContent.endsWith('77.85 kg');''')
+    evaluate(browser, session, 'document.querySelector(\'[data-a="evacuation-save"]\').click()')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    assert exportRows(connection)[0]['adjusted_reference_kg'] == '77.850'
+    assert evaluate(browser, session, '''parseBackupTSV(buildBackupTSV().text).payload.mass_events['2026-12-04']
+      .some(event => event.scale_data?.value?.after?.raw_weight_kg == 78.6);''')
+    evaluate(browser, session, 'document.querySelector(\'[data-a="evacuation-remove"]\').click()')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    rows = exportRows(connection)
+    assert len(rows) == 5 and rows[0]['adjusted_reference_kg'] == '' and rows[-1]['raw_weight_kg'] == '78.600'
+    assert evaluate(browser, session, '''g_admin_mode = true;
+      render();
+      document.querySelector('[data-a="mass-event-delete"][data-event="linked-checkpoint"]').click();
+      document.querySelector('.mass-event.deleted [aria-label="Restore checkpoint"]') != null;''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    assert all(row['linked_checkpoint_id'] != 'checkpoint:linked-checkpoint' for row in exportRows(connection))
+    evaluate(browser, session, '''document.querySelector('[data-a="mass-event-delete"][data-event="linked-checkpoint"]').click();''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="admin-toggle"]').click();
+      if (document.querySelector('[data-a="mass-event-restore"][data-event="linked-checkpoint"]')) throw Error('hidden checkpoint visible outside Admin');
+      document.querySelector('[data-a="admin-toggle"]').click();
+      document.querySelector('[data-a="mass-event-restore"][data-event="linked-checkpoint"]').click();
+      document.querySelector('.scale-log-row[data-reading="checkpoint:linked-checkpoint"]').textContent.includes('530 Ω');''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    assert any(row['linked_checkpoint_id'] == 'checkpoint:linked-checkpoint' for row in exportRows(connection))
+    assert evaluate(browser, session, '''let backup = parseBackupTSV(buildBackupTSV().text).payload;
+      let restored = backup.mass_events['2026-12-04'].find(event => event.id == 'linked-checkpoint');
+      if (!restored.restored_at || massEventIsDeleted(restored)) throw Error('restore missing from backup');
+      let stale = {id:restored.id, delete_count:2, deleted_at:'2026-12-04T21:00:00Z'};
+      mergeMassEventState(stale, restored);
+      if (massEventIsDeleted(stale)) throw Error('restore did not merge');
+      markMassEventDeleted(stale);
+      mergeMassEventState(stale, restored);
+      massEventIsDeleted(stale);''')
+    handle = open(fixture.name + '/impedance_data.csv', 'a', encoding='utf-8')
+    handle.write('1796475600,2026-12-05T07:00:00-06:00,78.020,520\n')
+    handle.write('1796475630,2026-12-05T07:00:30-06:00,80.000,900\n')
+    handle.write('1796475660,2026-12-05T07:01:00-06:00,78.080,525\n')
+    handle.close()
+    handle = open(fixture.name + '/weight_only.csv', 'a', encoding='utf-8')
+    handle.write('1796475690,2026-12-05T07:01:30-06:00,78.050,\n')
+    handle.close()
+    group = exportRows(connection)[-1]
+    assert group['source'] == 'bluetooth_average' and group['corrected_weight_kg'] == '77.900'
+    assert group['reading_count'] == '3' and group['impedance_count'] == '2' and group['impedance_ohms'] == '522.5'
+    raw_rows = exportRows(connection, '/api/protein-weigh-ins.csv?raw=1')
+    assert len(raw_rows) == 9 and any(row['raw_weight_kg'] == '80.000' and row['impedance_ohms'] == '900' for row in raw_rows)
+    evaluate(browser, session, "g_view_date = '2026-12-05'; render(); refreshBluetoothWeighIns();")
+    waitFor(browser, session, 'document.querySelector(".scale-group-row")')
+    assert evaluate(browser, session, '''let group = document.querySelector('.scale-group-row');
+      group.querySelector('.mass-event-title').textContent == '77.90 kg · 522.5 Ω' &&
+      group.querySelector('summary').textContent == 'Mean of 3 readings · 2 with impedance' &&
+      group.textContent.includes('possible reset');''')
+    assert evaluate(browser, session, '''document.querySelector('.scale-group-row summary').click();
+      document.querySelector('.scale-group-row [data-a="scale-reading-include"]:not([data-include])').click();
+      document.querySelector('.scale-group-row .mass-event-title').textContent.endsWith('525.0 Ω');''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    assert exportRows(connection)[-1]['impedance_ohms'] == '525.0'
+    evaluate(browser, session, 'document.querySelector(\'[data-a="scale-group-split"]\').click()')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    assert evaluate(browser, session, '''!document.querySelector('.scale-group-row') &&
+      document.querySelectorAll('.scale-log-row').length == 2 &&
+      document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (2)';''')
+    assert all(row['source'] == 'bluetooth' for row in exportRows(connection)[-2:])
+    handle = open(fixture.name + '/impedance_data.csv', 'a', encoding='utf-8')
+    handle.write('1796476080,2026-12-05T07:08:00-06:00,77.600,528\n')
+    handle.write('1796476110,2026-12-05T07:08:30-06:00,77.660,532\n')
+    handle.close()
+    evaluate(browser, session, 'refreshBluetoothWeighIns()')
+    waitFor(browser, session, 'document.querySelector(".scale-group-row") && !g_bluetooth_weigh_ins_pending')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-group-join"]').click();
+      document.querySelectorAll('.scale-group-row').length == 2;''')
+    assert evaluate(browser, session, '''document.querySelector('.scale-group-row summary').click();
+      document.querySelector('[data-a="scale-mean-reference"]').click();
+      let ref = scaleReference(scaleRecordsForDate(g_view_date));
+      ref.source == 'bluetooth_average' && ref.readings.length == 2 && ref.impedance_ohms == 525;''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
+      document.querySelector('.scale-group-row [data-role="before"]').click();
+      document.querySelector('.scale-group-row [data-role="after"]').click();
+      document.getElementById('evacuation-preview').textContent.endsWith('77.48 kg');''')
+    evaluate(browser, session, 'document.querySelector(\'[data-a="evacuation-save"]\').click()')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    ref = next(row for row in exportRows(connection) if row['date'] == '2026-12-05' and row['daily_reference'] == '1')
+    assert ref['corrected_weight_kg'] == '77.915' and ref['adjusted_reference_kg'] == '77.480'
+    assert evaluate(browser, session, '''g_mass_events[g_view_date].push({
+        id:'mean-checkpoint', timestamp:g_view_date + 'T07:01', event_type:'checkpoint_weight', body_mass_kg:77.92
+      });
+      g_admin_mode = false;
+      render();
+      document.querySelector('[data-a="scale-reading-edit"][data-reading="checkpoint:mean-checkpoint"]').click();
+      let mean_choice = document.querySelector('[data-scale-edit="link"] option[value^="mean:"]');
+      if (!mean_choice || !mean_choice.textContent.includes('mean of 2')) throw Error('mean absent from checkpoint link choices');
+      let menu = mean_choice.parentElement;
+      menu.value = mean_choice.value;
+      menu.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('[data-a="scale-reading-save"], [data-a="mass-event-save"]').click();
+      document.querySelector('.scale-log-row[data-reading="checkpoint:mean-checkpoint"]').textContent.includes('525 Ω') &&
+        document.querySelectorAll('.scale-group-row').length == 1;''')
+    assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
+      let before = document.querySelector('[data-reading="checkpoint:mean-checkpoint"] [data-role="before"]');
+      if (before?.getAttribute('aria-pressed') != 'true') throw Error('linked mean lost its Before selection');
+      document.querySelector('[data-a="evacuation-cancel"]').click();
+      document.querySelector('.scale-adjusted-reference').textContent.endsWith('77.48 kg');''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    handle = open(fixture.name + '/impedance_data.csv', 'a', encoding='utf-8')
+    handle.write('1796475710,2026-12-05T07:01:50-06:00,78.150,580\n')
+    handle.close()
+    rows = exportRows(connection)
+    after_late = next(row for row in rows if row['date'] == '2026-12-05' and row['daily_reference'] == '1')
+    assert after_late['corrected_weight_kg'] == ref['corrected_weight_kg']
+    assert after_late['adjusted_reference_kg'] == ref['adjusted_reference_kg']
+    assert after_late['linked_checkpoint_id'] == 'checkpoint:mean-checkpoint' and after_late['impedance_ohms'] == '525.0'
+    assert any(row['impedance_ohms'] == '580' and row['source'] == 'bluetooth' for row in rows)
+    assert all(row['source'] != 'bluetooth_average' for row in exportRows(connection, '/api/protein-weigh-ins.csv?raw=1'))
+    evaluate(browser, session, 'refreshBluetoothWeighIns()')
+    waitFor(browser, session, 'g_bluetooth_weigh_ins.some(reading => reading.impedance_ohms == 580) && !g_bluetooth_weigh_ins_pending')
+    connection.close()
+    harness['stopProcess'](server)
+    cdp(browser, 'Page.reload', {}, session)
+    waitFor(browser, session, 'document.querySelector(".cached-version-status")')
+    evaluate(browser, session, '''g_view_date = '2026-12-04';
+      document.querySelector('[data-tab="mass"]').click();''')
+    assert evaluate(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row").length == 4')
+    assert evaluate(browser, session, '''g_view_date = '2026-12-05'; render();
+      document.querySelector('.scale-adjusted-reference').textContent.endsWith('77.48 kg') &&
+      document.querySelectorAll('.scale-group-row').length == 1;''')
+    print('PASS: Bluetooth means, frozen reference, Before/After, checkpoint linking, raw CSV and offline reload')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1])

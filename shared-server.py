@@ -30,6 +30,10 @@ BODY_COMP_SNAPSHOTS_KEY = 'body-comp-model-snapshots:v1'
 BODY_COMP_TIME_ZONE = ZoneInfo('America/Mexico_City')
 WATCH_STEPS_KEY = 'watch-steps:v1'
 WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1'
+SCALE_CLOTHING_GRAMS = 150
+SCALE_GROUP_SECONDS = 120
+SCALE_GROUP_GRAMS = 250
+scale_csv_directory = os.environ['HOME'] + '/.local/share/norcalisthenics/bia'
 
 
 def fileExists(path):
@@ -298,6 +302,15 @@ def validWatchSteps(value):
     return True
 
 
+def activeProteinMassEvents(events, deleted_ids):
+    active = []
+    for event in events:
+        if event.get('deleted_at') or float(event.get('delete_count') or 0) > 0 or deleted_ids.get(event.get('id')):
+            continue
+        active.append(event)
+    return active
+
+
 def buildProteinBodyweightKcalCSV(payload, watch_steps):
     bodyweights = payload.get('bodyweight_by_date') or {}
     log = payload.get('log') or {}
@@ -325,11 +338,12 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
         if bodyweight_kg != None:
             bodyweight_kg = float(bodyweight_kg or 0)
 
-        events = []
-        for event in mass_events.get(date) or []:
-            if event.get('deleted_at') or float(event.get('delete_count') or 0) > 0 or deleted_mass_ids.get(event.get('id')):
-                continue
-            events.append(event)
+        events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
+        evacuation = scaleEvacuationResult(proteinScaleRecords(events))
+        if evacuation:
+            adjusted_kg = evacuation['adjusted_grams']/1000
+            if bodyweight_kg == None or adjusted_kg < bodyweight_kg:
+                bodyweight_kg = adjusted_kg
 
         kcal = 0.0
         pantry_grams = 0.0
@@ -407,6 +421,217 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
     return output.getvalue()
 
 
+def readBluetoothWeighIns():
+    readings = {}
+    for filename in ('impedance_data.csv', 'weight_only.csv'):
+        path = scale_csv_directory + '/' + filename
+        if not fileExists(path):
+            continue
+        handle = open(path, 'r', encoding='utf-8', newline='')
+        for row in csv.DictReader(handle):
+            if not row.get('unix_timestamp') or not row.get('iso8601_timestamp') or not row.get('weight_kg') or row.get('impedance_ohms') == None:
+                continue
+            raw_weight_kg = float(row['weight_kg'])
+            if raw_weight_kg < 71:
+                continue
+            timestamp = row['iso8601_timestamp']
+            impedance = int(row['impedance_ohms']) if row['impedance_ohms'] else None
+            reading_id = 'bluetooth:' + row['unix_timestamp'] + ':' + row['weight_kg'] + ':' + row['impedance_ohms']
+            readings[reading_id] = {
+                'id': reading_id, 'date': timestamp[:10], 'timestamp': timestamp, 'source': 'bluetooth',
+                'raw_weight_kg': raw_weight_kg, 'impedance_ohms': impedance
+            }
+        handle.close()
+    readings = sorted(readings.values(), key=lambda reading: (reading['timestamp'], reading['id']))
+    batch = []
+    for reading in readings:
+        seconds = int(reading['id'].split(':')[1])
+        if batch and (reading['date'] != batch[0]['date'] or seconds - first_seconds > SCALE_GROUP_SECONDS):
+            markBluetoothGroup(batch)
+            batch = []
+        if not batch:
+            first_seconds = seconds
+        batch.append(reading)
+    markBluetoothGroup(batch)
+    return readings
+
+
+def markBluetoothGroup(batch):
+    if len(batch) < 2:
+        return
+    by_weight = sorted(batch, key=lambda reading: reading['raw_weight_kg'])
+    lightest = roundProteinExportNumber(by_weight[0]['raw_weight_kg']*1000)
+    accepted = []
+    for reading in by_weight:
+        grams = roundProteinExportNumber(reading['raw_weight_kg']*1000)
+        if grams - lightest > SCALE_GROUP_GRAMS:
+            break
+        accepted.append(reading)
+    if len(accepted)*2 <= len(batch):
+        return
+    if len(accepted) < len(batch):
+        heaviest_accepted = roundProteinExportNumber(accepted[-1]['raw_weight_kg']*1000)
+        lightest_excluded = roundProteinExportNumber(by_weight[len(accepted)]['raw_weight_kg']*1000)
+        if lightest_excluded - heaviest_accepted <= SCALE_GROUP_GRAMS:
+            return
+    for reading in by_weight:
+        reading['group_id'] = batch[0]['id']
+        reading['suspected_reset'] = reading not in accepted
+
+
+def scaleAdjustedGrams(reading, records):
+    if reading['source'] == 'bluetooth_average':
+        return reading['corrected_grams']
+    default_clothing = 0 if reading['source'] == 'checkpoint' else SCALE_CLOTHING_GRAMS
+    clothing_grams = records.get('clothing:' + reading['id'], default_clothing)
+    return roundProteinExportNumber(reading['raw_weight_kg']*1000) - clothing_grams
+
+
+def proteinScaleRecords(events):
+    records = {}
+    scale_events = [event for event in events if event.get('event_type') == 'scale_record']
+    scale_events.sort(key=lambda event: (event.get('timestamp', ''), event.get('id', '')))
+    for event in scale_events:
+        data = event.get('scale_data') or {}
+        if 'key' in data and 'value' in data:
+            records[data['key']] = data['value']
+    return records
+
+
+def scaleEvacuationResult(records):
+    adjustment = records.get('evacuation')
+    if not adjustment:
+        return None
+    reference = records.get('reference', adjustment['reference'])
+    if not reference:
+        return None
+    reference_grams = scaleAdjustedGrams(reference, records)
+    delta_grams = scaleAdjustedGrams(adjustment['before'], records) - scaleAdjustedGrams(adjustment['after'], records)
+    if not 0 < delta_grams < reference_grams:
+        return None
+    return {'delta_grams': delta_grams, 'adjusted_grams': reference_grams - delta_grams}
+
+
+def weighInsForExport(readings, records, protected_ids, saved_means, raw):
+    if raw:
+        return [reading for reading in readings if reading['source'] != 'bluetooth_average']
+    exported = []
+    groups = {}
+    saved_members = set()
+    for group_id, mean in saved_means.items():
+        if not records.get('split:' + group_id):
+            saved_members.update(reading['id'] for reading in mean['readings'])
+    for reading in readings:
+        reading_id = reading['id']
+        if reading['source'] != 'bluetooth' or reading_id in protected_ids:
+            exported.append(reading)
+            continue
+        if reading_id in saved_members:
+            continue
+        included = records.get('include:' + reading_id, not reading.get('suspected_reset'))
+        if not included:
+            continue
+        group_id = reading.get('group_id')
+        if group_id and group_id not in saved_means and not records.get('split:' + group_id):
+            groups.setdefault(group_id, []).append(reading)
+        else:
+            exported.append(reading)
+    for group_id, group in groups.items():
+        if len(group) == 1:
+            exported.append(group[0])
+            continue
+        raw_weight = sum(reading['raw_weight_kg'] for reading in group)/len(group)
+        corrected_grams = sum(scaleAdjustedGrams(reading, records) for reading in group)/len(group)
+        impedances = [reading['impedance_ohms'] for reading in group if reading['impedance_ohms'] != None]
+        impedance = sum(impedances)/len(impedances) if impedances else None
+        exported.append({
+            'id': 'mean:' + group_id, 'timestamp': group[0]['timestamp'], 'source': 'bluetooth_average',
+            'raw_weight_kg': raw_weight, 'corrected_grams': corrected_grams, 'impedance_ohms': impedance,
+            'reading_count': len(group), 'impedance_count': len(impedances)
+        })
+    return exported
+
+
+def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
+    readings_by_date = {}
+    for reading in bluetooth:
+        readings_by_date.setdefault(reading['date'], {})[reading['id']] = reading
+    events_by_date = payload.get('mass_events') or {}
+    deleted_ids = payload.get('deleted_mass_event_ids') or {}
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator='\n')
+    writer.writerow(['date', 'timestamp', 'source', 'raw_weight_kg', 'corrected_weight_kg', 'impedance_ohms',
+                     'daily_reference', 'reference_weight_kg', 'evacuation_delta_kg', 'adjusted_reference_kg',
+                     'linked_checkpoint_id', 'reading_count', 'impedance_count'])
+    for date in sorted(readings_by_date.keys() | events_by_date.keys()):
+        readings = readings_by_date.get(date, {})
+        events = activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids)
+        records = proteinScaleRecords(events)
+        for event in events:
+            if event.get('event_type') in ('checkpoint_weight', 'pre_meal_weight', 'post_meal_weight', 'post_restroom_weight') and event.get('body_mass_kg'):
+                reading_id = 'checkpoint:' + event['id']
+                readings[reading_id] = {
+                    'id': reading_id, 'date': date, 'timestamp': proteinMassEventSortKey(event, date),
+                    'source': 'checkpoint', 'raw_weight_kg': float(event['body_mass_kg']), 'impedance_ohms': None
+                }
+        for key, reading in records.items():
+            if key.startswith('reading:'):
+                readings[reading['id']] = reading
+        adjustment = records.get('evacuation')
+        reference = records.get('reference', adjustment['reference'] if adjustment else None)
+        reference_id = reference['id'] if reference else ''
+        reference_weight = ''
+        delta = ''
+        adjusted = ''
+        protected_ids = {reference_id}
+        if reference:
+            readings.setdefault(reference_id, reference)
+            reference_weight = formatProteinExportNumber(scaleAdjustedGrams(reference, records)/1000, 3)
+        if adjustment:
+            for role in ('before', 'after'):
+                reading = adjustment[role]
+                readings.setdefault(reading['id'], reading)
+                protected_ids.add(reading['id'])
+            evacuation = scaleEvacuationResult(records)
+            if evacuation:
+                delta = formatProteinExportNumber(evacuation['delta_grams']/1000, 3)
+                adjusted = formatProteinExportNumber(evacuation['adjusted_grams']/1000, 3)
+        linked_checkpoints = {}
+        for reading_id, reading in list(readings.items()):
+            linked = records.get('link:' + reading_id)
+            if linked and reading['source'] == 'checkpoint':
+                readings.setdefault(linked['id'], linked)
+                linked_checkpoints[linked['id']] = reading_id
+        protected_ids.update(linked_checkpoints)
+        saved_means = {}
+        for reading in list(readings.values()):
+            if reading['source'] != 'bluetooth_average':
+                continue
+            saved_means.setdefault(reading['group_id'], reading)
+            for member in reading['readings']:
+                readings.setdefault(member['id'], member)
+                if reading['id'] in linked_checkpoints:
+                    linked_checkpoints.setdefault(member['id'], linked_checkpoints[reading['id']])
+        ordered_readings = sorted(readings.values(), key=lambda reading: (not reading['timestamp'], reading['timestamp'], reading['id']))
+        exported = weighInsForExport(ordered_readings, records, protected_ids, saved_means, raw)
+        exported.sort(key=lambda reading: (not reading['timestamp'], reading['timestamp'], reading['id']))
+        for reading in exported:
+            is_reference = reading['id'] == reference_id
+            impedance = reading['impedance_ohms']
+            is_mean = reading['source'] == 'bluetooth_average'
+            corrected_grams = reading['corrected_grams'] if is_mean else scaleAdjustedGrams(reading, records)
+            corrected_weight = formatProteinExportNumber(corrected_grams/1000, 3)
+            writer.writerow([
+                date, reading['timestamp'], reading['source'], formatProteinExportNumber(reading['raw_weight_kg'], 3),
+                corrected_weight, formatProteinExportNumber(impedance, 1) if is_mean and impedance != None else impedance,
+                int(is_reference),
+                (reference_weight or corrected_weight) if is_reference else '',
+                delta if is_reference else '', adjusted if is_reference else '', linked_checkpoints.get(reading['id'], ''),
+                reading.get('reading_count', 1), reading.get('impedance_count', int(impedance != None))
+            ])
+    return output.getvalue()
+
+
 def validStorageKey(key):
     if not key:
         return False
@@ -463,6 +688,17 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
 
         if path == '/api/body-comp-estimates/history':
             return writeJsonText(self, 200, bodyCompEstimateHistory(readSharedStorageSnapshot()))
+
+        if path == '/api/protein-weigh-ins':
+            return writeJsonText(self, 200, readBluetoothWeighIns())
+
+        if path == '/api/protein-weigh-ins.csv':
+            payload = readSharedStorageSnapshot().get('protein-loadout:v1')
+            if isinstance(payload, str):
+                payload = parseStorageValue(payload)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            text = buildProteinWeighInsCSV(payload or {}, readBluetoothWeighIns(), query.get('raw') == ['1'])
+            return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
 
         if path == '/api/storage':
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

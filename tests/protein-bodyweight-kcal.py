@@ -49,8 +49,17 @@ def main(chrome):
                 {'id': 'legacy-deleted', 'event_type': 'checkpoint_weight', 'body_mass_kg': 60}
             ],
             '2026-10-02': [
-                {'id': 'pre', 'event_type': 'pre_meal_weight', 'body_mass_kg': 82},
-                {'id': 'post', 'event_type': 'post_restroom_weight', 'body_mass_kg': 81.25}
+                {'id': 'pre', 'event_type': 'pre_meal_weight', 'body_mass_kg': 82, 'timestamp': '2026-10-02T08:00'},
+                {'id': 'post', 'event_type': 'post_restroom_weight', 'body_mass_kg': 81.25, 'timestamp': '2026-10-02T09:00'},
+                {'id': 'adjustment', 'event_type': 'scale_record', 'timestamp': '2026-10-02T19:15:00Z',
+                 'scale_data': {'key': 'evacuation', 'value': {
+                     'reference': {'id': 'checkpoint:pre', 'source': 'checkpoint', 'raw_weight_kg': 82,
+                                   'date': '2026-10-02', 'timestamp': '2026-10-02T08:00', 'impedance_ohms': None},
+                     'before': {'id': 'manual:before', 'source': 'manual', 'raw_weight_kg': 81.5,
+                                'date': '2026-10-02', 'timestamp': '2026-10-02T13:00', 'impedance_ohms': None},
+                     'after': {'id': 'manual:after', 'source': 'manual', 'raw_weight_kg': 80.2,
+                               'date': '2026-10-02', 'timestamp': '2026-10-02T13:07', 'impedance_ohms': None}
+                 }}}
             ],
             '2026-10-03': [{'id': 'higher', 'event_type': 'checkpoint_weight', 'body_mass_kg': 81}],
             '2026-10-06': [{'id': 'removed', 'event_type': 'checkpoint_weight', 'body_mass_kg': 79, 'delete_count': 1}]
@@ -77,7 +86,7 @@ def main(chrome):
     assert watch_status['steps_updated_at']
     expected = HEADER + (
         '2026-10-01,81.00,101,0.575,0.175,8780,,\n'
-        '2026-10-02,81.25,0,,,,,\n'
+        '2026-10-02,80.70,0,,,,,\n'
         '2026-10-03,80.50,0,,,,,\n'
         '2026-10-04,,0,,,124,9,2.13\n'
         '2026-10-05,,47,,0.120,,,\n'
@@ -120,11 +129,13 @@ def main(chrome):
       getComputedStyle(watch_dates[1]).whiteSpace == 'pre-line' &&
       offset.textContent == '-06:00' &&
       getComputedStyle(offset).color == getComputedStyle(watch_dates[0].previousElementSibling).color &&
-      watch_dates[1].textContent == watchTimestampText(g_watch_steps_status.steps_updated_at) &&
-      watch_dates[1].textContent != '—';''')
+      watch_dates[1].innerText.split('\n').length == 3;''')
     assert evaluate(browser, session, r'''let as_of = Date.parse('2026-10-08T22:15:00+00:00');
-      watchTimestampText('2026-10-08T22:10:00+00:00', as_of) == '2026-10-08\n16:10:00-06:00\n5 minutes ago' &&
-      watchTimestampText('2026-10-08T20:15:00+00:00', as_of) == '2026-10-08\n14:15:00-06:00\n2 hours ago';''')
+      let timestamp = document.createElement('div');
+      timestamp.innerHTML = watchTimestampText('2026-10-08T22:10:00+00:00', as_of);
+      if (timestamp.textContent != '2026-10-08\n16:10:00-06:00\n5 minutes ago') throw Error('relative minutes');
+      timestamp.innerHTML = watchTimestampText('2026-10-08T20:15:00+00:00', as_of);
+      timestamp.textContent == '2026-10-08\n14:15:00-06:00\n2 hours ago';''')
     assert evaluate(browser, session, '''g_view_date = '2026-10-01';
       document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="steps"]').placeholder == '8780' &&
@@ -143,6 +154,10 @@ def main(chrome):
       getComputedStyle(document.querySelector('.watch-steps-match')).display == 'none';''')
     assert evaluate(browser, session, '''g_view_date = '2026-10-02';
       render();
+      let row = Array.from(document.querySelectorAll('.mass-daily-table tbody tr'))
+        .find(row => row.cells[0].textContent == '2026-10-02');
+      row.lastElementChild.textContent == '80.70' &&
+      row.cells[12].textContent == '81.25' &&
       getComputedStyle(document.querySelector('.watch-steps-mismatch')).display == 'none' &&
       getComputedStyle(document.querySelector('.watch-steps-match')).display == 'none' &&
       getComputedStyle(document.querySelector('.watch-steps-missing')).display == 'inline';''')

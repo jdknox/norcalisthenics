@@ -17,6 +17,7 @@ def serve(port, directory):
     server_code = runpy.run_path('shared-server.py')
     handler = server_code['WorkoutHandler']
     handler.do_GET.__globals__['shared_storage_file'] = directory + '/storage.json'
+    handler.do_GET.__globals__['scale_csv_directory'] = directory
     original_get = handler.do_GET
 
     def getFixture(request):
@@ -221,7 +222,7 @@ def main(chrome):
     assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
       let estimate_details = document.getElementById('trends-estimates').textContent;
       estimate_details.includes('123 /½hr') && estimate_details.includes('50 ± 16 /kstep') &&
-      estimate_details.includes('120 ± 84 /12 min');''')
+      estimate_details.includes('60 ± 42 /6 min');''')
     assert evaluate(browser, session, '''let energy_card = document.querySelector('#trends-estimates .trends-card');
       let energy_value = energy_card.querySelector('dd > .trends-kcal');
       let energy_color = getComputedStyle(energy_value).color;

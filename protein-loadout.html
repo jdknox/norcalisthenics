@@ -129,6 +129,12 @@ const BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1';
 const BODY_COMP_DAILY_CACHE_KEY = 'body-comp-daily-totals:v1';
 const WATCH_STEPS_KEY = 'watch-steps:v1';
 const WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1';
+const BLUETOOTH_WEIGH_INS_KEY = 'protein-loadout:bluetooth-weigh-ins';
+const SCALE_CLOTHING_GRAMS = 150;
+let g_bluetooth_weigh_ins = null;
+let g_bluetooth_weigh_ins_pending = false;
+let g_evacuation_draft = null;
+let g_scale_edit_draft = null;
 let g_watch_steps = null;
 let g_watch_steps_status = null;
 let g_watch_steps_request_pending = false;
@@ -1004,7 +1010,7 @@ function timestampMillis(value)
   return isNaN(millis) ? 0 : millis;
 }
 
-function logEntryDeleteMillis(entry)
+function entryDeleteMillis(entry)
 {
   let millis = 0;
   let deleted_millis;
@@ -1043,7 +1049,7 @@ function markLogEntryDeleted(entry)
   delete entry.restored_at;
 }
 
-function setLogEntryRestored(entry, restored_at)
+function setEntryRestored(entry, restored_at)
 {
   if (!entry) return;
 
@@ -1055,7 +1061,7 @@ function setLogEntryRestored(entry, restored_at)
 
 function markLogEntryRestored(entry)
 {
-  setLogEntryRestored(entry, new Date().toISOString());
+  setEntryRestored(entry, new Date().toISOString());
 }
 
 function adminBannerHTML()
@@ -1472,14 +1478,17 @@ function markMassEventDeleted(event)
 {
   if (!event) return;
 
+  let changed_at = new Date(Math.max(Date.now(), entryDeleteMillis(event) + 1, timestampMillis(event.restored_at) + 1)).toISOString();
+  delete event.restored_at;
+
   if (massEventIsDeleted(event))
   {
     event.delete_count = Math.max(massEventDeleteCount(event) + 1, 2);
-    if (!event.buried_at) event.buried_at = new Date().toISOString();
+    event.buried_at = changed_at;
     return;
   }
 
-  event.deleted_at = new Date().toISOString();
+  event.deleted_at = changed_at;
   event.delete_count = 1;
 }
 
@@ -1496,7 +1505,7 @@ function massEventsForDate(date)
 
   for (let i = 0; i < source.length; ++i)
   {
-    if (!massEventIsDeleted(source[i])) day.push(source[i]);
+    if (source[i].event_type != 'scale_record' && !massEventIsDeleted(source[i])) day.push(source[i]);
   }
 
   return day.concat(foodWaterEvents(date));
@@ -1536,6 +1545,7 @@ function sortedVisibleMassEvents(date)
 
   for (let i = 0; i < source.length; ++i)
   {
+    if (source[i].event_type == 'scale_record') continue;
     if (g_admin_mode || !massEventIsBuried(source[i])) day.push({ event:source[i], index:i });
   }
 
@@ -2059,6 +2069,7 @@ function cancelMassEventEdit()
 {
   g_mass_edit_id = null;
   g_mass_edit_draft = null;
+  g_scale_edit_draft = null;
   render();
 }
 
@@ -2069,6 +2080,8 @@ function saveMassEventEdit()
   let num;
 
   if (!event || !d || !viewDateIsEditable()) return;
+  if (g_scale_edit_draft && !validScaleEdit()) return;
+  if ((event.event_type == 'water' || isMassCheckpoint(event)) && !document.querySelector('[data-massedit="timestamp"]').reportValidity()) return;
 
   event.timestamp = massTimestampForView(d.timestamp);
 
@@ -2099,6 +2112,11 @@ function saveMassEventEdit()
 
   g_mass_edit_id = null;
   g_mass_edit_draft = null;
+  if (g_scale_edit_draft)
+  {
+    writeScaleEdit();
+    g_scale_edit_draft = null;
+  }
   render();
   save();
 }
@@ -2120,6 +2138,19 @@ function deleteMassEvent(event_id)
       return;
     }
   }
+}
+
+function restoreMassEvent(event_id)
+{
+  if (!viewDateIsEditable()) return;
+
+  let event = findMassEvent(g_view_date, event_id);
+  if (!massEventIsDeleted(event)) return;
+
+  let restored_at = new Date(Math.max(Date.now(), entryDeleteMillis(event) + 1)).toISOString();
+  setEntryRestored(event, restored_at);
+  render();
+  save();
 }
 
 function loggedWaterMassBetween(events, start_event, end_event)
@@ -2313,6 +2344,13 @@ function massSummaryForDate(date)
   let ledger = computeMassLedger(date);
   let t = ledger.totals;
   let activity = dailyActivityForDate(date);
+  let min_mass_kg = t.min_mass_kg;
+  let adjustment = savedEvacuationResult(scaleRecordsForDate(date));
+  if (adjustment)
+  {
+    let adjusted_kg = adjustment.adjusted/1000;
+    if (min_mass_kg == null || adjusted_kg < min_mass_kg) min_mass_kg = adjusted_kg;
+  }
 
   return {
     date:date,
@@ -2330,7 +2368,7 @@ function massSummaryForDate(date)
     training_minutes:activity.training_minutes,
     first_mass_kg:t.first_mass_kg,
     last_mass_kg:t.latest_mass_kg,
-    min_mass_kg:t.min_mass_kg,
+    min_mass_kg:min_mass_kg,
     mass_change_kg:t.mass_change_kg,
     checkpoint_count:t.checkpoint_count
   };
@@ -4834,7 +4872,7 @@ function buildBackupTSV()
     }
   }
 
-  pushBackupTsvSection(lines, 'mass_events', ['date', 'id', 'timestamp', 'event_type', 'body_mass_kg', 'water_volume_ml', 'mass_in_kg', 'water_loss', 'anchor_reset', 'deleted_at', 'delete_count', 'buried_at'], state);
+  pushBackupTsvSection(lines, 'mass_events', ['date', 'id', 'timestamp', 'event_type', 'body_mass_kg', 'water_volume_ml', 'mass_in_kg', 'water_loss', 'anchor_reset', 'deleted_at', 'delete_count', 'buried_at', 'scale_data', 'restored_at'], state);
   for (let date in g_mass_events)
   {
     let day = g_mass_events[date];
@@ -4843,7 +4881,8 @@ function buildBackupTSV()
     for (let i = 0; i < day.length; ++i)
     {
       let event = day[i];
-      pushBackupTsvRow(lines, [date, event.id, event.timestamp, event.event_type, event.body_mass_kg, event.water_volume_ml, event.mass_in_kg, backupTsvBool(event.water_loss), backupTsvBool(event.anchor_reset), event.deleted_at, event.delete_count, event.buried_at], state);
+      let scale_data = event.scale_data ? JSON.stringify(event.scale_data) : '';
+      pushBackupTsvRow(lines, [date, event.id, event.timestamp, event.event_type, event.body_mass_kg, event.water_volume_ml, event.mass_in_kg, backupTsvBool(event.water_loss), backupTsvBool(event.anchor_reset), event.deleted_at, event.delete_count, event.buried_at, scale_data, event.restored_at], state);
     }
   }
 
@@ -5627,6 +5666,8 @@ function parseBackupTSV(text)
       setIfText(event, 'deleted_at', row.deleted_at);
       setIfNumber(event, 'delete_count', row.delete_count);
       setIfText(event, 'buried_at', row.buried_at);
+      setIfText(event, 'restored_at', row.restored_at);
+      if (row.scale_data) event.scale_data = JSON.parse(row.scale_data);
 
       if (date && event.id && event.event_type)
       {
@@ -7120,16 +7161,16 @@ function mergeLogEntryState(local_entry, remote_entry)
     local_entry.recipe_snapshot = JSON.parse(JSON.stringify(remote_entry.recipe_snapshot));
   }
 
-  local_delete_millis = logEntryDeleteMillis(local_entry);
+  local_delete_millis = entryDeleteMillis(local_entry);
   local_restore_millis = logEntryRestoreMillis(local_entry);
-  remote_delete_millis = logEntryDeleteMillis(remote_entry);
+  remote_delete_millis = entryDeleteMillis(remote_entry);
   remote_restore_millis = logEntryRestoreMillis(remote_entry);
   local_count = logEntryDeleteCount(local_entry);
   remote_count = logEntryDeleteCount(remote_entry);
 
   if (remote_restore_millis > local_delete_millis)
   {
-    setLogEntryRestored(local_entry, remote_entry.restored_at);
+    setEntryRestored(local_entry, remote_entry.restored_at);
     return;
   }
 
@@ -7275,7 +7316,7 @@ function applyLegacyDeletedMassEvents(ids)
   for (let id in ids)
   {
     let event = findMassEventById(id);
-    if (!ids[id] || !event) continue;
+    if (!ids[id] || !event || timestampMillis(event.restored_at)) continue;
 
     event.delete_count = Math.max(massEventDeleteCount(event), 1);
   }
@@ -7283,20 +7324,26 @@ function applyLegacyDeletedMassEvents(ids)
 
 function mergeMassEventState(local_event, remote_event)
 {
-  let local_count;
-  let remote_count;
+  let local_change = Math.max(entryDeleteMillis(local_event), timestampMillis(local_event.restored_at));
+  let remote_change = Math.max(entryDeleteMillis(remote_event), timestampMillis(remote_event.restored_at));
 
-  if (!local_event || !remote_event) return;
+  if (remote_change < local_change) return;
+  if (remote_change > local_change)
+  {
+    for (let field of ['deleted_at', 'buried_at', 'delete_count', 'restored_at'])
+    {
+      if (remote_event[field] == null) delete local_event[field];
+      else local_event[field] = remote_event[field];
+    }
+    return;
+  }
 
-  local_count = massEventDeleteCount(local_event);
-  remote_count = massEventDeleteCount(remote_event);
-
+  // Equal timestamps and older backups without timestamps retain the more deleted state.
   if (remote_event.deleted_at && !local_event.deleted_at) local_event.deleted_at = remote_event.deleted_at;
   if (remote_event.buried_at && !local_event.buried_at) local_event.buried_at = remote_event.buried_at;
-
-  if (remote_count > local_count) local_event.delete_count = remote_count;
+  if (massEventDeleteCount(remote_event) > massEventDeleteCount(local_event)) local_event.delete_count = remote_event.delete_count;
   if (remote_event.buried_at && massEventDeleteCount(local_event) < 2) local_event.delete_count = 2;
-
+  if (massEventIsDeleted(local_event)) delete local_event.restored_at;
 }
 
 function mergeMassEvents(remote_events)
@@ -8652,15 +8699,24 @@ function renderMassEventEditRow(event)
 
   if (!d) return '';
 
-  h += `<div class="mass-event-edit">
-    <input type="time" data-massedit="timestamp" value="${esc(d.timestamp)}">`;
+  let water_edit = event.event_type == 'water';
+  let scale_edit = g_scale_edit_draft?.date == g_view_date && g_scale_edit_draft.reading_id == 'checkpoint:' + event.id;
+  let time_input = water_edit || isMassCheckpoint(event)
+    ? `<input type="text" inputmode="numeric" maxlength="5" placeholder="HH:MM" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" required
+        title="Enter a 24-hour time from 00:00 to 23:59" aria-label="Event time in 24-hour format" data-massedit="timestamp" value="${esc(d.timestamp)}">`
+    : `<input type="time" data-massedit="timestamp" aria-label="Event time" value="${esc(d.timestamp)}">`;
+  h += `<div class="mass-event-edit${scale_edit ? ' scale-edit-card' : ''}">`;
+  if (!scale_edit && !water_edit) h += time_input;
 
-  if (event.event_type == 'water')
+  if (water_edit)
   {
-    h += `<span class="unitinput">
-      <input type="text" inputmode="numeric" data-massedit="water_volume" value="${esc(d.water_volume_raw)}">
-      <span class="unitghost">mL</span>
-    </span>`;
+    h += `<div class="mass-water-edit-fields">
+      ${time_input}
+      <span class="unitinput">
+        <input type="text" inputmode="numeric" aria-label="Water volume in millilitres" data-massedit="water_volume" value="${esc(d.water_volume_raw)}">
+        <span class="unitghost">mL</span>
+      </span>
+    </div>`;
   }
   else if (event.event_type == 'food_mass')
   {
@@ -8671,10 +8727,13 @@ function renderMassEventEditRow(event)
   }
   else
   {
-    h += `<span class="unitinput mass-kg-input">
-      <input type="text" inputmode="decimal" data-massedit="body_mass" value="${esc(d.body_mass_raw)}">
+    let weight_input = `<span class="unitinput mass-kg-input">
+      <input type="text" inputmode="decimal" data-massedit="body_mass" aria-label="Raw weight in kilograms" value="${esc(d.body_mass_raw)}">
       <span class="unitghost">kg</span>
     </span>`;
+    if (scale_edit)
+      h += `<div class="scale-edit-fields"><label>Time ${time_input}</label><label>Raw weight ${weight_input}</label></div>`;
+    else h += weight_input;
 
     if (event.event_type == 'post_restroom_weight')
     {
@@ -8693,8 +8752,9 @@ function renderMassEventEditRow(event)
     }
   }
 
-  h += `<button class="smallbtn" data-a="mass-event-save">save</button>
-    <button class="smallbtn" data-a="mass-event-cancel">cancel</button>
+  if (scale_edit) h += renderScaleReadingEdit(false);
+  h += `<button class="smallbtn" data-a="mass-event-save">Save</button>
+    <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
   </div>`;
 
   return h;
@@ -8704,12 +8764,37 @@ function renderMassEventLog()
 {
   let ledger = computeMassLedger(g_view_date);
   let events = sortedVisibleMassEvents(g_view_date);
+  let records = scaleRecordsForDate(g_view_date);
+  let readings = scaleReadingsForDate(g_view_date, records);
+  let scale_rows = {};
+  let links = linkedScaleReadings(readings, records);
+  let grouping = groupScaleReadings(readings, records, links);
+  let shown = [];
+  for (let reading of grouping.visible)
+  {
+    if (links[reading.id]) continue;
+    scale_rows[reading.id] = reading;
+    let linked = records['link:' + reading.id];
+    shown.push(linked?.source == 'bluetooth_average' ? linked : reading);
+    if (reading.source != 'checkpoint')
+      events.push({id:reading.id, timestamp:reading.timestamp, event_type:'scale_weight'});
+  }
+  events.sort(function compareEventTimes(a, b)
+  {
+    if (!a.timestamp && b.timestamp) return 1;
+    if (a.timestamp && !b.timestamp) return -1;
+    return massEventTimestampValue(a).localeCompare(massEventTimestampValue(b));
+  });
+  shown.sort(compareScaleReadingTimes);
+  let selecting = g_evacuation_draft?.date == g_view_date;
+  let pair_roles = selecting ? evacuationPairRoles(shown, records) : {};
   let rendered_count = 0;
   let h = '';
 
-  h += `<div class="mass-log">
-    <div class="mass-section-head">event log</div>
-    <div class="mass-event">
+  h += `<div class="mass-log" id="mass-event-log">
+    <div class="mass-section-head">event log</div>`;
+  h += renderEvacuationControls(grouping.visible, records, selecting);
+  h += `<div class="mass-event">
       <div class="mass-event-main">
         <div class="mass-event-title">Pantry mass excluding water</div>
         <div class="mass-event-detail">${esc(formatMassKg(ledger.totals.pantry_mass_in_kg, false))}</div>
@@ -8719,6 +8804,19 @@ function renderMassEventLog()
   for (let i = 0; i < events.length; ++i)
   {
     let event = events[i];
+    let reading = scale_rows[isMassCheckpoint(event) ? 'checkpoint:' + event.id : event.id];
+    if (reading && !massEventIsDeleted(event))
+    {
+      if (reading.source == 'bluetooth_average') h += renderScaleGroupRow(event, reading, records, pair_roles[reading.id]);
+      else
+      {
+        let linked = records['link:' + reading.id];
+        let pick = linked?.source == 'bluetooth_average' ? linked : reading;
+        h += renderScaleLogRow(event, reading, records, pick, pair_roles[pick.id], ledger.event_info[event.id], grouping.regroup[reading.id]);
+      }
+      ++rendered_count;
+      continue;
+    }
     let info = ledger.event_info[event.id] || {};
     let is_deleted = massEventIsDeleted(event);
     let primary = '';
@@ -8727,6 +8825,13 @@ function renderMassEventLog()
     let edit = !is_deleted && g_mass_edit_id == event.id ? renderMassEventEditRow(event) : '';
     let disabled = !viewDateIsEditable() || is_deleted || event.food_water ? ' disabled' : '';
     let deleted_class = is_deleted ? ' deleted' : '';
+    let restore_button = '';
+
+    if (is_deleted && viewDateIsEditable() && !event.food_water)
+    {
+      let restore_label = isMassCheckpoint(event) ? 'Restore checkpoint' : 'Restore mass event';
+      restore_button = `<button class="logged-food-remove" data-a="mass-event-restore" data-event="${esc(event.id)}" title="${restore_label}" aria-label="${restore_label}">+</button>`;
+    }
 
     ++rendered_count;
 
@@ -8759,7 +8864,7 @@ function renderMassEventLog()
       extra = 'Mass out ' + formatMassKg(info.mass_out_kg, false);
     }
 
-    h += `<div class="mass-event${deleted_class}">
+    h += `<div class="mass-event${deleted_class}" data-mass-event-type="${esc(event.event_type)}">
       <div class="mass-event-time">${esc(massEventTimeText(event))}
         <button class="editbtn mass-event-editbtn" data-a="mass-event-edit"
         data-event="${esc(event.id)}" title="edit mass event"${disabled}>✎
@@ -8768,12 +8873,13 @@ function renderMassEventLog()
       <div class="mass-event-main">
         <div class="mass-event-title">${esc(massEventLabel(event.event_type))}</div>
         <div class="mass-event-detail">
-          ${esc(primary)}${detail ? ' · ' + esc(detail) : ''}${extra ? ' · ' + esc(extra) : ''}
+          <span class="mass-event-amount">${esc(primary)}</span>${detail ? ' · ' + esc(detail) : ''}${extra ? ' · ' + esc(extra) : ''}
         </div>
         ${event.note && !event.food_water ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}
         ${edit}
       </div>
       <div class="mass-event-actions">
+        ${restore_button}
         <button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="${event.food_water ? 'Managed through the food log' : is_deleted ? 'hide deleted mass event' : 'delete mass event'}"${!viewDateIsEditable() || event.food_water ? ' disabled' : ''}>−</button>
       </div>
     </div>`;
@@ -8784,7 +8890,7 @@ function renderMassEventLog()
     h += `<div class="logged-foods-empty">no mass events logged</div>`;
   }
 
-  h += `</div>`;
+  h += renderIgnoredScaleReadings(grouping.ignored) + '</div>';
 
   return h;
 }
@@ -8797,7 +8903,7 @@ function renderMassDailySummaries()
 
   for (let date in g_mass_events)
   {
-    if (massEventsForDate(date).length) dates[date] = true;
+    if (massEventsForDate(date).length || savedEvacuationResult(scaleRecordsForDate(date))) dates[date] = true;
   }
   for (let date in g_log)
   {
@@ -8838,7 +8944,7 @@ function renderMassDailySummaries()
   for (let i = 0; i < list.length; ++i)
   {
     let s = massSummaryForDate(list[i]);
-    if (!s.checkpoint_count && !s.water_in_ml && !s.total_mass_in_g && s.steps == null && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null) continue;
+    if (s.min_mass_kg == null && !s.water_in_ml && !s.total_mass_in_g && s.steps == null && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null) continue;
 
     let delta_kg = (s.total_mass_in_g - s.inferred_mass_out_g)/1000.0;
     h += `<tr>
@@ -8925,16 +9031,714 @@ function renderMassExportPanel()
   return h;
 }
 
+function refreshBluetoothWeighIns()
+{
+  if (!g_bluetooth_weigh_ins) g_bluetooth_weigh_ins = readLocalJson(BLUETOOTH_WEIGH_INS_KEY) || [];
+  if (!navigator.onLine || g_bluetooth_weigh_ins_pending) return;
+
+  let request = new XMLHttpRequest();
+  request.open('GET', '/api/protein-weigh-ins');
+  request.responseType = 'json';
+  request.timeout = 10000;
+  request.onloadend = function receiveBluetoothWeighIns()
+  {
+    g_bluetooth_weigh_ins_pending = false;
+    if (request.status != 200 || !Array.isArray(request.response)) return;
+    let text = JSON.stringify(request.response);
+    if (text == JSON.stringify(g_bluetooth_weigh_ins)) return;
+    g_bluetooth_weigh_ins = request.response;
+    saveLocalText(BLUETOOTH_WEIGH_INS_KEY, text);
+    let panel = document.getElementById('mass-event-log');
+    if (panel && !g_mass_edit_draft && g_scale_edit_draft?.date != g_view_date && g_evacuation_draft?.date != g_view_date)
+      panel.outerHTML = renderMassEventLog();
+  };
+  g_bluetooth_weigh_ins_pending = true;
+  request.send();
+}
+
+function scaleRecordsForDate(date)
+{
+  let latest = {};
+  let records = {};
+  for (let event of rawMassEventsForDate(date))
+  {
+    if (event.event_type != 'scale_record' || massEventIsDeleted(event) || !event.scale_data) continue;
+    let key = event.scale_data.key;
+    let version = event.timestamp + ':' + event.id;
+    if (latest[key] && latest[key] >= version) continue;
+    latest[key] = version;
+    records[key] = event.scale_data.value;
+  }
+  return records;
+}
+
+function appendScaleRecord(date, key, value)
+{
+  if (!Array.isArray(g_mass_events[date])) g_mass_events[date] = [];
+  let day = g_mass_events[date];
+  let updated_at = Date.now();
+  for (let event of day)
+  {
+    if (event.event_type == 'scale_record') updated_at = Math.max(updated_at, Date.parse(event.timestamp) + 1);
+  }
+  day.push(
+  {
+    id:uid(),
+    timestamp:new Date(updated_at).toISOString(),
+    event_type:'scale_record',
+    scale_data:{key, value}
+  });
+}
+
+function scaleReadingsForDate(date, records)
+{
+  let readings = {};
+  let saved = records.evacuation;
+  for (let reading of g_bluetooth_weigh_ins || [])
+  {
+    if (reading.date == date) readings[reading.id] = reading;
+  }
+  for (let event of rawMassEventsForDate(date))
+  {
+    let weight = massEventBodyMass(event);
+    if (!(weight > 0) || massEventIsDeleted(event)) continue;
+    let id = 'checkpoint:' + event.id;
+    readings[id] =
+    {
+      id, date, timestamp:massEventExportTimestamp(date, event),
+      source:'checkpoint', raw_weight_kg:weight, impedance_ohms:null
+    };
+  }
+  for (let key in records)
+  {
+    if (key.startsWith('reading:')) readings[records[key].id] = records[key];
+  }
+  if (saved)
+  {
+    for (let reading of [saved.reference, saved.before, saved.after])
+    {
+      if (reading.source != 'checkpoint' && reading.source != 'bluetooth_average' && !readings[reading.id])
+        readings[reading.id] = reading;
+    }
+  }
+  let list = Object.values(readings);
+  list.sort(compareScaleReadingTimes);
+  return list;
+}
+
+function compareScaleReadingTimes(a, b)
+{
+  if (!a.timestamp && b.timestamp) return 1;
+  if (a.timestamp && !b.timestamp) return -1;
+  return a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id);
+}
+
+function scaleClothingGrams(reading, records)
+{
+  return records['clothing:' + reading.id] ?? (reading.source == 'checkpoint' ? 0 : SCALE_CLOTHING_GRAMS);
+}
+
+function correctedScaleGrams(reading, records)
+{
+  if (reading.source == 'bluetooth_average') return reading.corrected_grams;
+  return Math.round(reading.raw_weight_kg*1000) - scaleClothingGrams(reading, records);
+}
+
+function scaleReference(records)
+{
+  if (Object.hasOwn(records, 'reference')) return records.reference;
+  return records.evacuation?.reference;
+}
+
+function linkedScaleReadings(readings, records)
+{
+  let links = {};
+  for (let reading of readings)
+  {
+    if (reading.source != 'checkpoint') continue;
+    let linked = records['link:' + reading.id];
+    if (linked) links[linked.id] = reading.id;
+  }
+  return links;
+}
+
+function scaleReadingInUse(reading, records)
+{
+  let id = reading.id;
+  return id == scaleReference(records)?.id || id == records.evacuation?.before.id || id == records.evacuation?.after.id;
+}
+
+function scaleReadingIncluded(reading, records)
+{
+  return records['include:' + reading.id] ?? !reading.suspected_reset;
+}
+
+function savedScaleMeans(readings, records)
+{
+  let means = {};
+  let used = [scaleReference(records), records.evacuation?.before, records.evacuation?.after];
+  for (let reading of readings)
+  {
+    if (reading.source == 'checkpoint') used.push(records['link:' + reading.id]);
+  }
+  for (let reading of used)
+  {
+    if (reading?.source == 'bluetooth_average' && !means[reading.group_id]) means[reading.group_id] = reading;
+  }
+  return means;
+}
+
+function scaleReadingSnapshot(reading)
+{
+  if (reading.source != 'bluetooth_average') return reading;
+  let {members, frozen, ...snapshot} = reading;
+  return snapshot;
+}
+
+function groupScaleReadings(readings, records, links)
+{
+  let visible = [];
+  let ignored = [];
+  let regroup = {};
+  let groups = {};
+  let saved_means = savedScaleMeans(readings, records);
+  let saved_members = new Set();
+  for (let id in saved_means)
+  {
+    let mean = saved_means[id];
+    let members = [];
+    for (let reading of mean.readings)
+    {
+      members.push({reading, included:true});
+      if (!records['split:' + id]) saved_members.add(reading.id);
+    }
+    visible.push({...mean, members, frozen:true});
+  }
+  for (let reading of readings)
+  {
+    if (reading.source != 'bluetooth' || links[reading.id] || scaleReadingInUse(reading, records))
+    {
+      visible.push(reading);
+      continue;
+    }
+    if (saved_members.has(reading.id)) continue;
+    let included = scaleReadingIncluded(reading, records);
+    if (reading.group_id && !saved_means[reading.group_id])
+    {
+      if (!groups[reading.group_id]) groups[reading.group_id] = [];
+      groups[reading.group_id].push({reading, included});
+    }
+    else if (included) visible.push(reading);
+    else ignored.push(reading);
+  }
+  for (let id in groups)
+  {
+    let members = groups[id];
+    let accepted = [];
+    for (let member of members)
+    {
+      if (member.included) accepted.push(member.reading);
+    }
+    if (accepted.length > 1 && !records['split:' + id])
+    {
+      let total_grams = 0;
+      let total_raw_kg = 0;
+      let total_impedance = 0;
+      let impedance_count = 0;
+      for (let reading of accepted)
+      {
+        total_grams += correctedScaleGrams(reading, records);
+        total_raw_kg += reading.raw_weight_kg;
+        if (reading.impedance_ohms == null) continue;
+        total_impedance += reading.impedance_ohms;
+        ++impedance_count;
+      }
+      visible.push(
+      {
+        id:'mean:' + id, group_id:id, date:accepted[0].date, timestamp:accepted[0].timestamp,
+        end_timestamp:accepted[accepted.length - 1].timestamp, source:'bluetooth_average',
+        raw_weight_kg:total_raw_kg/accepted.length, corrected_grams:total_grams/accepted.length,
+        impedance_ohms:impedance_count ? total_impedance/impedance_count : null,
+        reading_count:accepted.length, impedance_count, readings:accepted, members
+      });
+    }
+    else
+    {
+      for (let member of members)
+      {
+        if (member.included) visible.push(member.reading);
+        else ignored.push(member.reading);
+      }
+      if (accepted.length > 1) regroup[accepted[0].id] = id;
+    }
+  }
+  return {visible, ignored, regroup};
+}
+
+function selectableScaleReadings(records)
+{
+  let readings = scaleReadingsForDate(g_view_date, records);
+  return groupScaleReadings(readings, records, linkedScaleReadings(readings, records)).visible;
+}
+
+function scaleReadingForEdit()
+{
+  if (g_scale_edit_draft?.date != g_view_date) return null;
+  let readings = scaleReadingsForDate(g_view_date, scaleRecordsForDate(g_view_date));
+  return readings.find(reading => reading.id == g_scale_edit_draft.reading_id);
+}
+
+function openScaleReadingEdit(id)
+{
+  let records = scaleRecordsForDate(g_view_date);
+  let reading = scaleReadingsForDate(g_view_date, records).find(reading => reading.id == id);
+  if (!reading) return;
+  let clothing = scaleClothingGrams(reading, records);
+  let reference = scaleReference(records);
+  let linked = records['link:' + id] || null;
+  g_scale_edit_draft =
+  {
+    date:g_view_date, reading_id:id, clothing_enabled:clothing > 0,
+    clothing_raw:String(clothing || SCALE_CLOTHING_GRAMS),
+    reference:!!reference && (reference.id == id || reference.id == linked?.id),
+    linked
+  };
+  g_mass_edit_id = null;
+  g_mass_edit_draft = null;
+  if (reading.source == 'checkpoint' && viewDateIsEditable())
+  {
+    openMassEventEdit(id.slice('checkpoint:'.length));
+    return;
+  }
+  render();
+}
+
+function scaleEditCorrectedGrams(reading)
+{
+  if (!reading) return null;
+  let draft = g_scale_edit_draft;
+  let raw_grams = Math.round(reading.raw_weight_kg*1000);
+  if (g_mass_edit_draft && g_mass_edit_id && reading.id == 'checkpoint:' + g_mass_edit_id)
+    raw_grams = Math.round(parseFloat(g_mass_edit_draft.body_mass_raw)*100)*10;
+  if (!Number.isFinite(raw_grams) || raw_grams <= 0) return null;
+  if (!draft.clothing_enabled) return raw_grams;
+  let clothing = Number(draft.clothing_raw);
+  if (!Number.isInteger(clothing) || clothing <= 0 || clothing >= raw_grams) return null;
+  return raw_grams - clothing;
+}
+
+function validScaleEdit()
+{
+  return scaleEditCorrectedGrams(scaleReadingForEdit()) != null;
+}
+
+function scaleEditPreviewText(reading)
+{
+  let grams = scaleEditCorrectedGrams(reading);
+  return grams != null ? 'Corrected ' + fmt2(grams/1000) + ' kg' : 'Corrected —';
+}
+
+function refreshScaleEditPreview()
+{
+  let preview = document.getElementById('scale-edit-preview');
+  if (preview) preview.textContent = scaleEditPreviewText(scaleReadingForEdit());
+}
+
+function writeScaleEdit()
+{
+  let reading = scaleReadingForEdit();
+  if (!reading) return;
+  let draft = g_scale_edit_draft;
+  let records = scaleRecordsForDate(g_view_date);
+  let clothing = draft.clothing_enabled ? Number(draft.clothing_raw) : 0;
+  if (clothing != scaleClothingGrams(reading, records))
+    appendScaleRecord(g_view_date, 'clothing:' + reading.id, clothing);
+  let reference = scaleReference(records);
+  let prior_link = records['link:' + reading.id];
+  if (draft.reference)
+  {
+    if (!reference || reference.id != prior_link?.id) appendScaleRecord(g_view_date, 'reference', reading);
+  }
+  else if (reference && (reference.id == reading.id || reference.id == prior_link?.id))
+  {
+    appendScaleRecord(g_view_date, 'reference', null);
+  }
+  if (draft.linked?.id != prior_link?.id)
+    appendScaleRecord(g_view_date, 'link:' + reading.id, draft.linked ? scaleReadingSnapshot(draft.linked) : null);
+}
+
+function renderScaleReadingEdit(show_raw = true)
+{
+  let draft = g_scale_edit_draft;
+  let reading = scaleReadingForEdit();
+  if (!reading) return '';
+  let h = `<div class="scale-row-edit">
+    <div class="scale-edit-weights">
+      ${show_raw ? `<span>Raw ${fmt2(reading.raw_weight_kg)} kg</span>` : ''}
+      <output id="scale-edit-preview">${esc(scaleEditPreviewText(reading))}</output>
+    </div>
+    <label class="scale-edit-toggle"><input type="checkbox" data-scale-edit="reference"${draft.reference ? ' checked' : ''}> Reference</label>
+    <div class="scale-edit-clothing">
+      <label class="scale-edit-toggle"><input type="checkbox" data-scale-edit="clothing"${draft.clothing_enabled ? ' checked' : ''}> Clothing correction</label>
+      <span class="unitinput"><input type="text" inputmode="numeric" aria-label="Clothing correction in grams" data-scale-edit="grams" value="${esc(draft.clothing_raw)}"${draft.clothing_enabled ? '' : ' disabled'}><span class="unitghost">g</span></span>
+    </div>`;
+  if (reading.source == 'checkpoint')
+  {
+    let records = scaleRecordsForDate(g_view_date);
+    let raw_readings = scaleReadingsForDate(g_view_date, records);
+    let links = linkedScaleReadings(raw_readings, records);
+    let readings = groupScaleReadings(raw_readings, records, links).visible;
+    let options = '';
+    for (let candidate of readings)
+    {
+      if (candidate.source != 'bluetooth' && candidate.source != 'bluetooth_average') continue;
+      if (links[candidate.id] && links[candidate.id] != reading.id) continue;
+      if (!scaleReadingIncluded(candidate, records) && candidate.id != draft.linked?.id) continue;
+      if (Math.abs(scaleClockSeconds(candidate) - scaleClockSeconds(reading)) > 300 && candidate.id != draft.linked?.id) continue;
+      let impedance = candidate.impedance_ohms != null ? ' · ' + candidate.impedance_ohms + ' Ω' : '';
+      let mean = candidate.source == 'bluetooth_average' ? ' · mean of ' + candidate.reading_count : '';
+      options += `<option value="${esc(candidate.id)}"${draft.linked?.id == candidate.id ? ' selected' : ''}>${esc(candidate.timestamp.slice(11, 16) + ' · ' + fmt2(candidate.raw_weight_kg) + ' kg' + impedance + mean)}</option>`;
+    }
+    if (draft.linked && !readings.some(candidate => candidate.id == draft.linked.id))
+      options += `<option value="${esc(draft.linked.id)}" selected>Saved Bluetooth reading</option>`;
+    if (options) h += `<label class="scale-edit-link">Bluetooth reading <select data-scale-edit="link"><option value="">None</option>${options}</select></label>`;
+    if (draft.linked)
+    {
+      let label = draft.linked.source == 'bluetooth_average' ? 'Mean of ' + draft.linked.reading_count : 'Raw';
+      h += `<div class="scale-edit-linked">${label} · ${fmt3(draft.linked.raw_weight_kg)} kg${renderScaleImpedance(draft.linked.impedance_ohms)}</div>`;
+    }
+  }
+  return h + '</div>';
+}
+
+function scaleClockSeconds(reading, end = false)
+{
+  let timestamp = end && reading.end_timestamp ? reading.end_timestamp : reading.timestamp;
+  if (!timestamp) return NaN;
+  return Number(timestamp.slice(11, 13))*3600 + Number(timestamp.slice(14, 16))*60 + (Number(timestamp.slice(17, 19)) || 0);
+}
+
+function evacuationPairRoles(readings, records)
+{
+  let roles = {};
+  for (let i = 0; i < readings.length; ++i)
+  {
+    let before = readings[i];
+    let before_time = scaleClockSeconds(before, true);
+    for (let j = i + 1; j < readings.length; ++j)
+    {
+      let after = readings[j];
+      let gap = scaleClockSeconds(after) - before_time;
+      if (gap > 900) break;
+      if (!(gap > 0) || correctedScaleGrams(before, records) <= correctedScaleGrams(after, records)) continue;
+      if (!roles[before.id]) roles[before.id] = {};
+      if (!roles[after.id]) roles[after.id] = {};
+      roles[before.id].before = true;
+      roles[after.id].after = true;
+    }
+  }
+  return roles;
+}
+
+function openEvacuationAdjustment()
+{
+  let records = scaleRecordsForDate(g_view_date);
+  let saved = records.evacuation;
+  let draft = {date:g_view_date, before:'', after:'', weights:{}, mean_picks:{}};
+  if (saved)
+  {
+    draft.before = saved.before.id;
+    draft.after = saved.after.id;
+    for (let role of ['before', 'after'])
+    {
+      if (saved[role].source == 'bluetooth_average') draft.mean_picks[role] = saved[role];
+    }
+  }
+  g_evacuation_draft = draft;
+  render();
+}
+
+function evacuationReading(role, readings)
+{
+  let draft = g_evacuation_draft;
+  if (draft[role] == 'manual')
+  {
+    let weight = Number(draft.weights[role]);
+    if (!Number.isFinite(weight) || weight <= 0) return null;
+    return {id:'draft:' + role, date:draft.date, timestamp:'', source:'manual', raw_weight_kg:weight, impedance_ohms:null};
+  }
+  if (draft.mean_picks[role]) return draft.mean_picks[role];
+  return readings.find(function matchesSelectedReading(reading)
+  {
+    return reading.id == draft[role];
+  });
+}
+
+function evacuationResult(adjustment, records)
+{
+  let reference = correctedScaleGrams(adjustment.reference, records);
+  let delta = correctedScaleGrams(adjustment.before, records) - correctedScaleGrams(adjustment.after, records);
+  if (delta <= 0 || reference <= delta) return null;
+  return {reference, delta, adjusted:reference - delta};
+}
+
+function savedEvacuationResult(records)
+{
+  let reference = scaleReference(records);
+  if (!reference || !records.evacuation) return null;
+  return evacuationResult({...records.evacuation, reference}, records);
+}
+
+function evacuationDraftValues(readings, records)
+{
+  let reference = scaleReference(records);
+  let before = evacuationReading('before', readings);
+  let after = evacuationReading('after', readings);
+  if (!reference) return {error:'Flag the morning reference in a weigh-in’s Edit controls.'};
+  if (!before || !after) return {error:'Choose Before and After in the event log.'};
+  let gap = scaleClockSeconds(after) - scaleClockSeconds(before, true);
+  if (gap < 0 || gap > 900) return {error:'Choose a Before and After pair within 15 minutes.'};
+  let adjustment = {reference, before, after};
+  let result = evacuationResult(adjustment, records);
+  if (!result) return {error:'Before must be heavier than After, and the difference must be smaller than the reference.'};
+  return {adjustment, result};
+}
+
+function evacuationResultText(result)
+{
+  return fmt2(result.reference/1000) + ' kg − ' + fmt2(result.delta/1000) + ' kg = ' + fmt2(result.adjusted/1000) + ' kg';
+}
+
+function refreshEvacuationPreview()
+{
+  let preview = document.getElementById('evacuation-preview');
+  if (!preview || g_evacuation_draft?.date != g_view_date) return;
+  let records = scaleRecordsForDate(g_view_date);
+  let values = evacuationDraftValues(selectableScaleReadings(records), records);
+  preview.textContent = values.error || evacuationResultText(values.result);
+  document.querySelector('[data-a="evacuation-save"]').disabled = !!values.error;
+}
+
+function saveEvacuationAdjustment()
+{
+  if (g_evacuation_draft?.date != g_view_date) return;
+  let records = scaleRecordsForDate(g_view_date);
+  let values = evacuationDraftValues(selectableScaleReadings(records), records);
+  if (values.error) return;
+  for (let role of ['before', 'after'])
+  {
+    let reading = values.adjustment[role];
+    if (reading.id.startsWith('draft:'))
+    {
+      reading.id = 'manual:' + uid();
+      appendScaleRecord(g_view_date, 'reading:' + reading.id, reading);
+    }
+  }
+  let adjustment = {};
+  for (let role of ['reference', 'before', 'after']) adjustment[role] = scaleReadingSnapshot(values.adjustment[role]);
+  appendScaleRecord(g_view_date, 'evacuation', adjustment);
+  g_evacuation_draft = null;
+  render();
+  save();
+}
+
+function renderScaleWeight(grams, is_reference, records)
+{
+  let adjustment = is_reference ? savedEvacuationResult(records) : null;
+  if (!adjustment) return fmt2(grams/1000) + ' kg';
+  return fmt2(adjustment.adjusted/1000) + ' kg <span class="scale-reference-adjusted">(adjusted)</span>';
+}
+
+function renderScaleImpedance(ohms)
+{
+  if (ohms == null) return '';
+  return ` · <span class="scale-impedance">${esc(ohms)} Ω</span>`;
+}
+
+function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_id)
+{
+  let reference = scaleReference(records);
+  let clothing = scaleClothingGrams(reading, records);
+  let linked = records['link:' + reading.id];
+  let is_reference = reference && (reference.id == reading.id || reference.id == linked?.id);
+  let impedance = linked ? linked.impedance_ohms : reading.impedance_ohms;
+  let weight = renderScaleWeight(correctedScaleGrams(reading, records), is_reference, records);
+  let label = reading.source == 'checkpoint' ? massEventLabel(event.event_type) : reading.source == 'bluetooth' ? 'Bluetooth' : 'Manual weigh-in';
+  let details = '';
+  if (info?.net_bracket_mass_kg != null) details = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
+  else if (info?.anchor_reset) details = 'new anchor';
+  else if (info?.unpaired) details = 'unpaired meal · new anchor';
+  if (info?.mass_out_kg != null && Math.abs(info.mass_out_kg) >= 0.005)
+    details += (details ? ' · ' : '') + 'Mass out ' + formatMassKg(info.mass_out_kg, false);
+  let h = `<div class="mass-event scale-log-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(reading.id)}">
+    <div class="mass-event-time">${esc(massEventTimeText(event) || '—')}
+      <button class="editbtn mass-event-editbtn" data-a="scale-reading-edit" data-reading="${esc(reading.id)}" aria-label="Edit weigh-in">✎</button>
+    </div>
+    <div class="mass-event-main">
+      <div class="mass-event-title">${weight}${renderScaleImpedance(impedance)}</div>
+      <div class="mass-event-detail">${esc(label)}
+        ${is_reference ? ' · <span class="scale-reference-marker">reference</span>' : ''}
+        ${clothing ? ' · −' + esc(clothing) + ' g' : ''}${details ? ' · ' + esc(details) : ''}
+        ${linked?.source == 'bluetooth_average' ? ' · linked mean of ' + esc(linked.reading_count) : ''}
+      </div>
+      ${event.note ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}`;
+  if (regroup_id)
+    h += `<button class="smallbtn" data-a="scale-group-join" data-group="${esc(regroup_id)}">Group readings</button>`;
+  h += renderEvacuationPicks(pick, roles);
+  h += '</div>';
+  if (reading.source == 'checkpoint')
+  {
+    h += `<div class="mass-event-actions"><button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="delete mass event"${viewDateIsEditable() ? '' : ' disabled'}>−</button></div>`;
+  }
+  if (g_mass_edit_id == event.id)
+  {
+    h += `<div class="scale-log-editor">${renderMassEventEditRow(event)}</div>`;
+  }
+  else if (g_scale_edit_draft?.date == g_view_date && g_scale_edit_draft.reading_id == reading.id)
+  {
+    h += `<div class="scale-log-editor"><div class="scale-edit-card">${renderScaleReadingEdit()}
+      <div class="mass-event-edit">
+        <button class="smallbtn" data-a="scale-reading-save">Save</button>
+        <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
+        ${reading.source == 'bluetooth' && !scaleReadingInUse(reading, records) ?
+          `<button class="smallbtn" data-a="scale-reading-include" data-reading="${esc(reading.id)}">Ignore reading</button>` : ''}
+      </div>
+    </div></div>`;
+  }
+  return h + '</div>';
+}
+
+function renderRawScaleReading(reading)
+{
+  let weight = fmt2(reading.raw_weight_kg) + ' kg';
+  let time = esc(reading.timestamp.slice(11, 19));
+  return `<span class="scale-reading-time">${time}</span> · ${weight}${renderScaleImpedance(reading.impedance_ohms)}`;
+}
+
+function renderEvacuationPicks(reading, roles)
+{
+  let draft = g_evacuation_draft;
+  if (draft?.date != g_view_date) return '';
+  let h = '';
+  for (let [role, other, text] of [['before', 'after', 'Before'], ['after', 'before', 'After']])
+  {
+    if (roles?.[role] || draft[role] == reading.id || draft[other] == 'manual')
+      h += `<button class="smallbtn evacuation-pick" data-a="evacuation-pick" data-role="${role}" data-reading="${esc(reading.id)}" aria-pressed="${draft[role] == reading.id}">${text}</button>`;
+  }
+  return h;
+}
+
+function renderScaleGroupRow(event, group, records, roles)
+{
+  let previous = document.getElementById('scale-group:' + group.group_id);
+  let edit_id = g_scale_edit_draft?.date == g_view_date ? g_scale_edit_draft.reading_id : '';
+  let open = previous?.open || group.members.some(member => member.reading.id == edit_id);
+  let mean_impedance = group.impedance_ohms != null ? fmt1(group.impedance_ohms) : null;
+  let is_reference = scaleReference(records)?.id == group.id;
+  let weight = renderScaleWeight(group.corrected_grams, is_reference, records);
+  let split = records['split:' + group.group_id];
+  let impedance_count = group.impedance_count && group.impedance_count != group.reading_count ?
+    ' · ' + group.impedance_count + ' with impedance' : '';
+  let h = `<div class="mass-event scale-log-row scale-group-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(group.id)}">
+    <div class="mass-event-time">${esc(massEventTimeText(event))}</div>
+    <div class="mass-event-main">
+      <div class="mass-event-title">${weight}${renderScaleImpedance(mean_impedance)}</div>
+      ${is_reference ? '<div class="mass-event-detail"><span class="scale-reference-marker">reference</span></div>' : ''}
+      ${renderEvacuationPicks(group, roles)}
+      <details class="scale-group-details" id="scale-group:${esc(group.group_id)}"${open ? ' open' : ''}>
+        <summary class="mass-event-detail">Mean of ${group.reading_count} readings${impedance_count}</summary>`;
+  for (let member of group.members)
+  {
+    let reading = member.reading;
+    let included = member.included ? '' : ' data-include="yes"';
+    let include_button = `<button class="smallbtn${member.included ? ' scale-group-icon' : ''}"
+      data-a="scale-reading-include" data-reading="${esc(reading.id)}"${included}
+      aria-label="${member.included ? 'Ignore reading' : 'Include reading'}">
+        ${member.included ? '❌' : 'Include'}
+    </button>`;
+    let edit_button = `<button class="smallbtn scale-group-icon"
+      data-a="scale-reading-edit" data-reading="${esc(reading.id)}" aria-label="Edit reading">✎</button>`;
+    h += `<div class="scale-group-member${member.included ? '' : ' excluded'}">
+      <span>${renderRawScaleReading(reading)}
+        ${!member.included ? (reading.suspected_reset ? ' · possible reset' : ' · ignored') : ''}
+      </span>
+      ${!group.frozen ? `<div class="scale-group-member-actions">${member.included ? edit_button : ''}${include_button}</div>` : ''}
+    </div>`;
+    if (edit_id == reading.id)
+    {
+      h += `<div class="scale-edit-card">${renderScaleReadingEdit()}<div class="mass-event-edit">
+        <button class="smallbtn" data-a="scale-reading-save">Save</button>
+        <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
+      </div>
+      </div>`;
+    }
+  }
+  return h + `<button class="smallbtn" data-a="scale-mean-reference" data-reading="${esc(group.id)}">${is_reference ? 'Clear reference' : 'Set as reference'}</button>
+      <button class="smallbtn" data-a="${split ? 'scale-group-join' : 'scale-group-split'}" data-group="${esc(group.group_id)}">${split ? 'Group readings' : 'Split group'}</button>
+      </details>
+    </div>
+  </div>`;
+}
+
+function renderIgnoredScaleReadings(ignored)
+{
+  if (!ignored.length) return '';
+  let open = document.getElementById('scale-ignored-readings')?.open ? ' open' : '';
+  let h = `<details id="scale-ignored-readings" class="scale-group-details"${open}>
+    <summary class="mass-event-detail">Ignored Bluetooth readings (${ignored.length})</summary>`;
+  for (let reading of ignored)
+  {
+    h += `<div class="scale-group-member excluded"><span>${renderRawScaleReading(reading)}</span>
+      <button class="smallbtn" data-a="scale-reading-include" data-include="yes"
+        data-reading="${esc(reading.id)}">Include</button>
+    </div>`;
+  }
+  return h + '</details>';
+}
+
+function renderEvacuationControls(readings, records, selecting)
+{
+  let h = '';
+  if (records.evacuation)
+  {
+    let result = savedEvacuationResult(records);
+    let summary = result ? evacuationResultText(result) : 'Check the selected weigh-ins and clothing corrections.';
+    h += `<div class="scale-adjusted-reference">Adjusted morning reference · ${esc(summary)}</div>`;
+  }
+  if (!selecting) return h + `<div class="btnrow2">
+    <button class="smallbtn" data-a="evacuation-open">${records.evacuation ? 'Edit evacuation adjustment' : 'Adjust for evacuation'}</button>
+    ${records.evacuation ? '<button class="smallbtn" data-a="evacuation-remove">Undo adjustment</button>' : ''}
+  </div>`;
+  h += '<div class="evacuation-draft">';
+  for (let [role, label] of [['before', 'Before'], ['after', 'After']])
+  {
+    if (g_evacuation_draft[role] == 'manual')
+      h += `<label>Raw ${label.toLowerCase()} (kg) <input type="text" inputmode="decimal" data-evacuation-weight="${role}" value="${esc(g_evacuation_draft.weights[role] || '')}"></label>`;
+    else h += `<button class="smallbtn" data-a="evacuation-pick" data-role="${role}" data-reading="manual">Enter ${label.toLowerCase()} weight</button>`;
+  }
+  let values = evacuationDraftValues(readings, records);
+  return h + `<output id="evacuation-preview">${esc(values.error || evacuationResultText(values.result))}</output>
+    <div class="btnrow2">
+      <button class="smallbtn" data-a="evacuation-save"${values.error ? ' disabled' : ''}>save adjustment</button>
+      <button class="smallbtn" data-a="evacuation-cancel">cancel</button>
+    </div></div>`;
+}
+
 function renderMassSection()
 {
   let ledger = computeMassLedger(g_view_date);
+  let summary_open = document.getElementById('mass-summary-details')?.open ? ' open' : '';
   let h = '';
 
   h += renderMassSummaryTop(ledger.totals);
   h += renderMassQuickActions();
   h += renderDailyActivityControls();
   h += renderMassEntryDraft();
-  h += renderMassSummary(ledger.totals);
+  h += `<details id="mass-summary-details"${summary_open}>
+    <summary class="smallbtn">Mass summary</summary>
+    ${renderMassSummary(ledger.totals)}
+  </details>`;
+  if (!g_bluetooth_weigh_ins) refreshBluetoothWeighIns();
   h += renderMassEventLog();
   h += renderMassDailySummaries();
   h += renderMassExportPanel();
@@ -10563,8 +11367,21 @@ document.addEventListener('input', function(ev)
 
   if (target.dataset && target.dataset.massedit && g_mass_edit_draft)
   {
-    if (target.dataset.massedit == 'timestamp') g_mass_edit_draft.timestamp = target.value;
-    if (target.dataset.massedit == 'body_mass') g_mass_edit_draft.body_mass_raw = target.value;
+    if (target.dataset.massedit == 'timestamp')
+    {
+      let time = target.value;
+      if (target.type == 'text' && /^[0-9]{4}$/.test(time))
+      {
+        time = time.slice(0, 2) + ':' + time.slice(2);
+        target.value = time;
+      }
+      g_mass_edit_draft.timestamp = time;
+    }
+    if (target.dataset.massedit == 'body_mass')
+    {
+      g_mass_edit_draft.body_mass_raw = target.value;
+      refreshScaleEditPreview();
+    }
     if (target.dataset.massedit == 'mass_in') g_mass_edit_draft.mass_in_raw = target.value;
     if (target.dataset.massedit == 'water_volume') g_mass_edit_draft.water_volume_raw = target.value;
     if (target.dataset.massedit == 'water_loss') g_mass_edit_draft.water_loss = !!target.checked;
@@ -10575,6 +11392,19 @@ document.addEventListener('input', function(ev)
   if (target.dataset && target.dataset.dailyactivity)
   {
     setDailyActivityField(g_view_date, target.dataset.dailyactivity, target.value);
+    return;
+  }
+
+  if (target.dataset.evacuationWeight && g_evacuation_draft?.date == g_view_date)
+  {
+    g_evacuation_draft.weights[target.dataset.evacuationWeight] = target.value;
+    refreshEvacuationPreview();
+    return;
+  }
+  if (target.dataset.scaleEdit == 'grams' && g_scale_edit_draft?.date == g_view_date)
+  {
+    g_scale_edit_draft.clothing_raw = target.value;
+    refreshScaleEditPreview();
     return;
   }
 
@@ -10793,6 +11623,28 @@ document.addEventListener('change', function(ev)
 {
   let target = ev.target;
 
+  if (target.dataset.scaleEdit && g_scale_edit_draft?.date == g_view_date)
+  {
+    let draft = g_scale_edit_draft;
+    switch (target.dataset.scaleEdit)
+    {
+      case 'reference':
+        draft.reference = target.checked;
+        break;
+      case 'clothing':
+        draft.clothing_enabled = target.checked;
+        document.querySelector('[data-scale-edit="grams"]').disabled = !target.checked;
+        refreshScaleEditPreview();
+        break;
+      case 'link':
+        let records = scaleRecordsForDate(g_view_date);
+        draft.linked = selectableScaleReadings(records).find(reading => reading.id == target.value) || null;
+        render();
+        break;
+    }
+    return;
+  }
+
   if (target.dataset.dailyactivity == 'steps' && viewDateIsEditable())
   {
     let watch_steps = g_watch_steps?.[g_view_date];
@@ -10898,6 +11750,7 @@ document.addEventListener('click', function(ev)
     case 'tab-open':
       flushPendingInputSave();
       g_active_tab = target.dataset.tab == 'trends' || target.dataset.tab == 'mass' ? target.dataset.tab : 'pantry';
+      if (g_active_tab == 'mass') refreshBluetoothWeighIns();
       render();
       document.getElementById('tab-top').scrollIntoView({behavior:'instant', block:'start'});
       g_tab_sync_pending = true;
@@ -11281,6 +12134,35 @@ document.addEventListener('click', function(ev)
       render();
       return;
 
+    case 'evacuation-open':
+      openEvacuationAdjustment();
+      return;
+
+    case 'evacuation-pick':
+      if (g_evacuation_draft?.date != g_view_date) return;
+      let role = target.dataset.role;
+      let picked_id = target.dataset.reading;
+      let picked = selectableScaleReadings(scaleRecordsForDate(g_view_date)).find(reading => reading.id == picked_id);
+      g_evacuation_draft[role] = picked_id;
+      g_evacuation_draft.mean_picks[role] = picked?.source == 'bluetooth_average' ? scaleReadingSnapshot(picked) : null;
+      render();
+      return;
+
+    case 'evacuation-save':
+      saveEvacuationAdjustment();
+      return;
+
+    case 'evacuation-cancel':
+      g_evacuation_draft = null;
+      render();
+      return;
+
+    case 'evacuation-remove':
+      appendScaleRecord(g_view_date, 'evacuation', null);
+      render();
+      save();
+      return;
+
     case 'mass-entry-open':
       openMassEntryDraft(target.dataset.type);
       return;
@@ -11294,7 +12176,45 @@ document.addEventListener('click', function(ev)
       return;
 
     case 'mass-event-edit':
+      g_scale_edit_draft = null;
       openMassEventEdit(target.dataset.event);
+      return;
+
+    case 'scale-reading-edit':
+      openScaleReadingEdit(target.dataset.reading);
+      return;
+
+    case 'scale-reading-save':
+      if (!validScaleEdit()) return;
+      writeScaleEdit();
+      g_scale_edit_draft = null;
+      render();
+      save();
+      return;
+
+    case 'scale-reading-include':
+      appendScaleRecord(g_view_date, 'include:' + target.dataset.reading, target.dataset.include == 'yes');
+      g_scale_edit_draft = null;
+      render();
+      save();
+      return;
+
+    case 'scale-mean-reference':
+      let scale_records = scaleRecordsForDate(g_view_date);
+      let mean = selectableScaleReadings(scale_records).find(reading => reading.id == target.dataset.reading);
+      if (!mean) return;
+      let reference = scaleReference(scale_records)?.id == mean.id ? null : scaleReadingSnapshot(mean);
+      appendScaleRecord(g_view_date, 'reference', reference);
+      render();
+      save();
+      return;
+
+    case 'scale-group-split':
+    case 'scale-group-join':
+      appendScaleRecord(g_view_date, 'split:' + target.dataset.group, action == 'scale-group-split');
+      g_scale_edit_draft = null;
+      render();
+      save();
       return;
 
     case 'mass-event-save':
@@ -11307,6 +12227,10 @@ document.addEventListener('click', function(ev)
 
     case 'mass-event-delete':
       deleteMassEvent(target.dataset.event);
+      return;
+
+    case 'mass-event-restore':
+      restoreMassEvent(target.dataset.event);
       return;
 
     case 'group-toggle':
@@ -11532,6 +12456,7 @@ function resumeSync()
   if (!navigator.onLine) return;
   refreshBodyCompEstimates();
   refreshWatchSteps();
+  if (g_active_tab == 'mass') refreshBluetoothWeighIns();
   retrySync();
 }
 
@@ -11621,6 +12546,7 @@ function refreshTodayCalorieWeight()
 {
   if (document.visibilityState != 'visible') return;
   refreshWatchSteps();
+  if (g_active_tab == 'mass') refreshBluetoothWeighIns();
   if (g_view_date != todayISO()) return;
   if (bodyCompEstimateForDate(g_view_date))
   {

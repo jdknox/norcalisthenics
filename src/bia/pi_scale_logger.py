@@ -9,26 +9,45 @@ from datetime import datetime, timezone
 from etekcity_esf551_ble import IMPEDANCE_KEY, WEIGHT_KEY, ESF551Scale, WeightUnit
 
 
+HOUSEHOLD_MAX_KG = 71
+CSV_HEADER = ['unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms']
+
+
 async def main(scale_address, csv_path):
     quit_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, quit_event.set)
     loop.add_signal_handler(signal.SIGTERM, quit_event.set)
 
-    csv_file = open(csv_path, 'a', encoding='utf-8', newline='')
-    csv_writer = csv.writer(csv_file, lineterminator='\n')
-    if csv_file.tell() == 0:
-        csv_writer.writerow(['unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms'])
-        csv_file.flush()
+    directory, separator, impedance_filename = csv_path.rpartition('/')
+    csv_directory = directory + separator
+    weight_path = csv_directory + 'weight_only.csv'
+    household_impedance_path = csv_directory + 'household_' + impedance_filename
+    household_weight_path = csv_directory + 'household_weight_only.csv'
+    outputs = {}
+    for path in (csv_path, weight_path, household_impedance_path, household_weight_path):
+        csv_file = open(path, 'a', encoding='utf-8', newline='')
+        csv_writer = csv.writer(csv_file, lineterminator='\n')
+        if csv_file.tell() == 0:
+            csv_writer.writerow(CSV_HEADER)
+            csv_file.flush()
+        outputs[path] = (csv_file, csv_writer)
 
     def recordMeasurement(data):
-        if quit_event.is_set() or IMPEDANCE_KEY not in data.measurements:
+        if quit_event.is_set():
             return
+
+        weight_kg = data.measurements[WEIGHT_KEY]
+        impedance = data.measurements.get(IMPEDANCE_KEY)
+        if weight_kg < HOUSEHOLD_MAX_KG:
+            path = household_weight_path if impedance == None else household_impedance_path
+        else:
+            path = weight_path if impedance == None else csv_path
 
         unix_timestamp = round(time.time())
         local_time = datetime.fromtimestamp(unix_timestamp, timezone.utc).astimezone()
-        weight_kg = f'{data.measurements[WEIGHT_KEY]:.3f}'
-        row = [unix_timestamp, local_time.isoformat(), weight_kg, data.measurements[IMPEDANCE_KEY]]
+        row = [unix_timestamp, local_time.isoformat(), f'{weight_kg:.3f}', impedance if impedance != None else '']
+        csv_file, csv_writer = outputs[path]
         csv_writer.writerow(row)
         csv_file.flush()
         print(*row, sep=',', flush=True)
@@ -37,10 +56,11 @@ async def main(scale_address, csv_path):
     scale = ESF551Scale(scale_address, recordMeasurement)
     scale.display_unit = WeightUnit.KG
     await scale.async_start()
-    print(f'Listening for {scale_address}, appending to {csv_path}', flush=True)
+    print(f'Listening for {scale_address}, writing scale CSVs alongside {csv_path}', flush=True)
     await quit_event.wait()
     await scale.async_stop()
-    csv_file.close()
+    for csv_file, _ in outputs.values():
+        csv_file.close()
 
 
 if __name__ == '__main__':
