@@ -124,6 +124,11 @@ function renderDateJumpButtons()
 let g_storage_key = 'protein-loadout:v1';
 let g_unsynced_key = g_storage_key + ':unsynced';
 const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
+const MOBILE_FONT_SIZE_KEY = 'protein-loadout:mobile-font-size';
+const MOBILE_FONT_SIZE_DEFAULT = 20;
+const MOBILE_FONT_SIZE_MIN = 16;
+const MOBILE_FONT_SIZE_MAX = 26;
+let g_mobile_font_size = MOBILE_FONT_SIZE_DEFAULT;
 const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
 const BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1';
 const BODY_COMP_DAILY_CACHE_KEY = 'body-comp-daily-totals:v1';
@@ -1071,6 +1076,22 @@ function adminBannerHTML()
     <span>ADMIN MODE · editing ${esc(g_view_date)}</span>
     <button type="button" class="smallbtn admin-toggle admin-on" data-a="admin-toggle" aria-label="Exit Admin mode">ADMIN ON</button>
   </div>`;
+}
+
+function applyMobileFontSize()
+{
+  document.documentElement.style.setProperty('--mobile-font-size-ratio', g_mobile_font_size/MOBILE_FONT_SIZE_DEFAULT);
+}
+
+function changeMobileFontSize(step)
+{
+  if (!g_admin_mode) return;
+  g_mobile_font_size = Math.min(MOBILE_FONT_SIZE_MAX, Math.max(MOBILE_FONT_SIZE_MIN, g_mobile_font_size + step));
+  applyMobileFontSize();
+  saveLocalText(MOBILE_FONT_SIZE_KEY, String(g_mobile_font_size));
+  document.getElementById('mobile-font-size').value = g_mobile_font_size.toFixed(1) + ' px';
+  document.querySelector('[data-a="mobile-font-decrease"]').disabled = g_mobile_font_size == MOBILE_FONT_SIZE_MIN;
+  document.querySelector('[data-a="mobile-font-increase"]').disabled = g_mobile_font_size == MOBILE_FONT_SIZE_MAX;
 }
 
 let g_add_feedback_timer = null;
@@ -9910,7 +9931,13 @@ function render(preserve_pantry_position = false)
   if (g_sync_failed) h += renderSyncWarning();
   h += `<div id="pantry-link-notice">${renderPantryLinkNotice()}</div>`;
 
-  if (g_admin_mode) h += `<div class="addform">
+  if (g_admin_mode) h += `<div class="mobile-font-controls" role="group" aria-label="Mobile font size">
+    <span>Mobile font size</span>
+    <button type="button" class="smallbtn" data-a="mobile-font-decrease" aria-label="Decrease mobile font size"${g_mobile_font_size == MOBILE_FONT_SIZE_MIN ? ' disabled' : ''}>−</button>
+    <output id="mobile-font-size" aria-live="polite">${g_mobile_font_size.toFixed(1)} px</output>
+    <button type="button" class="smallbtn" data-a="mobile-font-increase" aria-label="Increase mobile font size"${g_mobile_font_size == MOBILE_FONT_SIZE_MAX ? ' disabled' : ''}>+</button>
+  </div>
+  <div class="addform">
     <div class="mass-section-head">Barcode camera test</div>
     <input id="barcode-test-value" type="text" aria-label="Scanned barcode" placeholder="Scanned barcode" value="${esc(g_barcode_test_value)}">
     <button type="button" class="smallbtn" data-a="barcode-test-start">Scan barcode</button>
@@ -11815,6 +11842,14 @@ document.addEventListener('click', function(ev)
       render();
       return;
 
+    case 'mobile-font-decrease':
+      changeMobileFontSize(-0.5);
+      return;
+
+    case 'mobile-font-increase':
+      changeMobileFontSize(0.5);
+      return;
+
     case 'adjusted-log-toggle':
       g_adjusted_log_open = !g_adjusted_log_open;
       render();
@@ -12601,6 +12636,12 @@ if ('serviceWorker' in navigator)
 if (!isCachedProteinPage() && Number.isFinite(Date.parse(PROTEIN_VERSION)))
 {
   saveLocalText(PROTEIN_HIGHEST_VERSION_KEY, highestProteinVersion());
+}
+let saved_mobile_font_size = Number(readLocalText(MOBILE_FONT_SIZE_KEY));
+if (saved_mobile_font_size >= MOBILE_FONT_SIZE_MIN && saved_mobile_font_size <= MOBILE_FONT_SIZE_MAX)
+{
+  g_mobile_font_size = saved_mobile_font_size;
+  applyMobileFontSize();
 }
 load();
 </script>
