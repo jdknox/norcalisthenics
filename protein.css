@@ -10,7 +10,9 @@
   --muted:#848985;
   --faint:#666e69;
   --green:#7fae7a;
-  --blue:#72a3cc;
+  --blue:#7d98e3;
+  --body-weight:#88c0d0;
+  --body-weight-muted:#839da5;
   --kcal-protein-ratio:#d39bbb;
   --green-p:#86b076;
   --green-hi:#95c78f;
@@ -87,7 +89,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 .summary .lab{font-family:var(--mono);font-size:0.625rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin-bottom:4px}
 .summary .val{color:var(--search-hi);font-family:var(--mono);font-size:1.375rem;font-weight:666}
 .summary .val.water{color:var(--blue)}
-.summary .val.bodymass{color:var(--faint)}
+.summary .val.bodymass{color:var(--body-weight-muted)}
 .summary .val.over{color:var(--green-hi)}
 .summary .val.under{color:var(--coral)}
 .summary .val.kval{color:var(--blue)}
@@ -111,7 +113,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 #watch-steps-status dd{white-space:pre-line}
 #watch-steps-status .watch-time-zone{color:var(--muted)}
 .trends-kcal{color:var(--blue)}
-.trends-kcal span{color:var(--text)}
+.trends-kcal span:not(.body-weight){color:var(--text)}
 .lean-mass-date,.trends-height{color:var(--muted)}
 .trends-settings{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;font-size:0.75rem}
 .trends-settings label{display:flex;align-items:center;gap:8px;color:var(--muted)}
@@ -172,7 +174,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 }
 .protein-kg-note-protein{color:var(--search-hi);font-weight:666}
 .protein-kg-note-kcal{color:var(--blue);font-weight:666}
-.protein-kg-note-bodyweight{color:var(--text);font-weight:666}
+.protein-kg-note-bodyweight{font-weight:666}
 table{width:100%;border-collapse:collapse;margin-bottom:20px}
 .pantrytable{table-layout:fixed}
 .custompantrytable{margin-bottom:10px}
@@ -626,7 +628,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .mass-summary-top .cell:first-child{flex:none}
 .mass-summary-top .mass-burn-cell{min-width:0}
 [data-mass-burn-date]{white-space:nowrap}
-.mass-fat-change{color:var(--muted)}
+.mass-fat-change{color:var(--body-weight-muted)}
 .mass-summary-top .mass-fat-change{font-size:clamp(0.625rem,calc(3.2vw*var(--text-size-ratio,1)),0.875rem);font-weight:400}
 .mass-summary-top .mass-burn-cell .val{overflow-x:auto}
 .summary.mass-summary{
@@ -646,6 +648,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .mass-section-head{font-family:var(--mono);font-size:0.6875rem;letter-spacing:.1em;text-transform:uppercase;color:var(--faint);margin:16px 0 8px}
 .scale-adjusted-reference{margin-top:10px;color:var(--green-hi);font-family:var(--mono);font-size:0.8125rem}
 .scale-reference .mass-event-title,.scale-reference-marker{color:var(--green-hi)}
+.scale-reference .mass-event-title .body-weight,.scale-adjusted-reference .body-weight{color:inherit}
 .scale-reference-adjusted{color:var(--muted);font-size:.8em;font-weight:400}
 .scale-impedance{color:var(--kcal-protein-ratio)}
 .scale-reading-time{color:var(--muted)}
@@ -657,7 +660,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .scale-edit-fields .unitghost{font-size:0.75rem}
 .scale-row-edit{display:grid;grid-template-columns:minmax(0,1fr);flex:0 0 100%;gap:8px;min-width:0;font-size:0.875rem}
 .scale-edit-weights{display:flex;flex-wrap:wrap;gap:4px 12px;padding-bottom:6px;border-bottom:1px solid var(--line);color:var(--muted)}
-.scale-edit-weights output{color:var(--text);font-weight:600}
+.scale-edit-weights output{font-weight:600}
 .scale-edit-toggle,.scale-edit-clothing{display:flex;align-items:center;gap:8px}
 .scale-edit-toggle{justify-self:start;cursor:pointer}
 .scale-edit-toggle input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--green)}
@@ -677,7 +680,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .scale-group-member{display:flex;align-items:center;gap:8px;margin:6px 0;font-family:var(--mono);font-size:0.75rem}
 .scale-group-member>span{flex:1;min-width:0}
 .scale-group-member.excluded>span{color:var(--muted);text-decoration:line-through}
-.scale-group-member.excluded .scale-impedance{color:inherit}
+.scale-group-member.excluded :is(.scale-impedance,.body-weight){color:inherit}
 .scale-group-member-actions{display:flex;flex:none;gap:4px}
 .scale-group-member .smallbtn{min-height:34px}
 .scale-group-member .scale-group-icon{width:34px;padding:0}
@@ -714,6 +717,8 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .mass-daily-table td{font-family:var(--mono);font-size:0.71875rem}
 .mass-exportbox{margin-top:16px}
 .mass-exp-out{min-height:130px}
+.body-weight{color:var(--body-weight)}
+.body-weight-muted,.protein-kg-controls label.body-weight-muted{color:var(--body-weight-muted)}
 #printlist{display:none}
 @font-face{
   font-family:'Roboto Condensed';

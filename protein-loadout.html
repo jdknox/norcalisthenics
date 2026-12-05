@@ -7978,7 +7978,7 @@ function renderTargetRow()
       title="Percent below maintenance calories" placeholder="&#8212;" value="${cutPercentValue(kcal_per_maintenance_percent)}"${kcal_per_maintenance_percent ? '' : ' disabled'}></label>
     <label>BW %/wk <input type="text" inputmode="decimal" class="cut-input" id="target-cut-weight-percent"
       title="Estimated bodyweight loss as a percent per week" placeholder="&#8212;" value="${cutPercentValue(kcal_per_weight_percent)}"${kcal_per_weight_percent ? '' : ' disabled'}></label>
-    <div class="target-cut-estimate">Est. weekly avg in 1 week: <span id="target-cut-weight-estimate">${cutWeeklyAverageWeightText()}</span></div>
+    <div class="target-cut-estimate">Est. weekly avg in 1 week: <span id="target-cut-weight-estimate" class="body-weight-muted">${cutWeeklyAverageWeightText()}</span></div>
     </div>`;
     /* <button class="reset" data-a="reset">reset to defaults</button> */
 
@@ -8055,8 +8055,8 @@ function renderProteinKgScale(logged_protein)
     <div class="protein-kg-scale-head">
       <span>protein/bodyweight</span>
       <span class="protein-kg-controls">
-        <label>kg</label>
-        <input type="text" inputmode="decimal" id="bodyweight-input" value="${bodyweight_raw}"${disabled}>
+        <label for="bodyweight-input" class="body-weight-muted">kg</label>
+        <input type="text" inputmode="decimal" id="bodyweight-input" class="body-weight" value="${bodyweight_raw}"${disabled}>
         <button class="smallbtn bodyweight-refresh" data-a="bodyweight-pull" title="pull bodyweight from shared storage" aria-label="pull bodyweight from shared storage">↓</button>
         <button class="smallbtn bodyweight-refresh" data-a="bodyweight-push" title="push bodyweight to shared storage" aria-label="push bodyweight to shared storage"${disabled}>↑</button>
         <strong>${ratio_text} g/kg</strong>
@@ -8077,10 +8077,10 @@ function renderProteinKgScale(logged_protein)
       <span class="protein-kg-note-kcal">${fmt_1(mean_kcal)}</span>
       <span class="kcal-protein-ratio">(${fmtKcalProteinRatio(mean_kcal/mean_protein)}/g)</span>
       <br />
-      <span class="protein-kg-note-bodyweight">${fmt1(mean_bodyweight_kg)} kg</span>
-      <span title="Projected change if recent calorie intake continues">(${signedEstimate(week.change)}/W ${signedEstimate(month.change)}/M kg)</span>
+      <span class="protein-kg-note-bodyweight body-weight">${fmt1(mean_bodyweight_kg)} kg</span>
+      <span class="body-weight-muted" title="Projected change if recent calorie intake continues">(${signedEstimate(week.change)}/W ${signedEstimate(month.change)}/M kg)</span>
       <br />
-      <span>est. fat mass ${fat_text}</span>
+      <span>est. fat mass <span class="body-weight-muted">${fat_text}</span></span>
       <span title="Projected body-fat percentage-point change, holding lean mass constant">(${signedEstimate(week.bodyfat_change)}/W ${signedEstimate(month.bodyfat_change)}/M BF% points)</span>
     </span>
   </div>`;
@@ -8228,7 +8228,7 @@ function renderBodyCompDayEstimate(totals)
   {
     let burn = historicalBurnKcal(g_view_date);
     let burn_text = burn == null ? '—' : formatPantryEstimatedBurn(burn);
-    return `<div class="body-comp-day-estimate" title="Desktop estimate with any step or training edits for this date">Estimated burn <span class="trends-kcal">${burn_text}</span>${historicalFatChangeSuffix(g_view_date)}</div>`;
+    return `<div class="body-comp-day-estimate" title="Desktop estimate with any step or training edits for this date">Estimated burn <span class="trends-kcal">${burn_text}</span><span class="body-weight-muted">${historicalFatChangeSuffix(g_view_date)}</span></div>`;
   }
   let estimates = bodyCompEstimateForDate(g_view_date);
   if (!estimates) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Estimated burn —</div>';
@@ -8268,7 +8268,7 @@ function renderBodyCompEstimateDetails()
   {
     let sign = tissue.kg_per_week_14d > 0 ? '+' : '';
     tissue_html = `<dt>Tissue trend, last 14 days</dt>
-      <dd>${fmt2(tissue.kg)} kg · ${sign}${fmt2(tissue.kg_per_week_14d)} kg/week</dd>`;
+      <dd><span class="body-weight">${fmt2(tissue.kg)} kg</span> · <span class="body-weight">${sign}${fmt2(tissue.kg_per_week_14d)} kg/week</span></dd>`;
   }
   return `<section class="trends-card"><h2>Desktop energy estimate</h2>
     <dl class="trends-values">
@@ -8301,8 +8301,8 @@ function renderPredictionTable(projection, absolute)
     {
       let value = prediction[row[1]];
       let text = value == null ? '—' : absolute ? fmt1(value) : signedEstimate(value);
-      if (value != null && row[2]) text += ` <span class="prediction-unit"${row[2] == 'pp' ? ' title="percentage points"' : ''}>${row[2]}</span>`;
-      h += `<td>${text}</td>`;
+      if (value != null && row[2]) text += ` <span class="prediction-unit${row[2] == 'kg' ? ' body-weight-muted' : ''}"${row[2] == 'pp' ? ' title="percentage points"' : ''}>${row[2]}</span>`;
+      h += `<td${row[2] == 'kg' ? ' class="body-weight"' : ''}>${text}</td>`;
     }
     h += '</tr>';
   }
@@ -8320,8 +8320,8 @@ function renderTrendsEstimates()
   {
     if (date <= g_view_date && date > lean_date && g_lean_mass_by_date[date].kg != null) lean_date = date;
   }
-  let lean_text = projection.lean != null ? `${fmt1(projection.lean)} kg <span class="lean-mass-date">· from ${lean_date}</span>` : '—';
-  let fat_text = projection.fat != null ? `${fmt1(projection.fat)} kg · ${fmt1(projection.bodyfat)}%` : '—';
+  let lean_text = projection.lean != null ? `<span class="body-weight">${fmt1(projection.lean)} kg</span> <span class="lean-mass-date">· from ${lean_date}</span>` : '—';
+  let fat_text = projection.fat != null ? `<span class="body-weight">${fmt1(projection.fat)} kg</span> · ${fmt1(projection.bodyfat)}%` : '—';
   let balance_kcal = averages.mean_kcal - targetKcalDay();
   let has_kcal_days = averages.kcal_days > 0;
   let balance = has_kcal_days ? (balance_kcal > 0 ? '+' : '') + fmt_1(balance_kcal) : '—';
@@ -8332,13 +8332,13 @@ function renderTrendsEstimates()
       <dt>7-day average intake</dt><dd class="trends-kcal">${has_kcal_days ? fmt_1(averages.mean_kcal) : '—'}</dd>
       <dt>Maintenance</dt><dd class="trends-kcal">${targetKcalDay()}</dd>
       <dt>Balance</dt><dd class="trends-kcal">${balance}
-        <span>(${has_kcal_days ? fmt0(balance/g_kcal_per_kg_bodyfat*1000) : '—'} g/day)</span></dd>
+        <span class="body-weight">(${has_kcal_days ? fmt0(balance/g_kcal_per_kg_bodyfat*1000) : '—'} g/day)</span></dd>
     </dl><p class="note">${averages.kcal_days} of 7 days have logged calories.
       Unlogged days are excluded. Today’s weight follows your historical hourly intake and reaches 100% early if intake exceeds the average of the prior logged days.</p></section>
 
       <section class="trends-card"><h2>Body composition estimate</h2>
       <dl class="trends-values">
-        <dt>Average bodyweight</dt><dd>${fmt1(projection.mass)} kg</dd>
+        <dt>Average bodyweight</dt><dd class="body-weight">${fmt1(projection.mass)} kg</dd>
         <dt>Lean mass</dt><dd>${lean_text}</dd>
         <dt>Estimated fat mass</dt><dd>${fat_text}</dd>
         <dt>FMI</dt><dd>${fmt2(projection.fat/(height_m*height_m))}</dd>
@@ -8424,7 +8424,7 @@ function renderTrendsSection()
   if (g_admin_mode)
   {
     h += `<div class="trends-settings">
-      <label for="lean-mass-input">Lean kg (from ${esc(g_view_date)})<input type="text" inputmode="decimal" id="lean-mass-input" value="${esc(lean ?? '')}"></label>
+      <label for="lean-mass-input">Lean kg (from ${esc(g_view_date)})<input type="text" inputmode="decimal" id="lean-mass-input" class="body-weight" value="${esc(lean ?? '')}"></label>
       <label for="height-input">Height (cm)<input type="text" inputmode="decimal" id="height-input" value="${esc(g_height.cm ?? '')}"></label>
       <p class="note">Lean mass carries forward until the next dated estimate. Clear the field to remove the estimate on this date and use the preceding one.</p>
     </div>`;
@@ -8618,8 +8618,8 @@ function renderMassEntryDraft()
   else
   {
     h += `<span class="unitinput mass-kg-input">
-      <input type="text" inputmode="decimal" data-massdraft="body_mass" placeholder="81.35" value="${esc(d.body_mass_raw)}">
-      <span class="unitghost">kg</span>
+      <input type="text" inputmode="decimal" class="body-weight" data-massdraft="body_mass" placeholder="81.35" value="${esc(d.body_mass_raw)}">
+      <span class="unitghost body-weight-muted">kg</span>
     </span>`;
   }
 
@@ -8749,8 +8749,8 @@ function renderMassEventEditRow(event)
   else
   {
     let weight_input = `<span class="unitinput mass-kg-input">
-      <input type="text" inputmode="decimal" data-massedit="body_mass" aria-label="Raw weight in kilograms" value="${esc(d.body_mass_raw)}">
-      <span class="unitghost">kg</span>
+      <input type="text" inputmode="decimal" class="body-weight" data-massedit="body_mass" aria-label="Raw weight in kilograms" value="${esc(d.body_mass_raw)}">
+      <span class="unitghost body-weight-muted">kg</span>
     </span>`;
     if (scale_edit)
       h += `<div class="scale-edit-fields"><label>Time ${time_input}</label><label>Raw weight ${weight_input}</label></div>`;
@@ -8894,7 +8894,7 @@ function renderMassEventLog()
       <div class="mass-event-main">
         <div class="mass-event-title">${esc(massEventLabel(event.event_type))}</div>
         <div class="mass-event-detail">
-          <span class="mass-event-amount">${esc(primary)}</span>${detail ? ' · ' + esc(detail) : ''}${extra ? ' · ' + esc(extra) : ''}
+          <span class="mass-event-amount${isMassCheckpoint(event) ? ' body-weight-muted' : ''}">${esc(primary)}</span>${detail ? ' · ' + esc(detail) : ''}${extra ? ' · ' + esc(extra) : ''}
         </div>
         ${event.note && !event.food_water ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}
         ${edit}
@@ -8980,10 +8980,10 @@ function renderMassDailySummaries()
       <td class="num">${s.ebike_km ? esc(fmt2(s.ebike_km)) + ' km' : '—'}</td>
       <td class="num">${trainingMinutesText(s.training_minutes)}</td>
       <td class="num" data-mass-burn-date="${esc(s.date)}">${massBurnEstimateHtml(s.date)}</td>
-      <td class="num">${esc(s.first_mass_kg != null ? fmt2(s.first_mass_kg) : '—')}</td>
-      <td class="num">${esc(s.last_mass_kg != null ? fmt2(s.last_mass_kg) : '—')}</td>
-      <td class="num">${esc(s.mass_change_kg != null ? formatMassKg(s.mass_change_kg, true) : '—')}</td>
-      <td class="num">${s.min_mass_kg != null ? fmt2(s.min_mass_kg) : '—'}</td>
+      <td class="num body-weight">${esc(s.first_mass_kg != null ? fmt2(s.first_mass_kg) : '—')}</td>
+      <td class="num body-weight">${esc(s.last_mass_kg != null ? fmt2(s.last_mass_kg) : '—')}</td>
+      <td class="num body-weight">${esc(s.mass_change_kg != null ? formatMassKg(s.mass_change_kg, true) : '—')}</td>
+      <td class="num body-weight">${s.min_mass_kg != null ? fmt2(s.min_mass_kg) : '—'}</td>
     </tr>`;
   }
 
@@ -9395,13 +9395,13 @@ function renderScaleReadingEdit(show_raw = true)
   if (!reading) return '';
   let h = `<div class="scale-row-edit">
     <div class="scale-edit-weights">
-      ${show_raw ? `<span>Raw ${fmt2(reading.raw_weight_kg)} kg</span>` : ''}
-      <output id="scale-edit-preview">${esc(scaleEditPreviewText(reading))}</output>
+      ${show_raw ? `<span>Raw <span class="body-weight-muted">${fmt2(reading.raw_weight_kg)} kg</span></span>` : ''}
+      <output id="scale-edit-preview" class="body-weight">${esc(scaleEditPreviewText(reading))}</output>
     </div>
     <label class="scale-edit-toggle"><input type="checkbox" data-scale-edit="reference"${draft.reference ? ' checked' : ''}> Reference</label>
     <div class="scale-edit-clothing">
       <label class="scale-edit-toggle"><input type="checkbox" data-scale-edit="clothing"${draft.clothing_enabled ? ' checked' : ''}> Clothing correction</label>
-      <span class="unitinput"><input type="text" inputmode="numeric" aria-label="Clothing correction in grams" data-scale-edit="grams" value="${esc(draft.clothing_raw)}"${draft.clothing_enabled ? '' : ' disabled'}><span class="unitghost">g</span></span>
+      <span class="unitinput"><input type="text" inputmode="numeric" class="body-weight" aria-label="Clothing correction in grams" data-scale-edit="grams" value="${esc(draft.clothing_raw)}"${draft.clothing_enabled ? '' : ' disabled'}><span class="unitghost body-weight-muted">g</span></span>
     </div>`;
   if (reading.source == 'checkpoint')
   {
@@ -9426,7 +9426,7 @@ function renderScaleReadingEdit(show_raw = true)
     if (draft.linked)
     {
       let label = draft.linked.source == 'bluetooth_average' ? 'Mean of ' + draft.linked.reading_count : 'Raw';
-      h += `<div class="scale-edit-linked">${label} · ${fmt3(draft.linked.raw_weight_kg)} kg${renderScaleImpedance(draft.linked.impedance_ohms)}</div>`;
+      h += `<div class="scale-edit-linked">${label} · <span class="body-weight-muted">${fmt3(draft.linked.raw_weight_kg)} kg</span>${renderScaleImpedance(draft.linked.impedance_ohms)}</div>`;
     }
   }
   return h + '</div>';
@@ -9537,6 +9537,7 @@ function refreshEvacuationPreview()
   let records = scaleRecordsForDate(g_view_date);
   let values = evacuationDraftValues(selectableScaleReadings(records), records);
   preview.textContent = values.error || evacuationResultText(values.result);
+  preview.classList.toggle('body-weight', !!values.result);
   document.querySelector('[data-a="evacuation-save"]').disabled = !!values.error;
 }
 
@@ -9566,8 +9567,8 @@ function saveEvacuationAdjustment()
 function renderScaleWeight(grams, is_reference, records)
 {
   let adjustment = is_reference ? savedEvacuationResult(records) : null;
-  if (!adjustment) return fmt2(grams/1000) + ' kg';
-  return fmt2(adjustment.adjusted/1000) + ' kg <span class="scale-reference-adjusted">(adjusted)</span>';
+  let weight = `<span class="body-weight">${fmt2((adjustment ? adjustment.adjusted : grams)/1000)} kg</span>`;
+  return adjustment ? weight + ' <span class="scale-reference-adjusted">(adj.)</span>' : weight;
 }
 
 function renderScaleImpedance(ohms)
@@ -9599,7 +9600,7 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
       <div class="mass-event-title">${weight}${renderScaleImpedance(impedance)}</div>
       <div class="mass-event-detail">${esc(label)}
         ${is_reference ? ' · <span class="scale-reference-marker">reference</span>' : ''}
-        ${clothing ? ' · −' + esc(clothing) + ' g' : ''}${details ? ' · ' + esc(details) : ''}
+        ${clothing ? ` · <span class="body-weight-muted">−${esc(clothing)} g</span>` : ''}${details ? ' · ' + esc(details) : ''}
         ${linked?.source == 'bluetooth_average' ? ' · linked mean of ' + esc(linked.reading_count) : ''}
       </div>
       ${event.note ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}`;
@@ -9633,7 +9634,7 @@ function renderRawScaleReading(reading)
 {
   let weight = fmt2(reading.raw_weight_kg) + ' kg';
   let time = esc(reading.timestamp.slice(11, 19));
-  return `<span class="scale-reading-time">${time}</span> · ${weight}${renderScaleImpedance(reading.impedance_ohms)}`;
+  return `<span class="scale-reading-time">${time}</span> · <span class="body-weight">${weight}</span>${renderScaleImpedance(reading.impedance_ohms)}`;
 }
 
 function renderEvacuationPicks(reading, roles)
@@ -9724,7 +9725,7 @@ function renderEvacuationControls(readings, records, selecting)
   {
     let result = savedEvacuationResult(records);
     let summary = result ? evacuationResultText(result) : 'Check the selected weigh-ins and clothing corrections.';
-    h += `<div class="scale-adjusted-reference">Adjusted morning reference · ${esc(summary)}</div>`;
+    h += `<div class="scale-adjusted-reference">Adjusted morning reference · <span${result ? ' class="body-weight"' : ''}>${esc(summary)}</span></div>`;
   }
   if (!selecting) return h + `<div class="btnrow2">
     <button class="smallbtn" data-a="evacuation-open">${records.evacuation ? 'Edit evacuation adjustment' : 'Adjust for evacuation'}</button>
@@ -9734,11 +9735,11 @@ function renderEvacuationControls(readings, records, selecting)
   for (let [role, label] of [['before', 'Before'], ['after', 'After']])
   {
     if (g_evacuation_draft[role] == 'manual')
-      h += `<label>Raw ${label.toLowerCase()} (kg) <input type="text" inputmode="decimal" data-evacuation-weight="${role}" value="${esc(g_evacuation_draft.weights[role] || '')}"></label>`;
+      h += `<label>Raw ${label.toLowerCase()} (kg) <input type="text" inputmode="decimal" class="body-weight" data-evacuation-weight="${role}" value="${esc(g_evacuation_draft.weights[role] || '')}"></label>`;
     else h += `<button class="smallbtn" data-a="evacuation-pick" data-role="${role}" data-reading="manual">Enter ${label.toLowerCase()} weight</button>`;
   }
   let values = evacuationDraftValues(readings, records);
-  return h + `<output id="evacuation-preview">${esc(values.error || evacuationResultText(values.result))}</output>
+  return h + `<output id="evacuation-preview"${values.result ? ' class="body-weight"' : ''}>${esc(values.error || evacuationResultText(values.result))}</output>
     <div class="btnrow2">
       <button class="smallbtn" data-a="evacuation-save"${values.error ? ' disabled' : ''}>save adjustment</button>
       <button class="smallbtn" data-a="evacuation-cancel">cancel</button>
@@ -10980,7 +10981,7 @@ function renderPantryNutritionSummary(totals)
       <span class="pantry-macro-ratio">
         <span title="Remaining against kcal/day minus cut">${kcal_remaining_text}</span>
         (<span title="Compared with full maintenance">${kcal_balance_text}</span>)<br />
-        <span title="Assumes kcal/day is full maintenance; uses ${g_kcal_per_kg_bodyfat} kcal/kg">
+        <span class="body-weight-muted" title="Assumes kcal/day is full maintenance; uses ${g_kcal_per_kg_bodyfat} kcal/kg">
         ${delta_sign}${weekly_mass_text}<br />
         ${delta_sign}${fmt1(30.44*delta_mass_kg, 1, 0) + ' kg/m'}</span>
       </span>

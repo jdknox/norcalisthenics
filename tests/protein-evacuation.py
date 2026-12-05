@@ -63,7 +63,7 @@ def main(chrome):
       document.querySelector('[data-a="scale-reading-save"]').click();
       let marked = document.querySelector('.scale-reference');
       document.querySelectorAll('.scale-reference-marker').length == 1 &&
-      getComputedStyle(marked.querySelector('.mass-event-title')).color ==
+      getComputedStyle(marked.querySelector('.mass-event-title .body-weight')).color ==
         getComputedStyle(marked.querySelector('.scale-reference-marker')).color;''')
     assert evaluate(browser, session, '''g_mass_events[g_view_date].push({
         id:'linked-checkpoint', timestamp:g_view_date + 'T14:01', event_type:'checkpoint_weight', body_mass_kg:79
