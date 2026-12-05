@@ -103,6 +103,8 @@ h1{font-family:var(--mono);font-size:20px;font-weight:600;margin:6px 0 18px;lett
 .trends-values{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:8px 12px;font-size:13px;margin:0}
 .trends-values dt{color:var(--muted)}
 .trends-values dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere}
+#watch-steps-status dd{white-space:pre-line}
+#watch-steps-status .watch-time-zone{color:var(--muted)}
 .trends-kcal{color:var(--blue)}
 .trends-kcal span{color:var(--text)}
 .lean-mass-date,.trends-height{color:var(--muted)}

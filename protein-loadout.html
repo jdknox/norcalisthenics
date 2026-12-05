@@ -8290,25 +8290,47 @@ function watchTimestampText(value, now_ms = Date.now())
 {
   let ms = Date.parse(value);
   if (!Number.isFinite(ms)) return '—';
-  let timestamp = new Date(ms).toLocaleString(undefined,
-  {
-    month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'
-  });
+  let date = new Date(ms);
+  let offset_minutes = -date.getTimezoneOffset();
+  let offset_sign = offset_minutes < 0 ? '-' : '+';
+  let offset_hours = Math.floor(Math.abs(offset_minutes)/60);
+  let offset_remainder = Math.abs(offset_minutes)%60;
+  let time = pad2(date.getHours()) + ':' + pad2(date.getMinutes()) + ':' + pad2(date.getSeconds());
+  let timestamp = `${currentCalendarISO(date)}\n${time}${offset_sign}` + pad2(offset_hours) + ':' + pad2(offset_remainder);
   let minutes = (ms - now_ms)/60000;
   let elapsed_minutes = Math.abs(minutes);
-  if (elapsed_minutes < 1) return timestamp + ' · just now';
-  let formatter = new Intl.RelativeTimeFormat('en');
-  if (elapsed_minutes >= 1440) return timestamp + ' · ' + formatter.format(Math.trunc(minutes/1440), 'day');
-  if (elapsed_minutes >= 60) return timestamp + ' · ' + formatter.format(Math.trunc(minutes/60), 'hour');
-  return timestamp + ' · ' + formatter.format(Math.trunc(minutes), 'minute');
+  if (elapsed_minutes < 1) return timestamp + '\njust now';
+  let unit = 'minute';
+  let count = Math.floor(elapsed_minutes);
+  if (elapsed_minutes >= 1440)
+  {
+    unit = 'day';
+    count = Math.floor(elapsed_minutes/1440);
+  }
+  else if (elapsed_minutes >= 60)
+  {
+    unit = 'hour';
+    count = Math.floor(elapsed_minutes/60);
+  }
+  let age = count + ' ' + unit + (count == 1 ? '' : 's');
+  let age_msg = (minutes < 0 ? age + ' ago' : 'in ' + age);
+  return `${timestamp}\n<span class="watch-time-zone">${age_msg}</span>`;
+}
+
+function renderWatchTimestamp(value)
+{
+  let text = watchTimestampText(value);
+  return text.replace(/([+-][0-9]{2}:[0-9]{2})(?=\n)/, '<span class="watch-time-zone">$1</span>');
 }
 
 function renderWatchStepsStatus()
 {
   return `<section id="watch-steps-status" class="trends-card"><h2>Watch steps</h2>
     <dl class="trends-values">
-      <dt>Gadgetbridge backup updated</dt><dd>${esc(watchTimestampText(g_watch_steps_status?.gadgetbridge_updated_at))}</dd>
-      <dt>Steps last imported</dt><dd>${esc(watchTimestampText(g_watch_steps_status?.steps_updated_at))}</dd>
+      <dt>Gadgetbridge backup updated</dt>
+      <dd>${renderWatchTimestamp(g_watch_steps_status?.gadgetbridge_updated_at)}</dd>
+      <dt>Steps last imported</dt>
+      <dd>${renderWatchTimestamp(g_watch_steps_status?.steps_updated_at)}</dd>
     </dl>
   </section>`;
 }

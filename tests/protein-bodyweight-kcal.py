@@ -106,18 +106,25 @@ def main(chrome):
     atexit.register(harness['stopProcess'], browser)
     target = cdp(browser, 'Target.createTarget', {'url': 'about:blank'})['result']['targetId']
     session = cdp(browser, 'Target.attachToTarget', {'targetId': target, 'flatten': True})['result']['sessionId']
+    timezone_override = cdp(browser, 'Emulation.setTimezoneOverride', {'timezoneId': 'America/Mexico_City'}, session)
+    assert 'error' not in timezone_override, timezone_override
     cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
     waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight && g_watch_steps["2026-10-01"] == 8780')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
-    assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
+    assert evaluate(browser, session, r'''document.querySelector('[data-tab="trends"]').click();
       let watch_dates = document.querySelectorAll('#watch-steps-status dd');
+      let offset = watch_dates[0].querySelector('.watch-time-zone');
       document.querySelector('#trends-estimates').nextElementSibling.id == 'watch-steps-status' &&
-      watch_dates[0].textContent == watchTimestampText('2026-10-08T22:15:00+00:00') &&
+      watch_dates[0].innerText.startsWith('2026-10-08\n16:15:00-06:00\n') &&
+      /^\d{4}-\d{2}-\d{2}\n\d{2}:\d{2}:\d{2}-06:00\n/.test(watch_dates[1].innerText) &&
+      getComputedStyle(watch_dates[1]).whiteSpace == 'pre-line' &&
+      offset.textContent == '-06:00' &&
+      getComputedStyle(offset).color == getComputedStyle(watch_dates[0].previousElementSibling).color &&
       watch_dates[1].textContent == watchTimestampText(g_watch_steps_status.steps_updated_at) &&
       watch_dates[1].textContent != '—';''')
-    assert evaluate(browser, session, '''let as_of = Date.parse('2026-10-08T22:15:00+00:00');
-      watchTimestampText('2026-10-08T22:10:00+00:00', as_of).endsWith('5 minutes ago') &&
-      watchTimestampText('2026-10-08T20:15:00+00:00', as_of).endsWith('2 hours ago');''')
+    assert evaluate(browser, session, r'''let as_of = Date.parse('2026-10-08T22:15:00+00:00');
+      watchTimestampText('2026-10-08T22:10:00+00:00', as_of) == '2026-10-08\n16:10:00-06:00\n5 minutes ago' &&
+      watchTimestampText('2026-10-08T20:15:00+00:00', as_of) == '2026-10-08\n14:15:00-06:00\n2 hours ago';''')
     assert evaluate(browser, session, '''g_view_date = '2026-10-01';
       document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="steps"]').placeholder == '8780' &&
@@ -165,8 +172,8 @@ def main(chrome):
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
-    assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
-      document.querySelector('#watch-steps-status dd').textContent == watchTimestampText('2026-10-08T22:15:00+00:00');''')
+    assert evaluate(browser, session, r'''document.querySelector('[data-tab="trends"]').click();
+      document.querySelector('#watch-steps-status dd').innerText.startsWith('2026-10-08\n16:15:00-06:00\n');''')
     print('PASS: synced CSV GET, browser parity, and offline export')
 
 
