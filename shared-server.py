@@ -88,6 +88,8 @@ def versionHtmlScripts(html_text):
         css_text = readTextFile('protein.css')
         for font in ('roboto-condensed-latin.woff2', 'iosevka-latin.woff2'):
             font_path = 'assets/protein-fonts/' + font
+            if not os.access(font_path, os.R_OK):
+                continue
             font_file = open(font_path, 'rb')
             font_data = base64.b64encode(font_file.read()).decode('ascii')
             font_file.close()
