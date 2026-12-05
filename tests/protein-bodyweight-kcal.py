@@ -65,10 +65,16 @@ def main(chrome):
     state = json.dumps({'protein-loadout:v1': json.dumps(payload), 'other-key': {'log': {}}})
     storage['writeTextFile'](fixture.name + '/storage.json', state)
     watch_steps = {'2026-10-01': 8780, '2026-10-04': 9000, '2026-10-07': 100, '2026-10-08': 200}
-    connection.request('POST', '/api/storage?key=watch-steps%3Av1', json.dumps(watch_steps))
-    response = connection.getresponse()
-    assert response.status == 200
-    response.read()
+    watch_path = '/api/storage?key=watch-steps%3Av1'
+    for backup_timestamp in ['2026-10-07T22:15:00+00:00', '2026-10-08T22:15:00+00:00']:
+        connection.request('POST', watch_path, json.dumps(watch_steps), {'X-Gadgetbridge-Updated-At': backup_timestamp})
+        response = connection.getresponse()
+        assert response.status == 200
+        response.read()
+    connection.request('GET', watch_path)
+    watch_status = json.load(connection.getresponse())['watch_status']
+    assert watch_status['gadgetbridge_updated_at'] == '2026-10-08T22:15:00+00:00'
+    assert watch_status['steps_updated_at']
     expected = HEADER + (
         '2026-10-01,81.00,101,0.575,0.175,8780,,\n'
         '2026-10-02,81.25,0,,,,,\n'
@@ -103,6 +109,15 @@ def main(chrome):
     cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
     waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight && g_watch_steps["2026-10-01"] == 8780')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
+      let watch_dates = document.querySelectorAll('#watch-steps-status dd');
+      document.querySelector('#trends-estimates').nextElementSibling.id == 'watch-steps-status' &&
+      watch_dates[0].textContent == watchTimestampText('2026-10-08T22:15:00+00:00') &&
+      watch_dates[1].textContent == watchTimestampText(g_watch_steps_status.steps_updated_at) &&
+      watch_dates[1].textContent != '—';''')
+    assert evaluate(browser, session, '''let as_of = Date.parse('2026-10-08T22:15:00+00:00');
+      watchTimestampText('2026-10-08T22:10:00+00:00', as_of).endsWith('5 minutes ago') &&
+      watchTimestampText('2026-10-08T20:15:00+00:00', as_of).endsWith('2 hours ago');''')
     assert evaluate(browser, session, '''g_view_date = '2026-10-01';
       document.querySelector('[data-tab="mass"]').click();
       document.querySelector('[data-dailyactivity="steps"]').placeholder == '8780' &&
@@ -150,6 +165,8 @@ def main(chrome):
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
+    assert evaluate(browser, session, '''document.querySelector('[data-tab="trends"]').click();
+      document.querySelector('#watch-steps-status dd').textContent == watchTimestampText('2026-10-08T22:15:00+00:00');''')
     print('PASS: synced CSV GET, browser parity, and offline export')
 
 

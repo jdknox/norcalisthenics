@@ -128,7 +128,9 @@ const BODY_COMP_ESTIMATES_KEY = 'body-comp-estimates:v1';
 const BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1';
 const BODY_COMP_DAILY_CACHE_KEY = 'body-comp-daily-totals:v1';
 const WATCH_STEPS_KEY = 'watch-steps:v1';
+const WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1';
 let g_watch_steps = null;
+let g_watch_steps_status = null;
 let g_watch_steps_request_pending = false;
 let g_body_comp_history = null;
 let g_body_comp_request_pending = false;
@@ -6528,7 +6530,12 @@ function mergeLatestBodyCompEstimate(estimates)
 
 function refreshWatchSteps()
 {
-  if (!g_watch_steps) g_watch_steps = readLocalJson(WATCH_STEPS_KEY) || {};
+  if (!g_watch_steps)
+  {
+    g_watch_steps = readLocalJson(WATCH_STEPS_KEY) || {};
+    g_watch_steps_status = readLocalJson(WATCH_STEPS_STATUS_KEY);
+  }
+  refreshWatchStepsStatus();
   if (!navigator.onLine || g_watch_steps_request_pending) return;
 
   let request = new XMLHttpRequest();
@@ -6539,6 +6546,13 @@ function refreshWatchSteps()
   {
     g_watch_steps_request_pending = false;
     if (request.status != 200 || !request.response) return;
+    let status = request.response.watch_status;
+    if (status && JSON.stringify(status) != JSON.stringify(g_watch_steps_status))
+    {
+      g_watch_steps_status = status;
+      saveLocalText(WATCH_STEPS_STATUS_KEY, JSON.stringify(status));
+      refreshWatchStepsStatus();
+    }
     let steps = parseOptionalJson(request.response.value);
     if (!steps || typeof steps != 'object' || Array.isArray(steps)) return;
     let text = JSON.stringify(steps);
@@ -8244,7 +8258,7 @@ function renderTrendsEstimates()
       <dt>Balance</dt><dd class="trends-kcal">${balance}
         <span>(${has_kcal_days ? fmt0(balance/g_kcal_per_kg_bodyfat*1000) : '—'} g/day)</span></dd>
     </dl><p class="note">${averages.kcal_days} of 7 days have logged calories.
-      Unlogged days are excluded. Today’s weight rises from 10:00 to 22:00 and reaches 100% early if intake exceeds the average of the prior logged days.</p></section>
+      Unlogged days are excluded. Today’s weight follows your historical hourly intake and reaches 100% early if intake exceeds the average of the prior logged days.</p></section>
 
       <section class="trends-card"><h2>Body composition estimate</h2>
       <dl class="trends-values">
@@ -8272,6 +8286,39 @@ function refreshTrendsEstimates()
   if (content) content.innerHTML = renderTrendsEstimates();
 }
 
+function watchTimestampText(value, now_ms = Date.now())
+{
+  let ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return '—';
+  let timestamp = new Date(ms).toLocaleString(undefined,
+  {
+    month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit', timeZoneName:'short'
+  });
+  let minutes = (ms - now_ms)/60000;
+  let elapsed_minutes = Math.abs(minutes);
+  if (elapsed_minutes < 1) return timestamp + ' · just now';
+  let formatter = new Intl.RelativeTimeFormat('en');
+  if (elapsed_minutes >= 1440) return timestamp + ' · ' + formatter.format(Math.trunc(minutes/1440), 'day');
+  if (elapsed_minutes >= 60) return timestamp + ' · ' + formatter.format(Math.trunc(minutes/60), 'hour');
+  return timestamp + ' · ' + formatter.format(Math.trunc(minutes), 'minute');
+}
+
+function renderWatchStepsStatus()
+{
+  return `<section id="watch-steps-status" class="trends-card"><h2>Watch steps</h2>
+    <dl class="trends-values">
+      <dt>Gadgetbridge backup updated</dt><dd>${esc(watchTimestampText(g_watch_steps_status?.gadgetbridge_updated_at))}</dd>
+      <dt>Steps last imported</dt><dd>${esc(watchTimestampText(g_watch_steps_status?.steps_updated_at))}</dd>
+    </dl>
+  </section>`;
+}
+
+function refreshWatchStepsStatus()
+{
+  let status_card = document.getElementById('watch-steps-status');
+  if (status_card) status_card.outerHTML = renderWatchStepsStatus();
+}
+
 function renderTrendsSection()
 {
   let lean = leanMassForDate(g_view_date);
@@ -8284,7 +8331,7 @@ function renderTrendsSection()
       <p class="note">Lean mass carries forward until the next dated estimate. Clear the field to remove the estimate on this date and use the preceding one.</p>
     </div>`;
   }
-  return h + `<div id="trends-estimates">${renderTrendsEstimates()}</div>`;
+  return h + `<div id="trends-estimates">${renderTrendsEstimates()}</div>` + renderWatchStepsStatus();
 }
 
 function renderLoadoutSummary()

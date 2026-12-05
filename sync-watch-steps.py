@@ -16,6 +16,8 @@ STEPS_URL = 'http://127.0.0.1:8010/api/storage?key=watch-steps%3Av1'
 
 def readDailySteps(backup, device_name):
     archive = ZipFile(backup)
+    exported_at = archive.comment.decode('utf-8').strip().rsplit(' from ', 1)[1]
+    backup_updated_at = datetime.fromisoformat(exported_at.replace('Z', '+00:00')).isoformat(timespec='seconds')
     database = tempfile.NamedTemporaryFile()
     database.write(archive.read('database/Gadgetbridge'))
     database.flush()
@@ -37,22 +39,30 @@ def readDailySteps(backup, device_name):
     database.close()
     if not daily_steps:
         raise SystemExit(f'No step samples for {device_name} in {backup}')
-    return daily_steps
+    return daily_steps, backup_updated_at
 
 
-def syncDailySteps(daily_steps, url):
+def syncDailySteps(daily_steps, backup_updated_at, url):
     response = urllib.request.urlopen(url, timeout=10)
     stored = json.load(response)
     response.close()
     previous_steps = json.loads(stored['value']) if stored['value'] else {}
+    previous_status = stored.get('watch_status') or {}
+    previous_backup = previous_status.get('gadgetbridge_updated_at', '')
+    if backup_updated_at < previous_backup:
+        raise SystemExit(f'Gadgetbridge backup {backup_updated_at} predates the last import ({previous_backup})')
     merged_steps = previous_steps.copy()
     merged_steps.update(daily_steps)
-    if merged_steps == previous_steps:
+    if merged_steps == previous_steps and backup_updated_at == previous_backup:
         return
 
     request = urllib.request.Request(
         url, data=json.dumps(merged_steps).encode('utf-8'), method='POST',
-        headers={'Content-Type': 'application/json', 'If-Match': stored['revision']}
+        headers={
+            'Content-Type': 'application/json',
+            'If-Match': stored['revision'],
+            'X-Gadgetbridge-Updated-At': backup_updated_at
+        }
     )
     response = urllib.request.urlopen(request, timeout=10)
     response.close()
@@ -65,7 +75,8 @@ def main():
     parser.add_argument('--device', default='H59_D003')
     parser.add_argument('--url', default=STEPS_URL)
     args = parser.parse_args()
-    syncDailySteps(readDailySteps(args.backup, args.device), args.url)
+    daily_steps, backup_updated_at = readDailySteps(args.backup, args.device)
+    syncDailySteps(daily_steps, backup_updated_at, args.url)
 
 
 if __name__ == '__main__':

@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -29,6 +29,7 @@ BODY_COMP_HISTORY_KEY = 'body-comp-estimates-history:v1'
 BODY_COMP_SNAPSHOTS_KEY = 'body-comp-model-snapshots:v1'
 BODY_COMP_TIME_ZONE = ZoneInfo('America/Mexico_City')
 WATCH_STEPS_KEY = 'watch-steps:v1'
+WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1'
 
 
 def fileExists(path):
@@ -188,10 +189,6 @@ def readSharedStorageSnapshot():
         return readSharedStorageFile()
     finally:
         storage_lock.release()
-
-
-def readSharedStorageValue(key):
-    return readSharedStorageSnapshot().get(key)
 
 
 def addBodyCompSnapshot(history, estimates):
@@ -473,10 +470,14 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             if not validStorageKey(key):
                 return writeJsonText(self, 400, {'error': 'invalid key'})
 
-            stored_value = readSharedStorageValue(key)
+            snapshot = readSharedStorageSnapshot()
+            stored_value = snapshot.get(key)
             value = storageResponseValue(stored_value)
             revision = storageRevision(stored_value)
-            return writeJsonText(self, 200, {'value': value, 'revision': revision})
+            result = {'value': value, 'revision': revision}
+            if key == WATCH_STEPS_KEY:
+                result['watch_status'] = snapshot.get(WATCH_STEPS_STATUS_KEY)
+            return writeJsonText(self, 200, result)
 
         return http.server.SimpleHTTPRequestHandler.do_GET(self)
 
@@ -502,6 +503,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             expected_revision = self.headers.get('If-Match', '')
             if key == BODY_COMP_SNAPSHOTS_KEY:
                 return writeJsonText(self, 405, {'error': 'model snapshots are read-only'})
+            if key == WATCH_STEPS_STATUS_KEY:
+                return writeJsonText(self, 405, {'error': 'watch steps status is read-only'})
             if key == 'protein-loadout:v1' and not expected_revision:
                 return writeJsonText(self, 428, {'error': 'storage revision required'})
 
@@ -510,6 +513,11 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                 return writeJsonText(self, 400, {'error': 'invalid daily estimates'})
             if key == WATCH_STEPS_KEY and not validWatchSteps(new_value):
                 return writeJsonText(self, 400, {'error': 'invalid watch steps'})
+            backup_updated_at = ''
+            if key == WATCH_STEPS_KEY:
+                backup_updated_at = self.headers.get('X-Gadgetbridge-Updated-At', '')
+                if backup_updated_at and not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00', backup_updated_at):
+                    return writeJsonText(self, 400, {'error': 'invalid Gadgetbridge backup timestamp'})
             storage_lock.acquire()
             try:
                 data = readSharedStorageFile()
@@ -529,6 +537,16 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                     if key == BODY_COMP_ESTIMATES_KEY:
                         addBodyCompSnapshot(history, new_value)
                     data[BODY_COMP_SNAPSHOTS_KEY] = history
+                if backup_updated_at:
+                    status = data.get(WATCH_STEPS_STATUS_KEY) or {}
+                    previous_backup = status.get('gadgetbridge_updated_at', '')
+                    if backup_updated_at < previous_backup:
+                        return writeJsonText(self, 409, {'error': 'a newer Gadgetbridge backup was already imported'})
+                    if backup_updated_at != previous_backup or new_value != stored_value:
+                        data[WATCH_STEPS_STATUS_KEY] = {
+                            'gadgetbridge_updated_at': backup_updated_at,
+                            'steps_updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds')
+                        }
                 data[key] = new_value
                 writeSharedStorageFile(data)
                 new_revision = storageRevision(new_value)
