@@ -3,6 +3,7 @@
 archive/
 shared-storage.json
 data/shared-storage.json
+/data/restored-scale/
 data/workout-data.tsv*
 data/workout-library.tsv.*
 /data/wii/wiiboard_weights.csv

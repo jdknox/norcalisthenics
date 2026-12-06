@@ -135,6 +135,13 @@ const BODY_COMP_DAILY_CACHE_KEY = 'body-comp-daily-totals:v1';
 const WATCH_STEPS_KEY = 'watch-steps:v1';
 const WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1';
 const BLUETOOTH_WEIGH_INS_KEY = 'protein-loadout:bluetooth-weigh-ins';
+const SCALE_BACKUP_KEY = 'protein-loadout:scale-backup';
+const SCALE_BACKUP_COLUMNS = ['file', 'unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms'];
+const SCALE_BACKUP_FILES = ['impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv'];
+let g_scale_backup_rows = null;
+let g_scale_backup_pending = false;
+let g_scale_backup_fresh = false;
+let g_scale_restores = [];
 const SCALE_CLOTHING_GRAMS = 150;
 let g_bluetooth_weigh_ins = null;
 let g_bluetooth_weigh_ins_pending = false;
@@ -4912,6 +4919,13 @@ function buildBackupTSV()
     }
   }
 
+  let scale_rows = g_scale_backup_rows ?? readLocalJson(SCALE_BACKUP_KEY);
+  if (scale_rows)
+  {
+    pushBackupTsvSection(lines, 'scale_readings', SCALE_BACKUP_COLUMNS, state);
+    for (let row of scale_rows) pushBackupTsvRow(lines, row, state);
+  }
+
   if (state.error) return { ok:false, text:'', error:state.error };
   return { ok:true, text:lines.join('\n') + '\n', error:'' };
 }
@@ -5454,6 +5468,22 @@ function parseBackupTSV(text)
   let item_by_key = {};
 
   if (!parsed.ok) return { ok:false, error:parsed.error, payload:null };
+
+  let scale = parsed.sections.scale_readings;
+  if (scale)
+  {
+    if (!scale.headers || scale.headers.join('\t') != SCALE_BACKUP_COLUMNS.join('\t'))
+      return {ok:false, error:'invalid scale_readings columns', payload:null};
+    for (let row of scale.rows)
+    {
+      let [filename, seconds, timestamp, weight, impedance] = row;
+      if (!SCALE_BACKUP_FILES.includes(filename) || !/^[0-9]{1,11}$/.test(seconds) ||
+          !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})$/.test(timestamp) ||
+          !/^[0-9]{1,3}(?:\.[0-9]{1,6})?$/.test(weight) || !/^[0-9]{0,6}$/.test(impedance))
+        return {ok:false, error:'invalid scale reading in scale_readings', payload:null};
+    }
+    payload.scale_readings = scale.rows;
+  }
 
   let meta = parsed.sections.meta;
   if (meta)
@@ -6016,6 +6046,7 @@ function renderImportPreview(mode)
     ${importChangeHtml('mass events', mass_stats)}
     ${importChangeHtml('daily activity days', activity_stats)}
     ${importChangeHtml('training entries', importTrainingChangeStats(parsed.daily_activity || {}, replace))}
+    ${parsed.scale_readings ? `<div>Scale readings · ${parsed.scale_readings.length} rows to ${replace ? 'replace in' : 'merge into'} the auxiliary store</div>` : ''}
     ${renderDesktopEstimateImportPreview(parsed.desktop_estimates)}
   </div>`;
 
@@ -6212,6 +6243,7 @@ function applyReplaceImport()
 
   if (!parsed) return;
   restoreBodyCompBackup(parsed.desktop_estimates);
+  if (parsed.scale_readings) g_scale_restores.push({mode:'replace', rows:parsed.scale_readings});
 
   if (parsed.target != null)
   {
@@ -6288,6 +6320,7 @@ function applyMergeImport()
 
   if (!parsed) return;
   restoreBodyCompBackup(parsed.desktop_estimates);
+  if (parsed.scale_readings) g_scale_restores.push({mode:'merge', rows:parsed.scale_readings});
 
   mergeLeanMassDates(parsed.lean_mass_by_date);
   mergeHeight(parsed.height);
@@ -6499,7 +6532,7 @@ function fmtKcalProteinRatio(n)
 function makeSavePayload()
 {
   updateAutomaticProteinTarget();
-  return {
+  let payload = {
     target:g_target,
     target_manual:g_target_manual,
     target_kcal_day:targetKcalDay(),
@@ -6516,6 +6549,8 @@ function makeSavePayload()
     collapsed_groups:g_collapsed_groups,
     favorites:g_favorites
   };
+  if (g_scale_restores.length) payload.scale_restores = g_scale_restores;
+  return payload;
 }
 
 function storagePayloadFromValue(value)
@@ -7594,6 +7629,9 @@ function syncPendingChanges()
     }
 
     if (!result || !result.revision) throw new Error('shared storage does not support safe revision checks');
+    let scale_restore_count = g_scale_restores.length;
+    if (scale_restore_count && !result.scale_restore_supported)
+      throw new Error('this server cannot restore the scale section');
     if (result.value && !g_authoritative_replace_sync) mergeLoadedPayload(storagePayloadFromValue(result.value));
 
     let pantry_link_keys = g_authoritative_replace_sync ? [] : mergePendingPantryLinkItems();
@@ -7605,6 +7643,13 @@ function syncPendingChanges()
     {
       g_sync_in_flight = false;
       for (let key of pantry_link_keys) saveLocalText(key, null);
+      if (scale_restore_count)
+      {
+        g_scale_restores.splice(0, scale_restore_count);
+        saveLocalJson(JSON.stringify(makeSavePayload()));
+        if (g_active_tab == 'mass') refreshBluetoothWeighIns();
+        if (g_export_open && g_export_fmt == 'tsv') refreshScaleBackup();
+      }
 
       if (write_revision != g_local_revision)
       {
@@ -7798,7 +7843,7 @@ function load()
       }
       if (load_revision != g_local_revision)
       {
-        if (result && result.value) mergeLoadedPayload(storagePayloadFromValue(result.value));
+        if (result && result.value && !g_authoritative_replace_sync) mergeLoadedPayload(storagePayloadFromValue(result.value));
         save();
         return;
       }
@@ -7811,7 +7856,7 @@ function load()
         {
           applyLoaded(local_payload);
           markDailyActivityDatesDirty(local_payload.daily_activity);
-          mergeLoadedPayload(shared_payload);
+          if (!g_authoritative_replace_sync) mergeLoadedPayload(shared_payload);
         }
         else
         {
@@ -9055,6 +9100,48 @@ function renderMassExportPanel()
   </div>`;
 
   return h;
+}
+
+function scaleBackupStatus()
+{
+  if (g_scale_backup_pending) return 'Loading scale readings…';
+  let rows = g_scale_backup_rows ?? readLocalJson(SCALE_BACKUP_KEY);
+  if (!rows) return 'Scale readings unavailable. This export contains app data only.';
+  return (g_scale_backup_fresh ? 'Scale readings included · ' : 'Cached scale readings included · ') + rows.length + ' rows';
+}
+
+function updateScaleBackupExport()
+{
+  let status = document.getElementById('scale-backup-status');
+  if (!status) return;
+  status.textContent = scaleBackupStatus();
+  let panel = status.closest('.exportbox');
+  panel.querySelector('[data-a="export-copy"]').disabled = g_scale_backup_pending;
+  panel.querySelector('[data-a="export-download"]').disabled = g_scale_backup_pending;
+  if (!g_scale_backup_pending) panel.querySelector('textarea').value = buildCurrentExportText();
+}
+
+function refreshScaleBackup()
+{
+  if (g_scale_backup_pending || !navigator.onLine) return;
+  let request = new XMLHttpRequest();
+  request.open('GET', '/api/protein-scale-backup');
+  request.responseType = 'json';
+  request.timeout = 10000;
+  request.onloadend = function receiveScaleBackup()
+  {
+    g_scale_backup_pending = false;
+    g_scale_backup_fresh = request.status == 200 && Array.isArray(request.response);
+    if (g_scale_backup_fresh)
+    {
+      g_scale_backup_rows = request.response;
+      saveLocalText(SCALE_BACKUP_KEY, JSON.stringify(g_scale_backup_rows));
+    }
+    updateScaleBackupExport();
+  };
+  g_scale_backup_pending = true;
+  updateScaleBackupExport();
+  request.send();
 }
 
 function refreshBluetoothWeighIns()
@@ -11140,10 +11227,11 @@ function renderScoopSection()
         <button class="smallbtn${bodyweight_kcal_csv_on}" data-a="export-fmt" data-f="bodyweight_kcal_csv">bodymass/kcal (csv)</button>
         <button class="smallbtn${tsv_on}" data-a="export-fmt" data-f="tsv">full backup (tsv)</button>
       </div>
+      ${tsv_on ? `<div class="hint" id="scale-backup-status" role="status">${esc(scaleBackupStatus())}</div>` : ''}
       <textarea class="exp-out" readonly spellcheck="false">${export_text}</textarea>
       <div class="btnrow2">
-        <button class="smallbtn" data-a="export-copy">copy</button>
-        <button class="smallbtn" data-a="export-download">download</button>
+        <button class="smallbtn" data-a="export-copy"${tsv_on && g_scale_backup_pending ? ' disabled' : ''}>copy</button>
+        <button class="smallbtn" data-a="export-download"${tsv_on && g_scale_backup_pending ? ' disabled' : ''}>download</button>
         ${copy_status}
       </div>
     </div>`;
@@ -11152,7 +11240,7 @@ function renderScoopSection()
   if (g_import_open)
   {
     h += `<div class="exportbox">
-      <div class="hint" style="margin-top:0">Restore a full backup (TSV). Merge adds missing log data. Replace makes the backup authoritative for the log. Both keep the newest desktop estimates available.</div>
+      <div class="hint" style="margin-top:0">Restore a full backup (TSV). Merge adds missing log data. Replace makes the backup authoritative for the log. Scale readings go into the auxiliary store. Both keep the newest desktop estimates available.</div>
       <input type="file" accept=".tsv,text/tab-separated-values,text/plain" data-a="import-file">
       <textarea class="exp-out" placeholder="…or paste exported TSV here" data-field="import-text">${esc(g_import_text)}</textarea>
       <div class="btnrow2">
@@ -12376,11 +12464,13 @@ document.addEventListener('click', function(ev)
       g_export_open = !g_export_open;
       g_copy_status = '';
       render();
+      if (g_export_open && g_export_fmt == 'tsv') refreshScaleBackup();
       return;
 
     case 'export-fmt':
       g_export_fmt = target.dataset.f;
       render();
+      if (g_export_fmt == 'tsv') refreshScaleBackup();
       return;
 
     case 'export-copy':
@@ -12532,6 +12622,7 @@ function resumeSync()
   refreshBodyCompEstimates();
   refreshWatchSteps();
   if (g_active_tab == 'mass') refreshBluetoothWeighIns();
+  if (g_export_open && g_export_fmt == 'tsv') refreshScaleBackup();
   retrySync();
 }
 
@@ -12682,6 +12773,15 @@ if (saved_mobile_font_size >= MOBILE_FONT_SIZE_MIN && saved_mobile_font_size <= 
 {
   g_mobile_font_size = saved_mobile_font_size;
   applyMobileFontSize();
+}
+if (readUnsyncedFlag())
+{
+  let pending = readLocalJson(g_storage_key)?.scale_restores;
+  if (Array.isArray(pending))
+  {
+    g_scale_restores = pending;
+    g_authoritative_replace_sync = pending.some(restore => restore.mode == 'replace');
+  }
 }
 load();
 </script>

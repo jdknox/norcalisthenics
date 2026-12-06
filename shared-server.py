@@ -15,6 +15,7 @@ import math
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -34,6 +35,9 @@ WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1'
 SCALE_CLOTHING_GRAMS = 150
 SCALE_GROUP_SECONDS = 120
 SCALE_GROUP_GRAMS = 250
+SCALE_RESTORE_KEY = 'protein-restored-scale:v1'
+SCALE_CSV_FILES = ('impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv')
+SCALE_CSV_HEADER = ['unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms']
 scale_csv_directory = os.environ['HOME'] + '/.local/share/norcalisthenics/bia'
 
 
@@ -430,28 +434,117 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
     return output.getvalue()
 
 
-def readBluetoothWeighIns():
-    readings = {}
-    for filename in ('impedance_data.csv', 'weight_only.csv'):
-        path = scale_csv_directory + '/' + filename
-        if not fileExists(path):
+def validScaleCsvRow(row):
+    if not isinstance(row, list) or len(row) != 4 or not all(isinstance(cell, str) for cell in row):
+        return False
+    seconds, timestamp, weight, impedance = row
+    return bool(
+        re.fullmatch(r'[0-9]{1,11}', seconds)
+        and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})', timestamp)
+        and re.fullmatch(r'[0-9]{1,3}(?:\.[0-9]{1,6})?', weight)
+        and re.fullmatch(r'[0-9]{0,6}', impedance)
+    )
+
+
+def readScaleCsv(path):
+    rows = []
+    if not fileExists(path):
+        return rows
+    handle = open(path, 'r', encoding='utf-8', newline='')
+    reader = csv.reader(handle)
+    if next(reader, None) == SCALE_CSV_HEADER:
+        for row in reader:
+            if validScaleCsvRow(row):
+                rows.append(row)
+    handle.close()
+    return rows
+
+
+def restoredScaleRoot():
+    storage_dir = shared_storage_file.rpartition('/')[0] or '.'
+    return storage_dir + '/restored-scale'
+
+
+def scaleRowKey(row):
+    return row[0], row[2], row[3]
+
+
+def restoredScaleRows(snapshot, filename):
+    generation = snapshot.get(SCALE_RESTORE_KEY)
+    if not generation:
+        return []
+    return readScaleCsv(restoredScaleRoot() + '/' + generation + '/' + filename)
+
+
+def scaleBackupRows(snapshot, filenames):
+    rows = []
+    for filename in filenames:
+        by_key = {}
+        for row in restoredScaleRows(snapshot, filename) + readScaleCsv(scale_csv_directory + '/' + filename):
+            by_key[scaleRowKey(row)] = row
+        for row in by_key.values():
+            rows.append([filename] + row)
+    return rows
+
+
+def validScaleRestores(restores):
+    if not isinstance(restores, list):
+        return False
+    for restore in restores:
+        if not isinstance(restore, dict) or restore.get('mode') not in ('merge', 'replace') or not isinstance(restore.get('rows'), list):
+            return False
+        for row in restore['rows']:
+            if not isinstance(row, list) or len(row) != 5 or row[0] not in SCALE_CSV_FILES or not validScaleCsvRow(row[1:]):
+                return False
+    return True
+
+
+def saveRestoredScale(snapshot, restores):
+    files = {}
+    for filename in SCALE_CSV_FILES:
+        files[filename] = {}
+        for row in restoredScaleRows(snapshot, filename):
+            files[filename][scaleRowKey(row)] = row
+    for restore in restores:
+        if restore['mode'] == 'replace':
+            for filename in SCALE_CSV_FILES:
+                files[filename].clear()
+        for filename, *row in restore['rows']:
+            files[filename].setdefault(scaleRowKey(row), row)
+
+    contents = {}
+    for filename in SCALE_CSV_FILES:
+        output = io.StringIO()
+        writer = csv.writer(output, lineterminator='\n')
+        writer.writerow(SCALE_CSV_HEADER)
+        writer.writerows(sorted(files[filename].values(), key=lambda row: (int(row[0]), row[2], row[3])))
+        contents[filename] = output.getvalue()
+    generation = hashlib.sha256(json.dumps(contents).encode('utf-8')).hexdigest()
+    root = restoredScaleRoot()
+    destination = root + '/' + generation
+    if not fileExists(destination):
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        staging = tempfile.mkdtemp(prefix='.restore-', dir=root)
+        for filename, contents_text in contents.items():
+            writeTextFile(staging + '/' + filename, contents_text)
+        os.rename(staging, destination)
+    # Publish the complete set with the same shared-storage write as the restored app data.
+    snapshot[SCALE_RESTORE_KEY] = generation
+
+
+def readBluetoothWeighIns(snapshot):
+    by_id = {}
+    for _, seconds, timestamp, weight, impedance in scaleBackupRows(snapshot, SCALE_CSV_FILES[:2]):
+        raw_weight_kg = float(weight)
+        if raw_weight_kg < 71:
             continue
-        handle = open(path, 'r', encoding='utf-8', newline='')
-        for row in csv.DictReader(handle):
-            if not row.get('unix_timestamp') or not row.get('iso8601_timestamp') or not row.get('weight_kg') or row.get('impedance_ohms') == None:
-                continue
-            raw_weight_kg = float(row['weight_kg'])
-            if raw_weight_kg < 71:
-                continue
-            timestamp = row['iso8601_timestamp']
-            impedance = int(row['impedance_ohms']) if row['impedance_ohms'] else None
-            reading_id = 'bluetooth:' + row['unix_timestamp'] + ':' + row['weight_kg'] + ':' + row['impedance_ohms']
-            readings[reading_id] = {
-                'id': reading_id, 'date': timestamp[:10], 'timestamp': timestamp, 'source': 'bluetooth',
-                'raw_weight_kg': raw_weight_kg, 'impedance_ohms': impedance
-            }
-        handle.close()
-    readings = sorted(readings.values(), key=lambda reading: (reading['timestamp'], reading['id']))
+        reading_id = 'bluetooth:' + seconds + ':' + weight + ':' + impedance
+        by_id[reading_id] = {
+            'id': reading_id,
+            'date': timestamp[:10], 'timestamp': timestamp, 'source': 'bluetooth',
+            'raw_weight_kg': raw_weight_kg, 'impedance_ohms': int(impedance) if impedance else None
+        }
+    readings = sorted(by_id.values(), key=lambda reading: (reading['timestamp'], reading['id']))
     batch = []
     for reading in readings:
         seconds = int(reading['id'].split(':')[1])
@@ -665,6 +758,11 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
         noCacheHeaders(self)
         http.server.SimpleHTTPRequestHandler.end_headers(self)
 
+    def send_head(self):
+        if 'restored-scale' in self.translate_path(self.path).split('/'):
+            return self.send_error(404)
+        return http.server.SimpleHTTPRequestHandler.send_head(self)
+
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         host = requestHost(self)
@@ -701,14 +799,18 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writeJsonText(self, 200, bodyCompEstimateHistory(readSharedStorageSnapshot()))
 
         if path == '/api/protein-weigh-ins':
-            return writeJsonText(self, 200, readBluetoothWeighIns())
+            return writeJsonText(self, 200, readBluetoothWeighIns(readSharedStorageSnapshot()))
+
+        if path == '/api/protein-scale-backup':
+            return writeJsonText(self, 200, scaleBackupRows(readSharedStorageSnapshot(), SCALE_CSV_FILES))
 
         if path == '/api/protein-weigh-ins.csv':
-            payload = readSharedStorageSnapshot().get('protein-loadout:v1')
+            snapshot = readSharedStorageSnapshot()
+            payload = snapshot.get('protein-loadout:v1')
             if isinstance(payload, str):
                 payload = parseStorageValue(payload)
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            text = buildProteinWeighInsCSV(payload or {}, readBluetoothWeighIns(), query.get('raw') == ['1'])
+            text = buildProteinWeighInsCSV(payload or {}, readBluetoothWeighIns(snapshot), query.get('raw') == ['1'])
             return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
 
         if path == '/api/storage':
@@ -722,6 +824,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             value = storageResponseValue(stored_value)
             revision = storageRevision(stored_value)
             result = {'value': value, 'revision': revision}
+            if key == 'protein-loadout:v1':
+                result['scale_restore_supported'] = True
             if key == WATCH_STEPS_KEY:
                 result['watch_status'] = snapshot.get(WATCH_STEPS_STATUS_KEY)
             return writeJsonText(self, 200, result)
@@ -752,10 +856,17 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                 return writeJsonText(self, 405, {'error': 'model snapshots are read-only'})
             if key == WATCH_STEPS_STATUS_KEY:
                 return writeJsonText(self, 405, {'error': 'watch steps status is read-only'})
+            if key == SCALE_RESTORE_KEY:
+                return writeJsonText(self, 405, {'error': 'restored scale location is read-only'})
             if key == 'protein-loadout:v1' and not expected_revision:
                 return writeJsonText(self, 428, {'error': 'storage revision required'})
 
             new_value = parseStorageValue(text)
+            scale_restores = []
+            if key == 'protein-loadout:v1' and isinstance(new_value, dict):
+                scale_restores = new_value.pop('scale_restores', [])
+                if not validScaleRestores(scale_restores):
+                    return writeJsonText(self, 400, {'error': 'invalid scale backup'})
             if key == BODY_COMP_HISTORY_KEY and not validBodyCompDailyHistory(new_value):
                 return writeJsonText(self, 400, {'error': 'invalid daily estimates'})
             if key == WATCH_STEPS_KEY and not validWatchSteps(new_value):
@@ -794,6 +905,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                             'gadgetbridge_updated_at': backup_updated_at,
                             'steps_updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds')
                         }
+                if scale_restores:
+                    saveRestoredScale(data, scale_restores)
                 data[key] = new_value
                 writeSharedStorageFile(data)
                 new_revision = storageRevision(new_value)

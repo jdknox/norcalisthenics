@@ -4,6 +4,7 @@ import atexit
 import csv
 import http.client
 import io
+import json
 import runpy
 import subprocess
 import sys
@@ -31,7 +32,8 @@ def main(chrome):
             '1796414400,2026-12-04T14:00:00-06:00,79.000,530\n'
         ),
         'weight_only.csv': '1796414760,2026-12-04T14:06:00-06:00,78.650,\n',
-        'household_impedance_data.csv': '1796389260,2026-12-04T07:01:00-06:00,65.000,550\n'
+        'household_impedance_data.csv': '1796389260,2026-12-04T07:01:00-06:00,65.000,550\n',
+        'household_weight_only.csv': '1796389320,2026-12-04T07:02:00-06:00,65.050,\n'
     }
     for filename, rows in inputs.items():
         handle = open(fixture.name + '/' + filename, 'w', encoding='utf-8')
@@ -239,6 +241,14 @@ def main(chrome):
     assert any(row['linked_checkpoint_id'] == after_late['linked_checkpoint_id'] for row in raw_rows)
     evaluate(browser, session, 'refreshBluetoothWeighIns()')
     waitFor(browser, session, 'g_bluetooth_weigh_ins.some(reading => reading.impedance_ohms == 580) && !g_bluetooth_weigh_ins_pending')
+    evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
+      document.querySelector('[data-a="export-toggle"]').click();
+      document.querySelector('[data-f="tsv"]').click();''')
+    waitFor(browser, session, 'g_scale_backup_fresh && !g_scale_backup_pending')
+    backup_text = evaluate(browser, session, 'buildBackupTSV().text')
+    assert '[scale_readings]\n' in backup_text
+    assert all(filename + '\t' in backup_text for filename in inputs)
+    expected_weigh_ins = exportRows(connection)
     connection.close()
     harness['stopProcess'](server)
     cdp(browser, 'Page.reload', {}, session)
@@ -250,7 +260,56 @@ def main(chrome):
       document.querySelector('.scale-adjusted-reference').textContent.endsWith('77.48 kg') &&
       document.querySelectorAll('.scale-group-row').length == 1 &&
       document.querySelector('.scale-group-row').textContent.includes('Mass out 640 g');''')
-    print('PASS: Bluetooth means, frozen reference, Before/After, checkpoint linking, raw CSV and offline reload')
+    assert evaluate(browser, session, 'buildBackupTSV().text.split("[scale_readings]")[1]') == backup_text.split('[scale_readings]')[1]
+
+    local = tempfile.TemporaryDirectory(prefix='protein-scale-restore-test-')
+    atexit.register(local.cleanup)
+    primary_path = local.name + '/impedance_data.csv'
+    primary_text = header + '1796389200,2026-12-04T07:00:00-06:00,78.250,520\n'
+    handle = open(primary_path, 'w', encoding='utf-8')
+    handle.write(primary_text)
+    handle.close()
+    _, local_port = harness['startServer'](0, local.name)
+    connection = http.client.HTTPConnection('127.0.0.1', local_port, timeout=5)
+    cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{local_port}/protein-loadout.html'}, session)
+    waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight')
+
+    def restore(text, mode):
+        evaluate(browser, session, f'''
+          g_import_text = {json.dumps(text)};
+          parseImportText();
+          if (!g_import_pending) throw Error(g_import_status);
+          {mode}();''')
+        waitFor(browser, session, '!g_import_pending && !g_scale_restores.length && !g_sync_in_flight && !readUnsyncedFlag()')
+        handle = open(local.name + '/storage.json', encoding='utf-8')
+        state = json.load(handle)
+        handle.close()
+        return state['protein-restored-scale:v1']
+
+    generation = restore(backup_text, 'applyReplaceImport')
+    directory = local.name + '/restored-scale/' + generation
+    for filename in inputs:
+        handle = open(directory + '/' + filename, encoding='utf-8')
+        assert handle.readline() == header
+        assert handle.readline()
+        handle.close()
+    assert exportRows(connection) == expected_weigh_ins
+    evaluate(browser, session, '''g_view_date = '2026-12-05';
+      document.querySelector('[data-tab="mass"]').click();''')
+    waitFor(browser, session, 'document.querySelector(".scale-group-row")?.textContent.includes("Mass out 640 g")')
+
+    old_backup, scale_rows = backup_text.split('[scale_readings]', 1)
+    assert restore(old_backup, 'applyReplaceImport') == generation
+    extra_row = 'weight_only.csv\t1796476200\t2026-12-05T07:10:00-06:00\t78.100\t\n'
+    merged = restore(backup_text + extra_row, 'applyMergeImport')
+    assert merged != generation
+    assert restore(backup_text + extra_row, 'applyMergeImport') == merged
+    assert restore(old_backup + '[scale_readings]' + scale_rows, 'applyReplaceImport') == generation
+    handle = open(primary_path, encoding='utf-8')
+    assert handle.read() == primary_text
+    handle.close()
+    connection.close()
+    print('PASS: weigh-in grouping, checkpoint links, offline backup, and isolated TSV Merge/Replace restore')
 
 
 if __name__ == '__main__':
