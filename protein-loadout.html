@@ -1532,9 +1532,9 @@ function massEventsForDate(date)
   return day.concat(foodWaterEvents(date));
 }
 
-function sortedMassEvents(date)
+function sortedMassEvents(date, scale_events = [])
 {
-  let source = massEventsForDate(date);
+  let source = massEventsForDate(date).concat(scale_events);
   let day = [];
 
   for (let i = 0; i < source.length; ++i)
@@ -2192,9 +2192,9 @@ function loggedWaterMassBetween(events, start_event, end_event)
   return total;
 }
 
-function computeMassLedger(date)
+function computeMassLedger(date, scale_events = [])
 {
-  let events = sortedMassEvents(date);
+  let events = sortedMassEvents(date, scale_events);
   let event_info = {};
   let unmatched_pres = [];
   let checkpoints = [];
@@ -2218,7 +2218,7 @@ function computeMassLedger(date)
   {
     let event = events[i];
     let info = { mass_in_kg:0, net_bracket_mass_kg:null, mass_out_kg:null, pair_id:null, unpaired:false, unresolved:false, anchor_reset:false };
-    let body_mass = massEventBodyMass(event);
+    let body_mass = event.event_type == 'scale_weight' ? event.body_mass_kg : massEventBodyMass(event);
 
     if (event.event_type == 'water')
     {
@@ -2360,9 +2360,14 @@ function formatMassKgPlain(kg)
   return fmt2(kg) + ' kg';
 }
 
-function massSummaryForDate(date)
+function massOutText(info)
 {
-  let ledger = computeMassLedger(date);
+  if (!(Math.abs(info?.mass_out_kg) >= 0.005)) return '';
+  return 'Mass out ' + formatMassKg(info.mass_out_kg, false);
+}
+
+function massSummaryForDate(date, ledger = computeMassLedger(date))
+{
   let t = ledger.totals;
   let activity = dailyActivityForDate(date);
   let min_mass_kg = t.min_mass_kg;
@@ -8781,15 +8786,11 @@ function renderMassEventEditRow(event)
   return h;
 }
 
-function renderMassEventLog()
+function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydrationMassLedger(g_view_date, scale))
 {
-  let ledger = computeMassLedger(g_view_date);
   let events = sortedVisibleMassEvents(g_view_date);
-  let records = scaleRecordsForDate(g_view_date);
-  let readings = scaleReadingsForDate(g_view_date, records);
+  let {records, links, grouping} = scale;
   let scale_rows = {};
-  let links = linkedScaleReadings(readings, records);
-  let grouping = groupScaleReadings(readings, records, links);
   let shown = [];
   for (let reading of grouping.visible)
   {
@@ -8828,7 +8829,8 @@ function renderMassEventLog()
     let reading = scale_rows[isMassCheckpoint(event) ? 'checkpoint:' + event.id : event.id];
     if (reading && !massEventIsDeleted(event))
     {
-      if (reading.source == 'bluetooth_average') h += renderScaleGroupRow(event, reading, records, pair_roles[reading.id]);
+      if (reading.source == 'bluetooth_average')
+        h += renderScaleGroupRow(event, reading, records, pair_roles[reading.id], ledger.event_info[event.id]);
       else
       {
         let linked = records['link:' + reading.id];
@@ -8842,7 +8844,7 @@ function renderMassEventLog()
     let is_deleted = massEventIsDeleted(event);
     let primary = '';
     let detail = '';
-    let extra = '';
+    let extra = massOutText(info);
     let edit = !is_deleted && g_mass_edit_id == event.id ? renderMassEventEditRow(event) : '';
     let disabled = !viewDateIsEditable() || is_deleted || event.food_water ? ' disabled' : '';
     let deleted_class = is_deleted ? ' deleted' : '';
@@ -8880,11 +8882,6 @@ function renderMassEventLog()
       }
     }
 
-    if (info.mass_out_kg != null && Math.abs(info.mass_out_kg) >= 0.005)
-    {
-      extra = 'Mass out ' + formatMassKg(info.mass_out_kg, false);
-    }
-
     h += `<div class="mass-event${deleted_class}" data-mass-event-type="${esc(event.event_type)}">
       <div class="mass-event-time">${esc(massEventTimeText(event))}
         <button class="editbtn mass-event-editbtn" data-a="mass-event-edit"
@@ -8916,7 +8913,7 @@ function renderMassEventLog()
   return h;
 }
 
-function renderMassDailySummaries()
+function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date, massScaleForDate(g_view_date)))
 {
   let dates = {};
   let list = [];
@@ -8924,7 +8921,9 @@ function renderMassDailySummaries()
 
   for (let date in g_mass_events)
   {
-    if (massEventsForDate(date).length || savedEvacuationResult(scaleRecordsForDate(date))) dates[date] = true;
+    let records = scaleRecordsForDate(date);
+    if (massEventsForDate(date).length || savedEvacuationResult(records) || scaleReference(records)?.source == 'bluetooth_average')
+      dates[date] = true;
   }
   for (let date in g_log)
   {
@@ -8935,12 +8934,15 @@ function renderMassDailySummaries()
     if (dailyActivityHasData(dailyActivityForDate(date))) dates[date] = true;
   }
   for (let date in g_watch_steps) dates[date] = true;
+  for (let reading of g_bluetooth_weigh_ins || [])
+  {
+    if (reading.group_id) dates[reading.date] = true;
+  }
   dates[g_view_date] = true;
 
   for (let date in dates) list.push(date);
   list.sort();
   list.reverse();
-  if (list.length > 7) list = list.slice(0, 7);
 
   h += `<div class="mass-daily">
     <div class="mass-section-head">daily summaries</div>
@@ -8962,9 +8964,11 @@ function renderMassDailySummaries()
       <th class="num">min</th>
     </tr></thead><tbody>`;
 
-  for (let i = 0; i < list.length; ++i)
+  let shown = 0;
+  for (let date of list)
   {
-    let s = massSummaryForDate(list[i]);
+    let ledger = date == g_view_date ? view_ledger : hydrationMassLedger(date, massScaleForDate(date));
+    let s = massSummaryForDate(date, ledger);
     if (s.min_mass_kg == null && !s.water_in_ml && !s.total_mass_in_g && s.steps == null && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null) continue;
 
     let delta_kg = (s.total_mass_in_g - s.inferred_mass_out_g)/1000.0;
@@ -8985,6 +8989,7 @@ function renderMassDailySummaries()
       <td class="num body-weight">${esc(s.mass_change_kg != null ? formatMassKg(s.mass_change_kg, true) : '—')}</td>
       <td class="num body-weight">${s.min_mass_kg != null ? fmt2(s.min_mass_kg) : '—'}</td>
     </tr>`;
+    if (++shown == 7) break;
   }
 
   h += `</tbody></table></div>`;
@@ -9071,7 +9076,13 @@ function refreshBluetoothWeighIns()
     saveLocalText(BLUETOOTH_WEIGH_INS_KEY, text);
     let panel = document.getElementById('mass-event-log');
     if (panel && !g_mass_edit_draft && g_scale_edit_draft?.date != g_view_date && g_evacuation_draft?.date != g_view_date)
-      panel.outerHTML = renderMassEventLog();
+    {
+      let scale = massScaleForDate(g_view_date);
+      let ledger = hydrationMassLedger(g_view_date, scale);
+      panel.outerHTML = renderMassEventLog(scale, ledger);
+      document.querySelector('#mass-summary-details .mass-summary').outerHTML = renderMassSummary(ledger.totals);
+      document.querySelector('.mass-daily').outerHTML = renderMassDailySummaries(ledger);
+    }
   };
   g_bluetooth_weigh_ins_pending = true;
   request.send();
@@ -9294,6 +9305,32 @@ function groupScaleReadings(readings, records, links)
     }
   }
   return {visible, ignored, regroup};
+}
+
+function massScaleForDate(date)
+{
+  let records = scaleRecordsForDate(date);
+  let readings = scaleReadingsForDate(date, records);
+  let links = linkedScaleReadings(readings, records);
+  let grouping = groupScaleReadings(readings, records, links);
+  return {records, links, grouping};
+}
+
+function hydrationMassLedger(date, scale)
+{
+  let scale_events = [];
+  for (let reading of scale.grouping.visible)
+  {
+    if (reading.source != 'bluetooth_average' || scale.links[reading.id]) continue;
+    scale_events.push(
+    {
+      id:reading.id,
+      timestamp:reading.timestamp,
+      event_type:'scale_weight',
+      body_mass_kg:reading.corrected_grams/1000
+    });
+  }
+  return computeMassLedger(date, scale_events);
 }
 
 function selectableScaleReadings(records)
@@ -9590,8 +9627,8 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   if (info?.net_bracket_mass_kg != null) details = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
   else if (info?.anchor_reset) details = 'new anchor';
   else if (info?.unpaired) details = 'unpaired meal · new anchor';
-  if (info?.mass_out_kg != null && Math.abs(info.mass_out_kg) >= 0.005)
-    details += (details ? ' · ' : '') + 'Mass out ' + formatMassKg(info.mass_out_kg, false);
+  let mass_out = massOutText(info);
+  if (mass_out) details += (details ? ' · ' : '') + mass_out;
   let h = `<div class="mass-event scale-log-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(reading.id)}">
     <div class="mass-event-time">${esc(massEventTimeText(event) || '—')}
       <button class="editbtn mass-event-editbtn" data-a="scale-reading-edit" data-reading="${esc(reading.id)}" aria-label="Edit weigh-in">✎</button>
@@ -9650,7 +9687,7 @@ function renderEvacuationPicks(reading, roles)
   return h;
 }
 
-function renderScaleGroupRow(event, group, records, roles)
+function renderScaleGroupRow(event, group, records, roles, info)
 {
   let previous = document.getElementById('scale-group:' + group.group_id);
   let edit_id = g_scale_edit_draft?.date == g_view_date ? g_scale_edit_draft.reading_id : '';
@@ -9661,11 +9698,12 @@ function renderScaleGroupRow(event, group, records, roles)
   let split = records['split:' + group.group_id];
   let impedance_count = group.impedance_count && group.impedance_count != group.reading_count ?
     ' · ' + group.impedance_count + ' with impedance' : '';
+  let mass_out = massOutText(info);
   let h = `<div class="mass-event scale-log-row scale-group-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(group.id)}">
     <div class="mass-event-time">${esc(massEventTimeText(event))}</div>
     <div class="mass-event-main">
       <div class="mass-event-title">${weight}${renderScaleImpedance(mean_impedance)}</div>
-      ${is_reference ? '<div class="mass-event-detail"><span class="scale-reference-marker">reference</span></div>' : ''}
+      ${is_reference || mass_out ? `<div class="mass-event-detail">${is_reference ? '<span class="scale-reference-marker">reference</span>' : ''}${is_reference && mass_out ? ' · ' : ''}${esc(mass_out)}</div>` : ''}
       ${renderEvacuationPicks(group, roles)}
       <details class="scale-group-details" id="scale-group:${esc(group.group_id)}"${open ? ' open' : ''}>
         <summary class="mass-event-detail">Mean of ${group.reading_count} readings${impedance_count}</summary>`;
@@ -9748,7 +9786,9 @@ function renderEvacuationControls(readings, records, selecting)
 
 function renderMassSection()
 {
-  let ledger = computeMassLedger(g_view_date);
+  if (!g_bluetooth_weigh_ins) refreshBluetoothWeighIns();
+  let scale = massScaleForDate(g_view_date);
+  let ledger = hydrationMassLedger(g_view_date, scale);
   let summary_open = document.getElementById('mass-summary-details')?.open ? ' open' : '';
   let h = '';
 
@@ -9760,9 +9800,8 @@ function renderMassSection()
     <summary class="smallbtn">Mass summary</summary>
     ${renderMassSummary(ledger.totals)}
   </details>`;
-  if (!g_bluetooth_weigh_ins) refreshBluetoothWeighIns();
-  h += renderMassEventLog();
-  h += renderMassDailySummaries();
+  h += renderMassEventLog(scale, ledger);
+  h += renderMassDailySummaries(ledger);
   h += renderMassExportPanel();
 
   h += `<div class="note">Whole-body mass accounting: inferred mass out includes sweat,
@@ -10839,8 +10878,8 @@ function todayStepsWeight(now)
   let hours = now.getHours() + now.getMinutes()/60 + now.getSeconds()/3600;
   return Math.max(0, Math.min(1, (hours - 10)/12));
 }
-
-// Mean cumulative intake from 57 pantry log days, Oct 1 through Dec 3, 2026.
+/*Can you incorporate this table of weights for the */
+/* Mean cumulative intake from 57 pantry log days, Oct 1 through Dec 3, 2026. */
 const KCAL_INTAKE_SHARE_BY_HOUR = [
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                       // 00:00–09:00
   0.0002, 0.0249, 0.0939, 0.1569, 0.1757, 0.2586,     // 10:00–15:00

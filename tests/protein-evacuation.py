@@ -180,6 +180,16 @@ def main(chrome):
     waitFor(browser, session, 'document.querySelector(".scale-group-row") && !g_bluetooth_weigh_ins_pending')
     assert evaluate(browser, session, '''document.querySelector('[data-a="scale-group-join"]').click();
       document.querySelectorAll('.scale-group-row').length == 2;''')
+    assert evaluate(browser, session, '''g_mass_events[g_view_date].push({
+        id:'between-means', timestamp:g_view_date + 'T07:04', event_type:'water', water_volume_ml:200, mass_in_kg:0.2
+      });
+      render();
+      let groups = document.querySelectorAll('.scale-group-row');
+      let row = Array.from(document.querySelectorAll('.mass-daily-table tbody tr'))
+        .find(row => row.cells[0].textContent == g_view_date);
+      !groups[0].textContent.includes('Mass out') && groups[1].textContent.includes('Mass out 635 g') &&
+        row.cells[4].textContent == '635 g' &&
+        !rawMassEventsForDate(g_view_date).some(isMassCheckpoint);''')
     assert evaluate(browser, session, '''document.querySelector('.scale-group-row summary').click();
       document.querySelector('[data-a="scale-mean-reference"]').click();
       let ref = scaleReference(scaleRecordsForDate(g_view_date));
@@ -205,7 +215,9 @@ def main(chrome):
       menu.dispatchEvent(new Event('change', {bubbles:true}));
       document.querySelector('[data-a="scale-reading-save"], [data-a="mass-event-save"]').click();
       document.querySelector('.scale-log-row[data-reading="checkpoint:mean-checkpoint"]').textContent.includes('525 Ω') &&
-        document.querySelectorAll('.scale-group-row').length == 1;''')
+        document.querySelectorAll('.scale-group-row').length == 1 &&
+        hydrationMassLedger(g_view_date, massScaleForDate(g_view_date)).totals.checkpoint_count == 2 &&
+        document.querySelector('.scale-group-row').textContent.includes('Mass out 640 g');''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
       let before = document.querySelector('[data-reading="checkpoint:mean-checkpoint"] [data-role="before"]');
       if (before?.getAttribute('aria-pressed') != 'true') throw Error('linked mean lost its Before selection');
@@ -236,7 +248,8 @@ def main(chrome):
     assert evaluate(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row").length == 4')
     assert evaluate(browser, session, '''g_view_date = '2026-12-05'; render();
       document.querySelector('.scale-adjusted-reference').textContent.endsWith('77.48 kg') &&
-      document.querySelectorAll('.scale-group-row').length == 1;''')
+      document.querySelectorAll('.scale-group-row').length == 1 &&
+      document.querySelector('.scale-group-row').textContent.includes('Mass out 640 g');''')
     print('PASS: Bluetooth means, frozen reference, Before/After, checkpoint linking, raw CSV and offline reload')
 
 
