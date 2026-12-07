@@ -60,7 +60,7 @@ Use `grep -RIlE '/home/knox/prj/tools/workout|workout-recorder|workout_recorder'
   - Claude title: `Open X file viewer for MuJoCo drag-drop from WSL` (named after its first prompt only; the `/resume` search does not find it by id or by later topics)
   - resume: `cd ~/prj/tools/workout/src && claude --resume 34a0b667-ae30-4f85-b8a0-1c7446bbc771`
   - context: MuJoCo/X viewer setup, single-leg squat session readouts and comparisons, the Wii board dashboard, and the `mac_sequences` junctions.
-  - `mac_sequences` junctions (November 26, 2026): `Q:\video\workout\sequences\20261123` and `...\20261125` are directory junctions to the same dates in `Q:\video\workout\mac_sequences`. `20261106`, `20261114`, and `20261120` already existed as real folders in `sequences`, so they were not linked. Both folders contain `.sync` directories, so the sync tool may follow the junctions. Remove a junction with `rmdir`, which leaves the target files intact.
+  - `mac_sequences` junctions (November 26, 2026): `Q:\video\workout\sequences\20261123` and `...\20261125` are directory junctions to the same dates in `Q:\video\workout\mac_sequences`. `20261106`, `20261114`, and `20261120` already existed as real folders in `sequences`, so they were not linked. Both folders are separate Resilio shares. `sequences` syncs from the phone and is read-only on Windows, so Windows sends nothing to that share and the junctions do not push Mac files to the phone. Make these links with `mklink /J`, not WSL `ln -s`, so Blender and other Windows apps can follow them. Remove a junction with `rmdir`, which leaves the target files intact.
 
 ## Claude notes, pre-git through early git
 
