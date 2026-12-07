@@ -308,8 +308,32 @@ def main(chrome):
     handle = open(primary_path, encoding='utf-8')
     assert handle.read() == primary_text
     handle.close()
+    handle = open(primary_path, 'a', encoding='utf-8')
+    handle.write(
+        '1796544000,2026-12-06T08:00:00-06:00,79.900,520\n'
+        '1796544110,2026-12-06T08:01:50-06:00,79.940,530\n'
+        '1796544220,2026-12-06T08:03:40-06:00,79.960,540\n'
+        '1796544360,2026-12-06T08:06:00-06:00,79.980,550\n'
+    )
+    handle.close()
+    evaluate(browser, session, '''g_view_date = '2026-12-06';
+      if (g_active_tab != 'mass') document.querySelector('[data-tab="mass"]').click();
+      render();
+      refreshBluetoothWeighIns();''')
+    waitFor(browser, session, 'document.querySelector("[data-scale-add-to-group] option[value^=bluetooth]")')
+    rows = [row for row in exportRows(connection) if row['date'] == '2026-12-06']
+    assert [row['reading_count'] for row in rows] == ['3', '1']
+    assert evaluate(browser, session, '''let select = document.querySelector('[data-scale-add-to-group]');
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelectorAll('.scale-log-row').length == 1 &&
+        document.querySelector('.scale-group-row summary').textContent == 'Mean of 4 readings';''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    rows = [row for row in exportRows(connection) if row['date'] == '2026-12-06']
+    assert len(rows) == 1 and rows[0]['reading_count'] == '4' and rows[0]['impedance_ohms'] == '535.0'
+    assert sum(row['date'] == '2026-12-06' for row in exportRows(connection, '/api/protein-weigh-ins.csv?raw=1')) == 4
     connection.close()
-    print('PASS: weigh-in grouping, checkpoint links, offline backup, and isolated TSV Merge/Replace restore')
+    print('PASS: rolling and manual weigh-in grouping, checkpoint links, offline backup, and TSV restore')
 
 
 if __name__ == '__main__':

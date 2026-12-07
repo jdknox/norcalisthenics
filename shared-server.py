@@ -548,12 +548,11 @@ def readBluetoothWeighIns(snapshot):
     batch = []
     for reading in readings:
         seconds = int(reading['id'].split(':')[1])
-        if batch and (reading['date'] != batch[0]['date'] or seconds - first_seconds > SCALE_GROUP_SECONDS):
+        if batch and (reading['date'] != batch[0]['date'] or seconds - last_seconds > SCALE_GROUP_SECONDS):
             markBluetoothGroup(batch)
             batch = []
-        if not batch:
-            first_seconds = seconds
         batch.append(reading)
+        last_seconds = seconds
     markBluetoothGroup(batch)
     return readings
 
@@ -633,7 +632,7 @@ def weighInsForExport(readings, records, protected_ids, saved_means, raw):
         included = records.get('include:' + reading_id, not reading.get('suspected_reset'))
         if not included:
             continue
-        group_id = reading.get('group_id')
+        group_id = records.get('group:' + reading_id) or reading.get('group_id')
         if group_id and group_id not in saved_means and not records.get('split:' + group_id):
             groups.setdefault(group_id, []).append(reading)
         else:

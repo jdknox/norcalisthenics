@@ -8875,7 +8875,7 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
     if (reading && !massEventIsDeleted(event))
     {
       if (reading.source == 'bluetooth_average')
-        h += renderScaleGroupRow(event, reading, records, pair_roles[reading.id], ledger.event_info[event.id]);
+        h += renderScaleGroupRow(event, reading, records, pair_roles[reading.id], ledger.event_info[event.id], grouping.visible, links);
       else
       {
         let linked = records['link:' + reading.id];
@@ -9342,10 +9342,11 @@ function groupScaleReadings(readings, records, links)
     }
     if (saved_members.has(reading.id)) continue;
     let included = scaleReadingIncluded(reading, records);
-    if (reading.group_id && !saved_means[reading.group_id])
+    let group_id = records['group:' + reading.id] || reading.group_id;
+    if (group_id && !saved_means[group_id])
     {
-      if (!groups[reading.group_id]) groups[reading.group_id] = [];
-      groups[reading.group_id].push({reading, included});
+      if (!groups[group_id]) groups[group_id] = [];
+      groups[group_id].push({reading, included});
     }
     else if (included) visible.push(reading);
     else ignored.push(reading);
@@ -9774,7 +9775,25 @@ function renderEvacuationPicks(reading, roles)
   return h;
 }
 
-function renderScaleGroupRow(event, group, records, roles, info)
+function renderScaleGroupAdd(group, readings, records, links)
+{
+  if (group.frozen) return '';
+  let options = '';
+  let candidates = readings.slice().sort(compareScaleReadingTimes);
+  for (let reading of candidates)
+  {
+    if (reading.source != 'bluetooth' || links[reading.id] || scaleReadingInUse(reading, records)) continue;
+    let time = reading.timestamp.slice(11, 19);
+    let weight = fmt2(correctedScaleGrams(reading, records)/1000);
+    options += `<option value="${esc(reading.id)}">${esc(time)} · ${weight} kg</option>`;
+  }
+  if (!options) return '';
+  return `<label class="scale-edit-link">Add to group
+    <select data-scale-add-to-group="${esc(group.id)}"><option value="">Choose a reading</option>${options}</select>
+  </label>`;
+}
+
+function renderScaleGroupRow(event, group, records, roles, info, readings, links)
 {
   let previous = document.getElementById('scale-group:' + group.group_id);
   let edit_id = g_scale_edit_draft?.date == g_view_date ? g_scale_edit_draft.reading_id : '';
@@ -9822,6 +9841,7 @@ function renderScaleGroupRow(event, group, records, roles, info)
   }
   return h + `<button class="smallbtn" data-a="scale-mean-reference" data-reading="${esc(group.id)}">${is_reference ? 'Clear reference' : 'Set as reference'}</button>
       <button class="smallbtn" data-a="${split ? 'scale-group-join' : 'scale-group-split'}" data-group="${esc(group.group_id)}">${split ? 'Group readings' : 'Split group'}</button>
+      ${renderScaleGroupAdd(group, readings, records, links)}
       </details>
     </div>
   </div>`;
@@ -11777,6 +11797,19 @@ document.addEventListener('focusout', function(ev)
 document.addEventListener('change', function(ev)
 {
   let target = ev.target;
+
+  if (target.dataset.scaleAddToGroup && target.value)
+  {
+    let {records, links, grouping} = massScaleForDate(g_view_date);
+    let group = grouping.visible.find(reading => reading.id == target.dataset.scaleAddToGroup);
+    let reading = grouping.visible.find(reading => reading.id == target.value);
+    if (group?.source != 'bluetooth_average' || group.frozen || reading?.source != 'bluetooth' ||
+        links[reading.id] || scaleReadingInUse(reading, records)) return;
+    appendScaleRecord(g_view_date, 'group:' + reading.id, group.group_id);
+    render();
+    save();
+    return;
+  }
 
   if (target.dataset.scaleEdit && g_scale_edit_draft?.date == g_view_date)
   {
