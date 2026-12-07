@@ -8831,6 +8831,92 @@ function renderMassEventEditRow(event)
   return h;
 }
 
+function renderMassEventRow(event, info)
+{
+  let is_deleted = massEventIsDeleted(event);
+  let primary = '';
+  let detail = '';
+  let extra = massOutText(info);
+  let edit = !is_deleted && g_mass_edit_id == event.id ? renderMassEventEditRow(event) : '';
+  let disabled = !viewDateIsEditable() || is_deleted || event.food_water ? ' disabled' : '';
+  let deleted_class = is_deleted ? ' deleted' : '';
+  let restore_button = '';
+
+  if (is_deleted && viewDateIsEditable() && !event.food_water)
+  {
+    let restore_label = isMassCheckpoint(event) ? 'Restore checkpoint' : 'Restore mass event';
+    restore_button = `<button class="logged-food-remove" data-a="mass-event-restore" data-event="${esc(event.id)}" title="${restore_label}" aria-label="${restore_label}">+</button>`;
+  }
+
+  if (event.event_type == 'water')
+  {
+    primary = '+' + Math.round(Number(event.water_volume_ml) || 0) + ' mL';
+    detail = event.food_water ? event.note : '+' + formatMassKg(waterEventMassKg(event), false);
+  }
+  else if (event.event_type == 'food_mass')
+  {
+    primary = '+' + Math.round((Number(event.mass_in_kg) || 0)*1000) + ' g';
+  }
+  else
+  {
+    primary = formatMassKgPlain(massEventBodyMass(event));
+    if (event.event_type == 'post_meal_weight')
+    {
+      if (info.net_bracket_mass_kg != null) detail = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
+      else if (info.anchor_reset) detail = 'new anchor';
+      else if (info.unpaired) detail = 'unpaired meal · new anchor';
+    }
+    else if (event.event_type == 'checkpoint_weight' && info.anchor_reset)
+    {
+      detail = 'new anchor';
+    }
+  }
+
+  return `<div class="mass-event${deleted_class}" data-mass-event-type="${esc(event.event_type)}">
+    <div class="mass-event-time">${esc(massEventTimeText(event))}
+      <button class="editbtn mass-event-editbtn" data-a="mass-event-edit"
+      data-event="${esc(event.id)}" title="edit mass event"${disabled}>✎
+      </button>
+    </div>
+    <div class="mass-event-main">
+      <div class="mass-event-title">${esc(massEventLabel(event.event_type))}</div>
+      <div class="mass-event-detail">
+        <span class="mass-event-amount${isMassCheckpoint(event) ? ' body-weight-muted' : ''}">${esc(primary)}</span>${detail ? ' · ' + esc(detail) : ''}${extra ? ' · ' + esc(extra) : ''}
+      </div>
+      ${event.note && !event.food_water ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}
+      ${edit}
+    </div>
+    <div class="mass-event-actions">
+      ${restore_button}
+      <button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="${event.food_water ? 'Managed through the food log' : is_deleted ? 'hide deleted mass event' : 'delete mass event'}"${!viewDateIsEditable() || event.food_water ? ' disabled' : ''}>−</button>
+    </div>
+  </div>`;
+}
+
+function renderWaterGroup(events, event_info)
+{
+  let first = events[0];
+  let id = 'water-group:' + first.id;
+  let open = document.getElementById(id)?.open || events.some(event => event.id == g_mass_edit_id);
+  let volume_ml = 0;
+  let rows = '';
+  for (let event of events)
+  {
+    volume_ml += Number(event.water_volume_ml) || 0;
+    rows += renderMassEventRow(event, event_info[event.id] || {});
+  }
+  return `<details class="mass-water-group" id="${esc(id)}"${open ? ' open' : ''}>
+    <summary class="mass-event" data-mass-event-type="water">
+      <span class="mass-event-time">${esc(massEventTimeText(first))}</span>
+      <span class="mass-event-main">
+        <span class="mass-event-title">Water</span>
+        <span class="mass-event-detail"><span class="mass-event-amount">+${Math.round(volume_ml)} mL</span> · <span class="mass-water-group-count">${events.length} entries</span></span>
+      </span>
+    </summary>
+    ${rows}
+  </details>`;
+}
+
 function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydrationMassLedger(g_view_date, scale))
 {
   let events = sortedVisibleMassEvents(g_view_date);
@@ -8885,67 +8971,28 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
       ++rendered_count;
       continue;
     }
-    let info = ledger.event_info[event.id] || {};
-    let is_deleted = massEventIsDeleted(event);
-    let primary = '';
-    let detail = '';
-    let extra = massOutText(info);
-    let edit = !is_deleted && g_mass_edit_id == event.id ? renderMassEventEditRow(event) : '';
-    let disabled = !viewDateIsEditable() || is_deleted || event.food_water ? ' disabled' : '';
-    let deleted_class = is_deleted ? ' deleted' : '';
-    let restore_button = '';
-
-    if (is_deleted && viewDateIsEditable() && !event.food_water)
+    if (event.event_type == 'water' && event.timestamp && !massEventIsDeleted(event))
     {
-      let restore_label = isMassCheckpoint(event) ? 'Restore checkpoint' : 'Restore mass event';
-      restore_button = `<button class="logged-food-remove" data-a="mass-event-restore" data-event="${esc(event.id)}" title="${restore_label}" aria-label="${restore_label}">+</button>`;
+      let end = i + 1;
+      let last_time = massEventMillis(event);
+      for (; end < events.length; ++end)
+      {
+        let next = events[end];
+        if (next.event_type != 'water' || !next.timestamp || massEventIsDeleted(next)) break;
+        let next_time = massEventMillis(next);
+        if (!last_time || !next_time || next_time - last_time > 5*60000) break;
+        last_time = next_time;
+      }
+      if (end > i + 1)
+      {
+        h += renderWaterGroup(events.slice(i, end), ledger.event_info);
+        i = end - 1;
+        ++rendered_count;
+        continue;
+      }
     }
-
+    h += renderMassEventRow(event, ledger.event_info[event.id] || {});
     ++rendered_count;
-
-    if (event.event_type == 'water')
-    {
-      primary = '+' + Math.round(Number(event.water_volume_ml) || 0) + ' mL';
-      detail = event.food_water ? event.note : '+' + formatMassKg(waterEventMassKg(event), false);
-    }
-    else if (event.event_type == 'food_mass')
-    {
-      primary = '+' + Math.round((Number(event.mass_in_kg) || 0)*1000) + ' g';
-    }
-    else
-    {
-      primary = formatMassKgPlain(massEventBodyMass(event));
-      if (event.event_type == 'post_meal_weight')
-      {
-        if (info.net_bracket_mass_kg != null) detail = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
-        else if (info.anchor_reset) detail = 'new anchor';
-        else if (info.unpaired) detail = 'unpaired meal · new anchor';
-      }
-      else if (event.event_type == 'checkpoint_weight' && info.anchor_reset)
-      {
-        detail = 'new anchor';
-      }
-    }
-
-    h += `<div class="mass-event${deleted_class}" data-mass-event-type="${esc(event.event_type)}">
-      <div class="mass-event-time">${esc(massEventTimeText(event))}
-        <button class="editbtn mass-event-editbtn" data-a="mass-event-edit"
-        data-event="${esc(event.id)}" title="edit mass event"${disabled}>✎
-        </button>
-      </div>
-      <div class="mass-event-main">
-        <div class="mass-event-title">${esc(massEventLabel(event.event_type))}</div>
-        <div class="mass-event-detail">
-          <span class="mass-event-amount${isMassCheckpoint(event) ? ' body-weight-muted' : ''}">${esc(primary)}</span>${detail ? ' · ' + esc(detail) : ''}${extra ? ' · ' + esc(extra) : ''}
-        </div>
-        ${event.note && !event.food_water ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}
-        ${edit}
-      </div>
-      <div class="mass-event-actions">
-        ${restore_button}
-        <button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="${event.food_water ? 'Managed through the food log' : is_deleted ? 'hide deleted mass event' : 'delete mass event'}"${!viewDateIsEditable() || event.food_water ? ' disabled' : ''}>−</button>
-      </div>
-    </div>`;
   }
 
   if (!rendered_count && !ledger.totals.pantry_mass_in_kg)

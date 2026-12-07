@@ -332,8 +332,34 @@ def main(chrome):
     rows = [row for row in exportRows(connection) if row['date'] == '2026-12-06']
     assert len(rows) == 1 and rows[0]['reading_count'] == '4' and rows[0]['impedance_ohms'] == '535.0'
     assert sum(row['date'] == '2026-12-06' for row in exportRows(connection, '/api/protein-weigh-ins.csv?raw=1')) == 4
+    assert evaluate(browser, session, '''g_admin_mode = true;
+      for (let [minute, volume] of [['00', 100], ['05', 200], ['10', 300], ['15', 50], ['21', 25]])
+      {
+        g_mass_events[g_view_date].push({
+          id:'water-' + minute, timestamp:g_view_date + 'T09:' + minute, event_type:'water',
+          water_volume_ml:volume, mass_in_kg:volume/1000
+        });
+      }
+      g_mass_events[g_view_date].push({
+        id:'water-boundary', timestamp:g_view_date + 'T09:12', event_type:'checkpoint_weight', body_mass_kg:80
+      });
+      render();
+      let group = document.querySelector('.mass-water-group');
+      if (group.open || group.querySelector('.mass-water-group-count').textContent != '3 entries' ||
+          group.querySelector('.mass-event-amount').textContent != '+600 mL' ||
+          document.querySelectorAll('.mass-water-group').length != 1) throw Error('water group');
+      group.querySelector('summary').click();
+      group.querySelector('[data-a="mass-event-edit"][data-event="water-05"]').click();
+      let volume = document.querySelector('[data-massedit="water_volume"]');
+      volume.value = '250';
+      volume.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('[data-a="mass-event-save"]').click();
+      let updated = document.querySelector('.mass-water-group');
+      updated.open && updated.querySelector('.mass-event-amount').textContent == '+650 mL' &&
+        massSummaryForDate(g_view_date).water_in_ml == 725;''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
     connection.close()
-    print('PASS: rolling and manual weigh-in grouping, checkpoint links, offline backup, and TSV restore')
+    print('PASS: rolling water and weigh-in groups, checkpoint links, offline backup, and TSV restore')
 
 
 if __name__ == '__main__':

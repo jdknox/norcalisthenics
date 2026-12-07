@@ -701,6 +701,10 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .mass-event-title{font-weight:666;font-size:0.8125rem;color:var(--mass-event-color,var(--text))}
 .mass-event-amount{color:var(--mass-event-color,var(--muted))}
 .mass-event-detail{font-family:var(--mono);font-size:0.71875rem;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+.mass-water-group>summary{cursor:pointer}
+.mass-water-group>summary .mass-event-title{display:block}
+.mass-water-group-count::before{content:'▸ '}
+.mass-water-group[open] .mass-water-group-count::before{content:'▾ '}
 .mass-event-actions{grid-area:actions;display:flex;gap:5px;align-items:center;justify-content:flex-end}
 .mass-event-actions .logged-food-remove{width:25px;height:25px}
 .mass-event-edit{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-top:8px}
