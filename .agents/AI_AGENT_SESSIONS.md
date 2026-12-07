@@ -54,6 +54,14 @@ Use `grep -RIlE '/home/knox/prj/tools/workout|workout-recorder|workout_recorder'
   - prompt context: token-size estimate for `~/prj/tools/workout/workout-recorder-procedural.html`
   - transcript status: no matching transcript file was found under `/home/knox/.claude` during the August 21, 2026 search; only the history row appears to remain locally.
 
+- Long Claude session for video sequences, single-leg squat analysis, and the Wii board (October 22 to December 3, 2026):
+  - path: `/home/knox/.claude/projects/-home-knox-prj-tools-workout-src/34a0b667-ae30-4f85-b8a0-1c7446bbc771.jsonl`
+  - session id: `34a0b667-ae30-4f85-b8a0-1c7446bbc771`
+  - Claude title: `Open X file viewer for MuJoCo drag-drop from WSL` (named after its first prompt only; the `/resume` search does not find it by id or by later topics)
+  - resume: `cd ~/prj/tools/workout/src && claude --resume 34a0b667-ae30-4f85-b8a0-1c7446bbc771`
+  - context: MuJoCo/X viewer setup, single-leg squat session readouts and comparisons, the Wii board dashboard, and the `mac_sequences` junctions.
+  - `mac_sequences` junctions (November 26, 2026): `Q:\video\workout\sequences\20261123` and `...\20261125` are directory junctions to the same dates in `Q:\video\workout\mac_sequences`. `20261106`, `20261114`, and `20261120` already existed as real folders in `sequences`, so they were not linked. Both folders contain `.sync` directories, so the sync tool may follow the junctions. Remove a junction with `rmdir`, which leaves the target files intact.
+
 ## Claude notes, pre-git through early git
 
 - Main context: original app design, first MVP, calendar/date handling, ring geometry, and early UI cleanup.
