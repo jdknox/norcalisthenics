@@ -4013,7 +4013,7 @@ function renderScoopEditRow(item)
   return h;
 }
 
-function openScaleEdit(key, context)
+function openScaleEdit(key, context, last_entry)
 {
   let item = findScoopItem(key);
   if (!item) return;
@@ -4022,6 +4022,23 @@ function openScaleEdit(key, context)
   g_scale_context = context || 'standalone';
   g_scale_draft = null;
   resetScaleDraft();
+  if (last_entry)
+  {
+    if (last_entry.grams != null)
+    {
+      g_scale_draft.grams_raw = String(last_entry.grams);
+      recomputeScaleDraft('grams');
+    }
+    else
+    {
+      g_scale_draft.scale = expectedEntryScale(last_entry, item);
+      g_scale_draft.grams_raw = '';
+      g_scale_draft.protein_g = last_entry.protein_g;
+      g_scale_draft.protein_g_raw = last_entry.protein_g == null ? '' : String(last_entry.protein_g);
+      g_scale_draft.kcal = last_entry.kcal;
+      g_scale_draft.kcal_raw = last_entry.kcal == null ? '' : String(last_entry.kcal);
+    }
+  }
   render();
 }
 
@@ -4195,13 +4212,18 @@ function logScaledEntry()
 
   let message = pushLogEntry(g_scale_item_key, isNaN(grams) ? null : grams, isNaN(protein_g) ? null : protein_g, isNaN(kcal) ? null : kcal, d.scale);
 
-  resetScaleDraft();
-  render(true);
+  if (g_scale_context != 'quick-log') resetScaleDraft();
+  render(g_scale_context != 'quick-log');
   if (!g_recipe_draft) save();
   return message;
 }
 
 function renderScalePanel(item)
+{
+  return `<tr class="editrow"><td colspan="6">${renderScaleForm(item)}</td></tr>`;
+}
+
+function renderScaleForm(item)
 {
   let d = g_scale_draft;
   let is_today = g_recipe_draft || viewDateIsEditable();
@@ -4216,8 +4238,7 @@ function renderScalePanel(item)
   let step = (0.5/item.protein_g).toFixed(9);
   step = Math.min(step, (range_max - range_min)/30)
 
-  h += `<tr class="editrow"><td colspan="6">
-    <div class="scalepanel">
+  h += `<div class="scalepanel">
       <label class="scalelab scalelabelrow" id="scale-label">${d.scale.toFixed(2)}× → ${d.grams_raw} g</label>
       <div class="scalerow scalerangerow">
         <input type="range" min="${range_min}" max="${range_max}" step="${step}"
@@ -4278,8 +4299,7 @@ function renderScalePanel(item)
     h += `</div>`;
   }
 
-  h += `</div>
-  </td></tr>`;
+  h += '</div>';
 
   return h;
 }
@@ -11182,10 +11202,121 @@ function renderPantryNutritionSummary(totals)
   </div>${renderBodyCompDayEstimate(totals)}</div>`;
 }
 
+function quickLogFoods()
+{
+  let by_key = Object.create(null);
+  let date = g_view_date;
+  for (let weight = 30; weight > 0; --weight)
+  {
+    let entries = g_log[date] || [];
+    for (let i = entries.length - 1; i >= 0; --i)
+    {
+      let entry = entries[i];
+      if (logEntryIsDeleted(entry) || entry.item_key == 'custom') continue;
+      let ranked = by_key[entry.item_key];
+      if (!ranked)
+      {
+        let item = findScoopItem(entry.item_key);
+        if (!item || itemIsArchived(item)) continue;
+        if (itemTags(item).some(tag => tag.toLowerCase() == 'vitamins')) continue;
+        ranked = {item, last_entry:entry, score:0};
+        by_key[entry.item_key] = ranked;
+      }
+      ranked.score += weight;
+    }
+    date = shiftDateISO(date, -1);
+  }
+  let foods = Object.values(by_key);
+  foods.sort(function compareQuickLogScore(a, b)
+  {
+    return b.score - a.score;
+  });
+  return foods.slice(0, 8);
+}
+
+const QUICK_LOG_ICON_OVERRIDES =
+{
+  mvziuowq49inpp:'🥕', // Carrot protein
+  mwohy39tmc6zsc:'🎃', // Squash bowl
+  mwtiahayhjs7hr:'🍪', // Galettes biscuit
+  mw8d4n5iwo6qr8:'🥤', // Kvas barley protein
+  mx40am68s17hty:'☕' // Gingerbread Latte
+};
+
+function quickLogIcon(item)
+{
+  if (Object.hasOwn(QUICK_LOG_ICON_OVERRIDES, item.key)) return QUICK_LOG_ICON_OVERRIDES[item.key];
+
+  let name = item.name;
+  if (/\b(?:coffee|espresso|latte|cappuccino|tea)\b/i.test(name)) return '☕';
+  if (/\beggs?\b/i.test(name)) return '🥚';
+  if (/salmon|tuna|sardine|fish|barramundi|trout/i.test(name)) return '🐟';
+  if (/chicken|turkey/i.test(name)) return '🍗';
+  if (/skyr|yogurt|yoghurt|kefir|milk|whey/i.test(name)) return '🥛';
+  if (/bread|tortilla|toast|bagel/i.test(name)) return '🍞';
+  if (/\brice\b/i.test(name)) return '🍚';
+  if (/\b(?:oats?|oatmeal|granola|barley|cereal)\b/i.test(name)) return '🥣';
+  if (/\b(?:orange|mandarin|tangerine|clementine|grapefruit)s?\b/i.test(name)) return '🍊';
+  if (/\b(?:lemon|lime)s?\b/i.test(name)) return '🍋';
+  if (/carrot/i.test(name)) return '🥕';
+  if (/banana/i.test(name)) return '🍌';
+  if (/\bapple/i.test(name)) return '🍎';
+  if (/\bpears?\b/i.test(name)) return '🍐';
+  if (/\b(?:peach(?:es)?|nectarines?)\b/i.test(name)) return '🍑';
+  if (/\bgrapes?\b/i.test(name)) return '🍇';
+  if (/\bmango(?:es|s)?\b/i.test(name)) return '🥭';
+  if (/pineapple/i.test(name)) return '🍍';
+  if (/watermelon/i.test(name)) return '🍉';
+  if (/strawberr(?:y|ies)/i.test(name)) return '🍓';
+  if (/berr(?:y|ies)/i.test(name)) return '🫐';
+  if (/avocado/i.test(name)) return '🥑';
+  if (/broccoli/i.test(name)) return '🥦';
+  if (/tomato/i.test(name)) return '🍅';
+  if (/eggplant|aubergine/i.test(name)) return '🍆';
+  if (/potato/i.test(name)) return '🥔';
+  if (/cashew|almond|peanut|walnut|nut butter/i.test(name)) return '🥜';
+  if (/bean|edamame|lentil|chickpea/i.test(name)) return '🫘';
+  if (/cheese/i.test(name)) return '🧀';
+  if (/\b(?:cookies?|biscuits?|galettes?)\b/i.test(name)) return '🍪';
+  if (/chocolate|cocoa/i.test(name)) return '🍫';
+  if (/\b(?:pasta|spaghetti|noodles?)\b/i.test(name)) return '🍝';
+  if (/\b(?:soup|broth|stew)\b/i.test(name)) return '🍲';
+  return '🍽️';
+}
+
+function renderQuickLog()
+{
+  if (!viewDateIsEditable() || g_recipe_draft) return '';
+  let foods = quickLogFoods();
+  if (!foods.length) return '';
+  let h = '<section class="quick-log" aria-labelledby="quick-log-title"><h2 id="quick-log-title">Quick log</h2><div class="quick-log-foods">';
+  for (let food of foods)
+  {
+    let {item, last_entry} = food;
+    let selected = g_scale_context == 'quick-log' && g_scale_item_key == item.key;
+    let amount = last_entry.grams == null ? '' : String(last_entry.grams) + ' g';
+    let detail = [item.brand, amount].filter(Boolean).join(' · ');
+    h += `<button type="button" class="quick-log-food" data-a="quick-log-open" data-key="${esc(item.key)}" aria-expanded="${selected}">
+      <span class="quick-log-icon" aria-hidden="true">${quickLogIcon(item)}</span>
+      <span class="quick-log-label">${esc(item.name)}${detail ? `<small>${esc(detail)}</small>` : ''}</span>
+    </button>`;
+  }
+  h += '</div>';
+  if (g_scale_context == 'quick-log' && g_scale_draft)
+  {
+    let item = findScoopItem(g_scale_item_key);
+    if (item)
+      h += `<div class="quick-log-editor"><h3 id="quick-log-editor-title" tabindex="-1">${esc(item.name)}</h3>${renderScaleForm(item)}</div>`;
+  }
+  return h + '</section>';
+}
+
 function renderScoopSection()
 {
   let h = renderPantryDaySummary();
   let is_editable = viewDateIsEditable();
+
+  h += renderQuickLog();
 
   h+= `<div class="btnrow2">
     <button class="smallbtn" data-a="scoop-add-item-open">+ add pantry item</button>
@@ -12311,6 +12442,19 @@ document.addEventListener('click', function(ev)
 
     case 'scoop-scale-open':
       openScaleEdit(target.dataset.key, target.dataset.context);
+      return;
+
+    case 'quick-log-open':
+      if (!viewDateIsEditable() || g_recipe_draft) return;
+      let food = quickLogFoods().find(function matchesQuickLogFood(food)
+      {
+        return food.item.key == target.dataset.key;
+      });
+      if (!food) return;
+      openScaleEdit(food.item.key, 'quick-log', food.last_entry);
+      let title = document.getElementById('quick-log-editor-title');
+      title.focus({preventScroll:true});
+      scrollBelowTabs(title);
       return;
 
     case 'scoop-scale-close':

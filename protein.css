@@ -250,6 +250,15 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .datejumpbtn[data-dir="back"]::before{content:'‹';font-size:1em;margin-left:-5px}
 .datejumpbtn[data-dir="fwd"]::after  {content:'›';font-size:1em;margin-right:-5px}
 .tagfilterbar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.quick-log{margin:0 0 14px}
+.quick-log h2,.quick-log h3{margin:0 0 6px;font-size:0.875rem;color:var(--search-hi)}
+.quick-log-foods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:6px}
+.quick-log-food{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.quick-log-food:hover,.quick-log-food[aria-expanded="true"]{border-color:var(--search-hi)}
+.quick-log-icon{flex:none;font-size:1rem}
+.quick-log-label{min-width:0;overflow-wrap:anywhere;font-size:0.8125rem;line-height:1.2}
+.quick-log-label small{display:block;margin-top:3px;color:var(--muted);font-size:0.6875rem}
+.quick-log-editor{margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
 .scoopsearch{display:flex;align-items:center;gap:6px;margin:0 0 10px}
 .scoopsearch input {
   width: 100%;
