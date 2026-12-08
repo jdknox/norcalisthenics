@@ -8967,6 +8967,7 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
   h += `<div class="mass-log" id="mass-event-log">
     <div class="mass-section-head">event log</div>`;
   h += renderEvacuationControls(grouping.visible, records, selecting);
+  if (!selecting) h += renderScaleGroupSelection(scale);
   h += `<div class="mass-event">
       <div class="mass-event-main">
         <div class="mass-event-title">Pantry mass excluding water</div>
@@ -9034,7 +9035,8 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
   for (let date in g_mass_events)
   {
     let records = scaleRecordsForDate(date);
-    if (massEventsForDate(date).length || savedEvacuationResult(records) || scaleReference(records)?.source == 'bluetooth_average')
+    if (massEventsForDate(date).length || savedEvacuationResult(records) || scaleReference(records)?.source == 'bluetooth_average' ||
+        Object.keys(records).some(key => key.startsWith('group:')))
       dates[date] = true;
   }
   for (let date in g_log)
@@ -9842,14 +9844,51 @@ function renderEvacuationPicks(reading, roles)
   return h;
 }
 
+function standaloneScaleReadings(readings, records, links)
+{
+  let candidates = [];
+  for (let reading of readings)
+  {
+    if (reading.source == 'bluetooth' && !links[reading.id] && !scaleReadingInUse(reading, records))
+      candidates.push(reading);
+  }
+  return candidates.sort(compareScaleReadingTimes);
+}
+
+function renderScaleGroupSelection(scale)
+{
+  let {grouping, records, links} = scale;
+  let candidates = standaloneScaleReadings(grouping.visible, records, links);
+  if (candidates.length < 2) return '';
+  let previous = document.getElementById('scale-group-selection');
+  let open = previous?.dataset.date == g_view_date && previous.open;
+  let checked = new Set();
+  if (open)
+  {
+    for (let input of previous.querySelectorAll('input:checked')) checked.add(input.value);
+  }
+  let h = `<details id="scale-group-selection" class="scale-group-details scale-group-selection" data-date="${esc(g_view_date)}"${open ? ' open' : ''}>
+    <summary class="mass-event-detail">Select readings to group</summary>`;
+  let selected = 0;
+  for (let reading of candidates)
+  {
+    let is_checked = checked.has(reading.id);
+    if (is_checked) ++selected;
+    let time = esc(reading.timestamp.slice(11, 19));
+    let weight = fmt2(correctedScaleGrams(reading, records)/1000);
+    h += `<label><input type="checkbox" data-scale-group-pick value="${esc(reading.id)}"${is_checked ? ' checked' : ''}>
+      <span>${time} · ${weight} kg${renderScaleImpedance(reading.impedance_ohms)}</span></label>`;
+  }
+  return h + `<button type="button" class="smallbtn" data-a="scale-group-create"${selected < 2 ? ' disabled' : ''}>Group selected readings</button></details>`;
+}
+
 function renderScaleGroupAdd(group, readings, records, links)
 {
   if (group.frozen) return '';
   let options = '';
-  let candidates = readings.slice().sort(compareScaleReadingTimes);
+  let candidates = standaloneScaleReadings(readings, records, links);
   for (let reading of candidates)
   {
-    if (reading.source != 'bluetooth' || links[reading.id] || scaleReadingInUse(reading, records)) continue;
     let time = reading.timestamp.slice(11, 19);
     let weight = fmt2(correctedScaleGrams(reading, records)/1000);
     options += `<option value="${esc(reading.id)}">${esc(time)} · ${weight} kg</option>`;
@@ -11976,6 +12015,13 @@ document.addEventListener('change', function(ev)
 {
   let target = ev.target;
 
+  if (target.hasAttribute('data-scale-group-pick'))
+  {
+    let selection = target.closest('#scale-group-selection');
+    selection.querySelector('[data-a="scale-group-create"]').disabled = selection.querySelectorAll('input:checked').length < 2;
+    return;
+  }
+
   if (target.dataset.scaleAddToGroup && target.value)
   {
     let {records, links, grouping} = massScaleForDate(g_view_date);
@@ -12595,6 +12641,23 @@ document.addEventListener('click', function(ev)
       render();
       save();
       return;
+
+    case 'scale-group-create':
+    {
+      let selection = target.closest('#scale-group-selection');
+      let checked = new Set();
+      for (let input of selection.querySelectorAll('input:checked')) checked.add(input.value);
+      let {grouping, records, links} = massScaleForDate(g_view_date);
+      let readings = standaloneScaleReadings(grouping.visible, records, links);
+      let selected = readings.filter(reading => checked.has(reading.id));
+      if (selected.length < 2) return;
+      let group_id = 'manual-group:' + uid();
+      for (let reading of selected) appendScaleRecord(g_view_date, 'group:' + reading.id, group_id);
+      selection.open = false;
+      render();
+      save();
+      return;
+    }
 
     case 'scale-group-split':
     case 'scale-group-join':

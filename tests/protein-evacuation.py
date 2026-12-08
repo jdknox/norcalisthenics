@@ -358,6 +358,34 @@ def main(chrome):
       updated.open && updated.querySelector('.mass-event-amount').textContent == '+650 mL' &&
         massSummaryForDate(g_view_date).water_in_ml == 725;''')
     waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    handle = open(primary_path, 'a', encoding='utf-8')
+    handle.write(
+        '1796563107,2026-12-06T13:18:27-06:00,79.340,529\n'
+        '1796563111,2026-12-06T13:18:31-06:00,79.330,530\n'
+        '1796563220,2026-12-06T13:20:20-06:00,78.580,525\n'
+        '1796563221,2026-12-06T13:20:21-06:00,78.570,530\n'
+    )
+    handle.close()
+    evaluate(browser, session, 'refreshBluetoothWeighIns()')
+    waitFor(browser, session, 'document.querySelectorAll("[data-scale-group-pick]").length == 4')
+    for remaining in (2, 0):
+        assert evaluate(browser, session, f'''(() =>
+        {{
+          let selector = document.getElementById('scale-group-selection');
+          selector.querySelector('summary').click();
+          let picks = selector.querySelectorAll('input');
+          let button = selector.querySelector('button');
+          picks[0].click();
+          if (!button.disabled) return false;
+          picks[1].click();
+          button.click();
+          return document.querySelectorAll('[data-scale-group-pick]').length == {remaining};
+        }})()''')
+        waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    afternoon = [row for row in exportRows(connection)
+                 if row['date'] == '2026-12-06' and row['timestamp'][11:13] == '13']
+    assert len(afternoon) == 2
+    assert all(row['source'] == 'bluetooth_average' and row['reading_count'] == '2' for row in afternoon)
     connection.close()
     print('PASS: rolling water and weigh-in groups, checkpoint links, offline backup, and TSV restore')
 
