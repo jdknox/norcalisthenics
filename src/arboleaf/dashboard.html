@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111817">
+    <title>Kitchen scale</title>
+    <style>
+        :root { color-scheme: dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #eef3ef; background: #111817; font-synthesis: none; }
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #111817; }
+        main { max-width: 720px; margin: auto; padding: 0 16px 60px; }
+        header { height: 72px; display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid #2b3632; }
+        .brand { font-size: 15px; font-weight: 750; letter-spacing: .08em; white-space: nowrap; }
+        .brand-mark { color: #c9f785; margin-right: 10px; font-size: 24px; vertical-align: middle; }
+        .connection { display: flex; align-items: center; gap: 8px; color: #abb9b1; font-size: 12px; }
+        .connection::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #738078; }
+        .connection.connected::before { background: #c9f785; box-shadow: 0 0 12px #c9f744; }
+        .controls { display: flex; align-items: center; gap: 14px; height: 34px; margin-top: 24px; }
+        .connection-button { min-width: 104px; padding: 7px 14px; border: 1px solid #3a4a42; border-radius: 6px; background: #19221e; color: #eef3ef; font: inherit; font-size: 13px; cursor: pointer; }
+        .connection-button:hover { border-color: #c9f785; }
+        .connection-button:disabled { opacity: .45; cursor: default; }
+        .control-message { color: #ffc2ae; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .timeout-setting { display: flex; align-items: center; gap: 6px; color: #85968d; font-size: 12px; white-space: nowrap; }
+        .timeout-setting select { padding: 5px 6px; border: 1px solid #3a4a42; border-radius: 6px; background: #19221e; color: #eef3ef; font: inherit; font-size: 13px; }
+        .debug-switch { display: flex; align-items: center; gap: 6px; color: #85968d; font-size: 12px; cursor: pointer; }
+        /* Every box below has a fixed size so nothing moves when the weight or flags change. */
+        .current { container-type: inline-size; margin-top: 48px; }
+        .reading { display: flex; align-items: baseline; font-size: min(128px, 15cqi); white-space: nowrap; font-weight: 600; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+        .reading.stale .main-value { color: #738078; }
+        .main-value { display: inline-block; width: 6ch; text-align: right; }
+        .unit { font-size: .3em; color: #85968d; margin-left: .15em; letter-spacing: 0; }
+        .live-reading { margin-left: .5em; font-size: .4em; font-weight: 500; color: #85968d; }
+        .live-value { display: inline-block; width: 6ch; text-align: right; }
+        .live-unit { font-size: .6em; margin-left: .15em; letter-spacing: 0; }
+        .detail { height: 20px; margin-top: 8px; color: #9aaba0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .flags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; font-size: 12px; }
+        .flag { padding: 3px 9px; border: 1px solid #2b3632; border-radius: 999px; color: #5f6d66; }
+        .flag.on { border-color: #c9f785; color: #c9f785; }
+        /* Two fixed lines so it can wrap on phones without moving anything below it. */
+        .raw-bytes { height: 32px; margin-top: 10px; line-height: 16px; overflow: hidden; color: #85968d; font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; font-size: 12px; }
+        .live ol { list-style: none; margin: 0; padding: 0; height: calc(24*18px); font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; font-size: 12px; color: #9aaba0; }
+        .live li { display: grid; grid-template-columns: 10ch 9ch 2ch 5ch; gap: 8px; height: 18px; line-height: 18px; }
+        .live li .value { text-align: right; }
+        .live li.unstable { color: #6f7d76; }
+        .live li:first-child { color: #eef3ef; }
+        .live.stale ol { opacity: .45; }
+        h2 { margin: 40px 0 10px; color: #abb9b1; font-size: 11px; font-weight: 600; letter-spacing: .17em; }
+        table { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-numeric: tabular-nums; }
+        td { padding: 8px 0; border-bottom: 1px solid #222c28; color: #c8d3cc; }
+        td.grams { text-align: right; color: #eef3ef; }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <span class="brand"><span class="brand-mark">◆</span>KITCHEN SCALE</span>
+        <span id="connection" class="connection">Starting</span>
+    </header>
+    <div class="current">
+        <div id="reading" class="reading stale">
+            <span id="grams" class="main-value">--</span><span class="unit">g</span>
+            <span class="live-reading" title="Latest frame, stable or not"><span id="live-value" class="live-value">--</span><span id="live-unit" class="live-unit">g</span></span>
+        </div>
+        <div id="detail" class="detail"></div>
+        <div id="flags" class="flags"></div>
+        <div id="raw-bytes" class="raw-bytes"></div>
+        <div class="controls">
+            <button id="connection-button" class="connection-button" type="button" disabled>Disconnect</button>
+            <label class="timeout-setting">Auto-off
+                <select id="timeout">
+                    <option value="120">2 min</option>
+                    <option value="210">3.5 min</option>
+                    <option value="300">5 min</option>
+                    <option value="600">10 min</option>
+                    <option value="1200">20 min</option>
+                    <option value="1800">30 min</option>
+                    <!-- Not in the app: 30 min, resent every minute by the Pi so the scale stays on. -->
+                    <option value="always">Always on</option>
+                </select>
+            </label>
+            <label class="debug-switch"><input id="debug" type="checkbox">Debug</label>
+            <span id="control-message" class="control-message"></span>
+        </div>
+    </div>
+    <section id="live" class="live stale" hidden>
+        <h2>LIVE FRAMES</h2>
+        <ol id="live-values"></ol>
+    </section>
+    <h2>RECENT CHANGES</h2>
+    <table><tbody id="history"></tbody></table>
+</main>
+<script>
+const POLL_MS = 250;
+// Byte 8 of a weight frame: [bit, chip label, live column code]. Bits 5-7 show only in the hex.
+const FLAG_BITS = [
+    [0x08, 'Stable', 'S'],
+    [0x01, 'Tare', 'T'],
+    [0x02, 'Negative', 'N'],
+    [0x04, 'Bit 2 (overload?)', '?'],
+    [0x10, 'Under 1 kg', 'k'],
+];
+
+function formatHex(byte)
+{
+    return byte.toString(16).toUpperCase().padStart(2, '0');
+}
+
+function flagCodes(flags)
+{
+    let codes = '';
+    for (let index = 0; index < FLAG_BITS.length; index += 1)
+    {
+        if (flags & FLAG_BITS[index][0])
+        {
+            codes += FLAG_BITS[index][2];
+        }
+    }
+    return codes;
+}
+
+function formatMinutes(seconds)
+{
+    if (seconds >= 3600)
+    {
+        return (seconds/3600).toFixed(1) + ' h';
+    }
+    return String(seconds/60) + ' min';
+}
+
+function formatReading(reading)
+{
+    let text = formatGrams(reading.value);
+    if (reading.unit != 'g')
+    {
+        text += ' ' + reading.unit;
+    }
+    return text;
+}
+
+function renderFlags(live_values)
+{
+    let flags_box = document.getElementById('flags');
+    let raw_box = document.getElementById('raw-bytes');
+    flags_box.textContent = '';
+    // Chips are always drawn (all off before the first frame) so the layout never jumps.
+    let flags = 0;
+    if (live_values.length > 0)
+    {
+        flags = live_values[live_values.length - 1].flags;
+    }
+    for (let index = 0; index < FLAG_BITS.length; index += 1)
+    {
+        let chip = document.createElement('span');
+        chip.className = (flags & FLAG_BITS[index][0]) ? 'flag on' : 'flag';
+        chip.textContent = FLAG_BITS[index][1];
+        flags_box.appendChild(chip);
+    }
+    if (live_values.length == 0)
+    {
+        raw_box.textContent = 'flags -- · format --';
+        return;
+    }
+    let reading = live_values[live_values.length - 1];
+    let format_name = (reading.format & 0x40) ? 'tenths' : 'whole';
+    raw_box.textContent = 'flags ' + formatHex(reading.flags) + ' · format ' + formatHex(reading.format) +
+        ' (' + format_name + ') · unit ' + reading.unit + ' · scale auto-off ' + formatMinutes(reading.timeout_seconds);
+}
+
+function formatGrams(grams)
+{
+    if (grams == Math.round(grams))
+    {
+        return String(grams);
+    }
+    return grams.toFixed(1);
+}
+
+// Always 24-hour HH:MM:SS; toTimeString has a fixed format, unlike the locale-dependent toLocaleTimeString.
+function formatClock(seconds)
+{
+    let date = new Date(seconds*1000);
+    return date.toTimeString().slice(0, 8);
+}
+
+function renderHistory(history)
+{
+    let body = document.getElementById('history');
+    body.textContent = '';
+    for (let index = history.length - 1; index >= 0; index -= 1)
+    {
+        let row = document.createElement('tr');
+        let time_cell = document.createElement('td');
+        let grams_cell = document.createElement('td');
+        time_cell.textContent = formatClock(history[index][0]);
+        grams_cell.className = 'grams';
+        grams_cell.textContent = formatGrams(history[index][1]) + ' g';
+        row.appendChild(time_cell);
+        row.appendChild(grams_cell);
+        body.appendChild(row);
+    }
+}
+
+function formatLiveClock(seconds)
+{
+    let tenths = Math.floor((seconds % 1)*10);
+    return formatClock(seconds) + '.' + tenths;
+}
+
+function renderLive(live_values, current)
+{
+    let list = document.getElementById('live-values');
+    list.textContent = '';
+    for (let index = live_values.length - 1; index >= 0; index -= 1)
+    {
+        let reading = live_values[index];
+        let item = document.createElement('li');
+        let time_text = document.createElement('span');
+        let value_text = document.createElement('span');
+        let hex_text = document.createElement('span');
+        let code_text = document.createElement('span');
+        time_text.textContent = formatLiveClock(reading.time);
+        value_text.className = 'value';
+        value_text.textContent = formatReading(reading);
+        hex_text.textContent = formatHex(reading.flags);
+        code_text.textContent = flagCodes(reading.flags);
+        item.className = (reading.flags & 0x08) ? '' : 'unstable';
+        item.appendChild(time_text);
+        item.appendChild(value_text);
+        item.appendChild(hex_text);
+        item.appendChild(code_text);
+        list.appendChild(item);
+    }
+    document.getElementById('live').className = current ? 'live' : 'live stale';
+}
+
+function renderStatus(state)
+{
+    let current = state.live && state.connected;
+    let label = 'Scale off';
+    if (!state.live)
+    {
+        label = 'Logger stopped';
+    }
+    else if (state.held)
+    {
+        label = 'Released for phone';
+    }
+    else if (state.connected)
+    {
+        label = 'Connected';
+    }
+    let connection = document.getElementById('connection');
+    connection.textContent = label;
+    connection.className = current ? 'connection connected' : 'connection';
+
+    let grams_text = '--';
+    if (state.grams != null)
+    {
+        grams_text = formatGrams(state.grams);
+    }
+    document.getElementById('grams').textContent = grams_text;
+    document.getElementById('reading').className = current ? 'reading' : 'reading stale';
+
+    let live_text = '--';
+    let live_unit = 'g';
+    if (current && state.live_values.length > 0)
+    {
+        let latest = state.live_values[state.live_values.length - 1];
+        live_text = formatGrams(latest.value);
+        live_unit = latest.unit;
+    }
+    document.getElementById('live-value').textContent = live_text;
+    document.getElementById('live-unit').textContent = live_unit;
+
+    let detail = '';
+    if (!current && state.sample_time != null)
+    {
+        detail = 'Last reading at ' + formatClock(state.sample_time) + '. ';
+    }
+    // While released, the header says so and any old connect error is stale.
+    if (!state.held && !state.connected && state.error)
+    {
+        detail += state.error;
+    }
+    document.getElementById('detail').textContent = detail;
+    renderControl(state);
+    renderLive(state.live_values, current);
+    renderFlags(state.live_values);
+    renderHistory(state.history);
+}
+
+function renderUnreachable()
+{
+    let connection = document.getElementById('connection');
+    connection.textContent = 'Pi unreachable';
+    connection.className = 'connection';
+    document.getElementById('reading').className = 'reading stale';
+}
+
+function pollStatus()
+{
+    let request = new XMLHttpRequest();
+    request.open('GET', '/api/status');
+    request.timeout = 2000;
+    request.onload = function ()
+    {
+        if (request.status == 200)
+        {
+            renderStatus(JSON.parse(request.responseText));
+        }
+        else
+        {
+            renderUnreachable();
+        }
+        window.setTimeout(pollStatus, POLL_MS);
+    };
+    request.onerror = function ()
+    {
+        renderUnreachable();
+        window.setTimeout(pollStatus, 1000);
+    };
+    request.ontimeout = request.onerror;
+    request.send();
+}
+
+let connect_wanted = true;
+let control_pending = false;
+
+function renderControl(state)
+{
+    connect_wanted = state.connect_wanted;
+    let button = document.getElementById('connection-button');
+    button.textContent = connect_wanted ? 'Disconnect' : 'Connect';
+    button.disabled = !state.live || control_pending;
+
+    // Leave the dropdown alone while it is open or a change is in flight.
+    let select = document.getElementById('timeout');
+    if (!timeout_pending && document.activeElement != select)
+    {
+        select.value = state.keep_alive ? 'always' : String(state.timeout_seconds);
+    }
+}
+
+let timeout_pending = false;
+
+function sendTimeout()
+{
+    let select = document.getElementById('timeout');
+    let message = document.getElementById('control-message');
+    timeout_pending = true;
+    message.textContent = '';
+    let request = new XMLHttpRequest();
+    request.open('POST', '/api/timeout');
+    request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+    request.setRequestHeader('Content-Type', 'application/json');
+    request.timeout = 3000;
+    request.onload = function ()
+    {
+        timeout_pending = false;
+        select.blur();
+        if (request.status != 202)
+        {
+            message.textContent = 'Request failed: ' + request.status + ' ' + request.responseText;
+        }
+    };
+    request.onerror = function ()
+    {
+        timeout_pending = false;
+        message.textContent = 'Request failed: Pi unreachable';
+    };
+    request.ontimeout = request.onerror;
+    let body =
+    {
+        seconds: 1800,
+        keep_alive: true,
+    };
+    if (select.value != 'always')
+    {
+        body.seconds = Number(select.value);
+        body.keep_alive = false;
+    }
+    request.send(JSON.stringify(body));
+}
+
+document.getElementById('timeout').addEventListener('change', sendTimeout);
+
+function sendConnection()
+{
+    let button = document.getElementById('connection-button');
+    let message = document.getElementById('control-message');
+    control_pending = true;
+    button.disabled = true;
+    message.textContent = '';
+    let request = new XMLHttpRequest();
+    request.open('POST', connect_wanted ? '/api/disconnect' : '/api/connect');
+    request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+    request.timeout = 3000;
+    request.onload = function ()
+    {
+        control_pending = false;
+        if (request.status != 202)
+        {
+            message.textContent = 'Request failed: ' + request.status + ' ' + request.responseText;
+        }
+    };
+    request.onerror = function ()
+    {
+        control_pending = false;
+        message.textContent = 'Request failed: Pi unreachable';
+    };
+    request.ontimeout = request.onerror;
+    request.send();
+}
+
+document.getElementById('connection-button').addEventListener('click', sendConnection);
+
+const DEBUG_KEY = 'arboleaf-debug';
+
+function applyDebug(enabled)
+{
+    document.getElementById('live').hidden = !enabled;
+}
+
+function setupDebugSwitch()
+{
+    let toggle = document.getElementById('debug');
+    toggle.checked = localStorage.getItem(DEBUG_KEY) == 'on';
+    applyDebug(toggle.checked);
+    toggle.addEventListener('change', function ()
+    {
+        localStorage.setItem(DEBUG_KEY, toggle.checked ? 'on' : 'off');
+        applyDebug(toggle.checked);
+    });
+}
+
+setupDebugSwitch();
+renderFlags([]);
+pollStatus();
+</script>
+</body>
+</html>
