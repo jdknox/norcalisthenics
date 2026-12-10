@@ -6,11 +6,16 @@ import sys
 import time
 from datetime import datetime, timezone
 
+from bleak.backends.scanner import get_platform_scanner_backend_type
 from etekcity_esf551_ble import IMPEDANCE_KEY, WEIGHT_KEY, ESF551Scale, WeightUnit
 
 
 HOUSEHOLD_MAX_KG = 71
 CSV_HEADER = ['unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms']
+# The Pi's kernel (6.1) pauses the scan to open any LE connection and doesn't resume it while that
+# connection stays up (e.g. the kitchen scale logger's), so restart the scan when it goes silent.
+STALLED_SCAN_SECONDS = 60
+SCAN_CHECK_SECONDS = 10
 
 
 async def main(scale_address, csv_path):
@@ -52,12 +57,31 @@ async def main(scale_address, csv_path):
         csv_file.flush()
         print(*row, sep=',', flush=True)
 
-    # The BLE library keeps scanning and connects when the scale advertises.
-    scale = ESF551Scale(scale_address, recordMeasurement)
+    last_advertisement_time = time.monotonic()
+
+    def noteAdvertisement(device, advertisement_data):
+        nonlocal last_advertisement_time
+        last_advertisement_time = time.monotonic()
+
+    # The BLE library keeps scanning and connects when the scale advertises. Our own scanner
+    # backend also sees every other device's advertisements, which shows the scan is alive.
+    PlatformScanner, _ = get_platform_scanner_backend_type()
+    scanner = PlatformScanner(noteAdvertisement, None, 'active', bluez={})
+    scale = ESF551Scale(scale_address, recordMeasurement, bleak_scanner_backend=scanner)
     scale.display_unit = WeightUnit.KG
     await scale.async_start()
     print(f'Listening for {scale_address}, writing scale CSVs alongside {csv_path}', flush=True)
-    await quit_event.wait()
+    while not quit_event.is_set():
+        try:
+            await asyncio.wait_for(quit_event.wait(), SCAN_CHECK_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+        silent_seconds = time.monotonic() - last_advertisement_time
+        if not quit_event.is_set() and silent_seconds > STALLED_SCAN_SECONDS:
+            print(f'No advertisements for {silent_seconds:.0f} s, restarting the scan', flush=True)
+            await scale.async_stop()
+            await scale.async_start()
+            last_advertisement_time = time.monotonic()
     await scale.async_stop()
     for csv_file, _ in outputs.values():
         csv_file.close()
