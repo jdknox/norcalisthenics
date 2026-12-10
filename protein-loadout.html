@@ -5365,67 +5365,6 @@ function buildBodyweightKcalCSV()
   return lines.join('\n') + '\n';
 }
 
-function loggedNutrientAmount(item_key, grams, ingredients, field)
-{
-  if (ingredients && ingredients.length)
-  {
-    let total = 0;
-    for (let child of ingredients)
-    {
-      let amount = loggedNutrientAmount(child.item_key, child.grams, child.ingredients, field);
-      if (amount == null) return null;
-      total += amount;
-    }
-    return total;
-  }
-
-  let mass = nonnegativePantryNumber(grams);
-  if (mass == null) return null;
-  if (mass == 0) return 0;
-  let item = findScoopItem(item_key);
-  if (!item) return null;
-  let density = nonnegativePantryNumber(item[field]);
-  if (density == null) return null;
-  return density*(mass/100);
-}
-
-function buildPantryNutritionCSV()
-{
-  let lines = ['date,entry_id,item_key,name,grams,sodium_mg,carbohydrate_g,fat_g,estimate_basis'];
-  for (let date of Object.keys(g_log).sort())
-  {
-    for (let entry of g_log[date])
-    {
-      if (logEntryIsDeleted(entry)) continue;
-      let snapshot = entry.recipe_snapshot;
-      let label = snapshot ? snapshot.name : diaryEntryLabel(entry);
-      let grams = nonnegativePantryNumber(entry.grams);
-      let item = findScoopItem(entry.item_key);
-      let basis = item ? 'pantry_item' : '';
-      if (snapshot?.ingredients?.length) basis = 'logged_ingredients';
-      else if (!snapshot && item && Array.isArray(item.ingredients))
-      {
-        basis = 'current_recipe';
-        if (grams != null && item.yield_g > 0)
-        {
-          let result = makeRecipeLogSnapshot(item, grams, entry.protein_g, entry.kcal, grams/item.yield_g);
-          if (!result.error) snapshot = result.snapshot;
-        }
-      }
-
-      let cells = [date, entry.id, entry.item_key, label, grams];
-      for (let nutrient of PANTRY_NUTRIENTS)
-      {
-        let amount = loggedNutrientAmount(entry.item_key, grams, snapshot?.ingredients, nutrient.key);
-        cells.push(Number.isFinite(amount) ? Number(amount.toPrecision(12)) : '');
-      }
-      cells.push(basis);
-      lines.push(cells.map(csvCell).join(','));
-    }
-  }
-  return lines.join('\n') + '\n';
-}
-
 function buildCurrentExportText()
 {
   switch (g_export_fmt)
@@ -5436,7 +5375,6 @@ function buildCurrentExportText()
       return result.ok ? result.text : 'Cannot export TSV:\n' + result.error;
     }
     case 'bodyweight_kcal_csv': return buildBodyweightKcalCSV();
-    case 'pantry_nutrition_csv': return buildPantryNutritionCSV();
   }
 
   return buildDiaryText();
@@ -11613,7 +11551,6 @@ function renderScoopSection()
     let diary_on = g_export_fmt == 'diary' ? ' on' : '';
     let tsv_on = g_export_fmt == 'tsv' ? ' on' : '';
     let bodyweight_kcal_csv_on = g_export_fmt == 'bodyweight_kcal_csv' ? ' on' : '';
-    let pantry_nutrition_csv_on = g_export_fmt == 'pantry_nutrition_csv' ? ' on' : '';
     let export_text = esc(buildCurrentExportText());
     let copy_status = g_copy_status ? `<span class="fetchstatus" style="padding:6px 0 0">${esc(g_copy_status)}</span>` : '';
 
@@ -11621,11 +11558,9 @@ function renderScoopSection()
       <div class="exp-tabs">
         <button class="smallbtn${diary_on}" data-a="export-fmt" data-f="diary">diary (text)</button>
         <button class="smallbtn${bodyweight_kcal_csv_on}" data-a="export-fmt" data-f="bodyweight_kcal_csv">bodymass/kcal (csv)</button>
-        <button class="smallbtn${pantry_nutrition_csv_on}" data-a="export-fmt" data-f="pantry_nutrition_csv">pantry nutrition (csv)</button>
         <button class="smallbtn${tsv_on}" data-a="export-fmt" data-f="tsv">full backup (tsv)</button>
       </div>
       ${tsv_on ? `<div class="hint" id="scale-backup-status" role="status">${esc(scaleBackupStatus())}</div>` : ''}
-      ${pantry_nutrition_csv_on ? '<div class="hint">Estimates use current pantry nutrition. Older recipe logs without saved ingredients use the current recipe. Blank means unknown.</div>' : ''}
       <textarea class="exp-out" readonly spellcheck="false">${export_text}</textarea>
       <div class="btnrow2">
         <button class="smallbtn" data-a="export-copy"${tsv_on && g_scale_backup_pending ? ' disabled' : ''}>copy</button>
@@ -12958,7 +12893,6 @@ document.addEventListener('click', function(ev)
         downloadText('protein-loadout-export-' + todayISO() + '.tsv', 'text/tab-separated-values', result.text);
       }
       else if (g_export_fmt == 'bodyweight_kcal_csv') downloadText('protein-bodyweight-kcal-' + todayISO() + '.csv', 'text/csv', buildBodyweightKcalCSV());
-      else if (g_export_fmt == 'pantry_nutrition_csv') downloadText('protein-pantry-nutrition-' + todayISO() + '.csv', 'text/csv', buildPantryNutritionCSV());
       else downloadText('protein-loadout-export-' + todayISO() + '.txt', 'text/plain', buildDiaryText());
       return;
 

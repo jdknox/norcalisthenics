@@ -312,8 +312,105 @@ def proteinLogEntries(day, pantry_items):
     for key, count in day.items():
         item = pantry_items.get(key, {})
         for _ in range(math.ceil(float(count or 0))):
-            entries.append({'grams': item.get('scoop_g'), 'kcal': item.get('kcal')})
+            entries.append({'item_key': key, 'grams': item.get('scoop_g'),
+                            'protein_g': item.get('protein_g'), 'kcal': item.get('kcal')})
     return entries
+
+
+def pantryNutrientAmount(item_key, grams, ingredients, pantry_items, field):
+    if ingredients:
+        total = 0.0
+        for ingredient in ingredients:
+            amount = pantryNutrientAmount(ingredient.get('item_key'), ingredient.get('grams'),
+                                          ingredient.get('ingredients'), pantry_items, field)
+            if amount == None:
+                return None
+            total += amount
+        return total
+
+    if grams == None or not isinstance(grams, (int, float)) or not math.isfinite(grams) or grams < 0:
+        return None
+    if grams == 0:
+        return 0
+    item = pantry_items.get(item_key)
+    if not item:
+        return None
+    density = item.get(field)
+    if not isinstance(density, (int, float)) or not math.isfinite(density) or density < 0:
+        return None
+    return density*grams/100
+
+
+def currentRecipeNutrientAmount(item_key, grams, pantry_items, field, trail):
+    item = pantry_items.get(item_key)
+    if not item or not isinstance(item.get('ingredients'), list):
+        return pantryNutrientAmount(item_key, grams, None, pantry_items, field)
+    if item_key in trail or grams == None or not isinstance(grams, (int, float)) or not math.isfinite(grams) or grams < 0:
+        return None
+    if grams == 0:
+        return 0
+    if not item['ingredients']:
+        return None
+    yield_g = item.get('yield_g')
+    if not isinstance(yield_g, (int, float)) or not math.isfinite(yield_g) or yield_g <= 0:
+        return None
+    total = 0.0
+    for ingredient in item['ingredients']:
+        ingredient_g = ingredient.get('grams')
+        if not isinstance(ingredient_g, (int, float)) or not math.isfinite(ingredient_g) or ingredient_g < 0:
+            return None
+        amount = currentRecipeNutrientAmount(ingredient.get('item_key'), ingredient_g*grams/yield_g,
+                                             pantry_items, field, trail + [item_key])
+        if amount == None:
+            return None
+        total += amount
+    return total
+
+
+def buildProteinPantryNutritionCSV(payload):
+    pantry_items = {}
+    for item in payload.get('scoop_items') or []:
+        pantry_items.setdefault(item['key'], item)
+
+    deleted_ids = set()
+    for key, deleted in (payload.get('deleted_log_entry_ids') or {}).items():
+        if deleted:
+            deleted_ids.add(key)
+    for key, record in (payload.get('deleted_log_entries') or {}).items():
+        if record and record.get('date') and (record.get('entry') or {}).get('id'):
+            deleted_ids.add(key)
+
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator='\n')
+    writer.writerow(['date', 'entry_id', 'item_key', 'name', 'grams', 'protein_g', 'kcal',
+                     'sodium_mg', 'carbohydrate_g', 'fat_g', 'estimate_basis'])
+    log = payload.get('log') or {}
+    for date in sorted(log):
+        for entry in proteinLogEntries(log[date], pantry_items):
+            if entry.get('deleted_at') or float(entry.get('delete_count') or 0) > 0 or entry.get('id') in deleted_ids:
+                continue
+            key = entry.get('item_key')
+            item = pantry_items.get(key) or {}
+            snapshot = entry.get('recipe_snapshot') or {}
+            ingredients = snapshot.get('ingredients')
+            name = snapshot.get('name') or item.get('name') or entry.get('note') or key
+            basis = 'pantry_item' if item else ''
+            if ingredients:
+                basis = 'logged_ingredients'
+            elif not snapshot and isinstance(item.get('ingredients'), list):
+                basis = 'current_recipe'
+
+            amounts = []
+            for field in ('sodium_mg_100g', 'carbohydrate_100g', 'fat_100g'):
+                if basis == 'current_recipe':
+                    amount = currentRecipeNutrientAmount(key, entry.get('grams'), pantry_items, field, [])
+                else:
+                    amount = pantryNutrientAmount(key, entry.get('grams'), ingredients, pantry_items, field)
+                amounts.append('' if amount == None else format(amount, '.12g'))
+
+            writer.writerow([date, entry.get('id'), key, name, entry.get('grams'), entry.get('protein_g'),
+                             entry.get('kcal'), *amounts, basis])
+    return output.getvalue()
 
 
 def proteinMassEventSortKey(event, date):
@@ -799,6 +896,14 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
         if path == '/api/workout-library':
             text = readStorageFile(library_file)
             return writePlainText(self, 200, text, 'text/tab-separated-values; charset=utf-8')
+
+        if path == '/api/protein-pantry-nutrition.csv':
+            snapshot = readSharedStorageSnapshot()
+            payload = snapshot.get('protein-loadout:v1')
+            if isinstance(payload, str):
+                payload = parseStorageValue(payload)
+            text = buildProteinPantryNutritionCSV(payload or {})
+            return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
 
         if path == '/api/protein-bodyweight-kcal.csv':
             snapshot = readSharedStorageSnapshot()
