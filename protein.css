@@ -471,6 +471,11 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .addform .pantry-add-sizes input{width:100%;min-width:0}
 .pantry-editor-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:0 0 100%}
 .pantry-editor-row .archivebtn{font-size:0.5625rem}
+.pantry-extra-nutrition{flex:0 0 100%;min-width:0}
+.pantry-extra-nutrition summary{cursor:pointer}
+.pantry-extra-nutrition-fields{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
+.pantry-extra-nutrition-fields label{display:grid;gap:4px}
+.pantry-extra-nutrition [role="status"]:empty{display:none}
 .addform input[data-adddraft="macro_kcal"],.addform input[data-editdraft="macro_kcal"]{color:var(--blue)}
 .addform input[data-adddraft="macro_protein"],.addform input[data-editdraft="macro_protein"]{color:var(--search-hi)}
 .pantry-serving-protein{color:var(--search-hi)}
@@ -504,7 +509,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .tagsuggestitem:hover{background:var(--orange);color:var(--orange-ink)}
 .btnrow2{display:flex;gap:8px;margin:12px 0 16px;flex-wrap:wrap;align-items:center}
 .exportbox{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:12px;margin-bottom:16px}
-.exp-tabs{display:flex;gap:6px;margin-bottom:10px}
+.exp-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .exp-tabs .smallbtn.on{background:var(--green);color:#132014;border-color:var(--green);font-weight:666}
 .exp-out{width:100%;min-height:220px;font-family:var(--mono);font-size:0.75rem;line-height:1.5;color:#aaa;background:#12100f;border-color:var(--line);white-space:pre;overflow:auto}
 .startup-error{border:1px solid var(--red);border-radius:6px;background:var(--panel);padding:14px;margin-top:16px}

@@ -2813,6 +2813,54 @@ function renderMacroModeControl(kind, mode)
   return h;
 }
 
+const PANTRY_NUTRIENTS = [
+  {key:'sodium_mg_100g', label:'Sodium', unit:'mg'},
+  {key:'carbohydrate_100g', label:'Carbohydrate', unit:'g'},
+  {key:'fat_100g', label:'Fat', unit:'g'}
+];
+
+function nonnegativePantryNumber(value)
+{
+  if (value == null || String(value).trim() == '') return null;
+  let number = Number(value);
+  if (!Number.isFinite(number) || number < 0) return null;
+  return number;
+}
+
+function pantryNutritionFromDraft(kind, draft)
+{
+  let values = {};
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    let raw = draft[nutrient.key] ?? '';
+    let value = nonnegativePantryNumber(raw);
+    if (value == null && raw.trim())
+    {
+      let section = document.querySelector('[data-pantry-nutrition="' + kind + '"]');
+      section.open = true;
+      section.querySelector('[role="status"]').textContent = 'Enter a non-negative number for ' + nutrient.label.toLowerCase() + ' or leave it blank.';
+      section.querySelector('[data-' + kind + 'draft="' + nutrient.key + '"]').focus();
+      return null;
+    }
+    if (value != null) values[nutrient.key] = value;
+  }
+  return values;
+}
+
+function renderPantryNutritionFields(kind, draft)
+{
+  let h = `<details class="pantry-extra-nutrition" data-pantry-nutrition="${kind}">
+    <summary>Additional nutrition per 100 g</summary>
+    <div class="pantry-extra-nutrition-fields">`;
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    h += `<label>${nutrient.label} (${nutrient.unit})
+      <input type="text" inputmode="decimal" data-${kind}draft="${nutrient.key}" value="${esc(draft[nutrient.key])}">
+    </label>`;
+  }
+  return h + '</div><div class="hint" role="status"></div></details>';
+}
+
 function openAddItemDraft(draft)
 {
   g_scoop_add_draft = draft;
@@ -2953,6 +3001,8 @@ function saveAddItemDraft(log_drink = false)
   if (!d) return;
   if (!d.name.trim()) return;
   if (waterContentError(d.water_content)) return;
+  let extra_nutrition = log_drink ? {} : pantryNutritionFromDraft('add', d);
+  if (!extra_nutrition) return;
   if (d.pantry_link)
   {
     mergePendingPantryLinkItems();
@@ -2992,6 +3042,7 @@ function saveAddItemDraft(log_drink = false)
     kcal: fields.kcal,
     protein_100g: fields.protein_100g,
     kcal_100g: fields.kcal_100g,
+    ...extra_nutrition,
     water_content:waterContentValue(d.water_content),
     tags: parseTagsInput(d.tags)
   };
@@ -3889,6 +3940,10 @@ function openScoopEdit(key, context)
     tags: itemTags(item).join(', '),
     archived: itemIsArchived(item)
   };
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    g_edit_draft[nutrient.key] = String(item[nutrient.key] ?? '');
+  }
   setEditDraftMacrosFromItem(g_edit_draft, item);
   render();
 }
@@ -3911,7 +3966,14 @@ function saveScoopEdit()
   if (!item || !d) return;
   if (!d.name.trim()) return;
   if (waterContentError(d.water_content)) return;
+  let extra_nutrition = pantryNutritionFromDraft('edit', d);
+  if (!extra_nutrition) return;
 
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    let value = extra_nutrition[nutrient.key] ?? null;
+    if (value != null || Object.hasOwn(item, nutrient.key)) item[nutrient.key] = value;
+  }
   item.water_content = waterContentValue(d.water_content);
   item.name = d.name.trim();
   item.brand = d.brand.trim();
@@ -3996,6 +4058,8 @@ function renderScoopEditRow(item)
       <span class="hint kcal-protein-ratio" data-macro-ratio="edit" style="width:100%">${draftMacroRatioText(d)}</span>
       `;
 
+  h += renderPantryNutritionFields('edit', d);
+
   let fetch_disabled = g_fetch_pending[item.key] ? ' disabled' : '';
   let fetch_hidden = d.barcode.trim().length > 2 ? '' : ' hidden';
   h += `<div class="pantry-editor-row">
@@ -4006,7 +4070,7 @@ function renderScoopEditRow(item)
   h += `<div class="pantry-editor-row"><button class="smallbtn" data-a="scoop-edit-save">save</button>
       <button class="smallbtn" data-a="scoop-edit-cancel">cancel</button></div>
       <div class="pantry-editor-row"><button class="smallbtn archivebtn" data-a="${archive_action}">${archive_label}</button></div>
-      <div class="hint" style="width:100%;margin-top:2px">Use 100g for label/O.F.F. values per 100g; use serving for values that belong to the scoop mass entered here. This changes future logs only, not days already logged. Tags are comma separated.</div>
+      <div class="hint" style="width:100%;margin-top:2px">Use 100g for label/O.F.F. values per 100g or serving for values that belong to the scoop mass entered here. Protein and kcal changes apply to future logs. Tags are comma separated.</div>
     </div>
   </td></tr>`;
 
@@ -4882,11 +4946,13 @@ function buildBackupTSV()
     pushBackupTsvRow(lines, [food.key, food.name, food.kind, food.unit_grams, food.unit_protein, food.package_grams, food.package_protein, food.daily, food.price, food.package_units], state);
   }
 
-  pushBackupTsvSection(lines, 'pantry_items', ['key', 'name', 'brand', 'barcode', 'scoop_g', 'protein_g', 'kcal', 'protein_100g', 'kcal_100g', 'volume_ml', 'volume_label', 'archived', 'yield_g', 'water_content', 'fill_water'], state);
+  pushBackupTsvSection(lines, 'pantry_items', ['key', 'name', 'brand', 'barcode', 'scoop_g', 'protein_g', 'kcal', 'protein_100g', 'kcal_100g', 'volume_ml', 'volume_label', 'archived', 'yield_g', 'water_content', 'fill_water',
+    'sodium_mg_100g', 'carbohydrate_100g', 'fat_100g'], state);
   for (let i = 0; i < g_scoop_items.length; ++i)
   {
     let item = g_scoop_items[i];
-    pushBackupTsvRow(lines, [item.key, item.name, item.brand, item.barcode, item.scoop_g, item.protein_g, item.kcal, item.protein_100g, item.kcal_100g, item.volume_ml, item.volume_label, backupTsvBool(item.archived), item.yield_g, item.water_content, backupTsvBool(item.fill_water)], state);
+    pushBackupTsvRow(lines, [item.key, item.name, item.brand, item.barcode, item.scoop_g, item.protein_g, item.kcal, item.protein_100g, item.kcal_100g, item.volume_ml, item.volume_label, backupTsvBool(item.archived), item.yield_g, item.water_content, backupTsvBool(item.fill_water),
+      item.sodium_mg_100g, item.carbohydrate_100g, item.fat_100g], state);
   }
 
   pushBackupTsvSection(lines, 'recipe_ingredients', ['recipe_key', 'item_key', 'grams'], state);
@@ -5299,6 +5365,67 @@ function buildBodyweightKcalCSV()
   return lines.join('\n') + '\n';
 }
 
+function loggedNutrientAmount(item_key, grams, ingredients, field)
+{
+  if (ingredients && ingredients.length)
+  {
+    let total = 0;
+    for (let child of ingredients)
+    {
+      let amount = loggedNutrientAmount(child.item_key, child.grams, child.ingredients, field);
+      if (amount == null) return null;
+      total += amount;
+    }
+    return total;
+  }
+
+  let mass = nonnegativePantryNumber(grams);
+  if (mass == null) return null;
+  if (mass == 0) return 0;
+  let item = findScoopItem(item_key);
+  if (!item) return null;
+  let density = nonnegativePantryNumber(item[field]);
+  if (density == null) return null;
+  return density*(mass/100);
+}
+
+function buildPantryNutritionCSV()
+{
+  let lines = ['date,entry_id,item_key,name,grams,sodium_mg,carbohydrate_g,fat_g,estimate_basis'];
+  for (let date of Object.keys(g_log).sort())
+  {
+    for (let entry of g_log[date])
+    {
+      if (logEntryIsDeleted(entry)) continue;
+      let snapshot = entry.recipe_snapshot;
+      let label = snapshot ? snapshot.name : diaryEntryLabel(entry);
+      let grams = nonnegativePantryNumber(entry.grams);
+      let item = findScoopItem(entry.item_key);
+      let basis = item ? 'pantry_item' : '';
+      if (snapshot?.ingredients?.length) basis = 'logged_ingredients';
+      else if (!snapshot && item && Array.isArray(item.ingredients))
+      {
+        basis = 'current_recipe';
+        if (grams != null && item.yield_g > 0)
+        {
+          let result = makeRecipeLogSnapshot(item, grams, entry.protein_g, entry.kcal, grams/item.yield_g);
+          if (!result.error) snapshot = result.snapshot;
+        }
+      }
+
+      let cells = [date, entry.id, entry.item_key, label, grams];
+      for (let nutrient of PANTRY_NUTRIENTS)
+      {
+        let amount = loggedNutrientAmount(entry.item_key, grams, snapshot?.ingredients, nutrient.key);
+        cells.push(Number.isFinite(amount) ? Number(amount.toPrecision(12)) : '');
+      }
+      cells.push(basis);
+      lines.push(cells.map(csvCell).join(','));
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
 function buildCurrentExportText()
 {
   switch (g_export_fmt)
@@ -5309,6 +5436,7 @@ function buildCurrentExportText()
       return result.ok ? result.text : 'Cannot export TSV:\n' + result.error;
     }
     case 'bodyweight_kcal_csv': return buildBodyweightKcalCSV();
+    case 'pantry_nutrition_csv': return buildPantryNutritionCSV();
   }
 
   return buildDiaryText();
@@ -5652,6 +5780,11 @@ function parseBackupTSV(text)
       setIfNumber(item, 'kcal', row.kcal);
       setIfNumber(item, 'protein_100g', row.protein_100g);
       setIfNumber(item, 'kcal_100g', row.kcal_100g);
+      for (let nutrient of PANTRY_NUTRIENTS)
+      {
+        let value = nonnegativePantryNumber(row[nutrient.key]);
+        if (value != null) item[nutrient.key] = value;
+      }
       setIfNumber(item, 'volume_ml', row.volume_ml);
       setIfNumber(item, 'yield_g', row.yield_g);
       setIfNumber(item, 'water_content', row.water_content);
@@ -7142,7 +7275,7 @@ function clearBodyweightDirtyDates()
   g_bodyweight_raw_by_date = {};
 }
 
-function mergeScoopItems(remote_items)
+function mergeScoopItems(remote_items, fill_missing_nutrition = false)
 {
   let local_keys = {};
 
@@ -7151,17 +7284,33 @@ function mergeScoopItems(remote_items)
   for (let i = 0; i < g_scoop_items.length; ++i)
   {
     let item = g_scoop_items[i];
-    if (item && item.key) local_keys[item.key] = true;
+    if (item && item.key) local_keys[item.key] = item;
   }
 
   for (let i = 0; i < remote_items.length; ++i)
   {
     let item = remote_items[i];
-    if (!item || !item.key || local_keys[item.key]) continue;
+    if (!item || !item.key) continue;
+    let local_item = local_keys[item.key];
+    if (local_item)
+    {
+      if (fill_missing_nutrition)
+      {
+        // Preserve an explicit local clear while picking up newly added shared fields.
+        for (let nutrient of PANTRY_NUTRIENTS)
+        {
+          if (!Object.hasOwn(local_item, nutrient.key) && Object.hasOwn(item, nutrient.key))
+          {
+            local_item[nutrient.key] = item[nutrient.key];
+          }
+        }
+      }
+      continue;
+    }
 
     copyScoopRawFields(item);
     g_scoop_items.push(item);
-    local_keys[item.key] = true;
+    local_keys[item.key] = item;
   }
 }
 
@@ -7496,7 +7645,7 @@ function migrateMassEvents()
   }
 }
 
-function mergeLoadedPayload(payload)
+function mergeLoadedPayload(payload, fill_missing_nutrition = true)
 {
   if (!payload || typeof payload != 'object') return;
 
@@ -7509,7 +7658,7 @@ function mergeLoadedPayload(payload)
   mergeLeanMassDates(payload.lean_mass_by_date);
   mergeHeight(payload.height);
 
-  mergeScoopItems(payload.scoop_items);
+  mergeScoopItems(payload.scoop_items, fill_missing_nutrition);
   if (mergeFavorites(payload.favorites)) refreshFavoriteRows();
   mergeLogEntries(payload.log);
   applyLegacyDeletedLogEntries(payload.deleted_log_entry_ids, payload.deleted_log_entries);
@@ -7881,7 +8030,7 @@ function load()
         else
         {
           applyLoaded(shared_payload);
-          mergeLoadedPayload(local_payload);
+          mergeLoadedPayload(local_payload, false);
           // Synced local bodyweight records must not replace newer shared values.
           if (shared_payload.bodyweight_kg != null) g_bodyweight_kg = shared_payload.bodyweight_kg;
           mergeBodyweightByDate(shared_payload.bodyweight_by_date);
@@ -11414,8 +11563,11 @@ function renderScoopSection()
         <span class="unitghost" aria-hidden="true">${kcal_unit}</span>
       </span>
       <span class="hint" id="addex-macro-preview" style="width:100%">${addItemMacroPreviewText(d, true)}</span>
-      <span class="hint kcal-protein-ratio" data-macro-ratio="add" style="width:100%">${draftMacroRatioText(d)}</span>
-      <button class="smallbtn" data-a="${d.drink_mode ? 'drink-confirm' : 'scoop-add-item-save'}">${d.drink_mode ? 'Confirm &amp; log' : 'save'}</button>
+      <span class="hint kcal-protein-ratio" data-macro-ratio="add" style="width:100%">${draftMacroRatioText(d)}</span>`;
+
+    if (!d.drink_mode) h += renderPantryNutritionFields('add', d);
+
+    h += `<button class="smallbtn" data-a="${d.drink_mode ? 'drink-confirm' : 'scoop-add-item-save'}">${d.drink_mode ? 'Confirm &amp; log' : 'save'}</button>
       <button class="smallbtn" data-a="scoop-add-item-cancel">cancel</button>`;
 
     h += `<div class="hint pantry-macro-help">Use 100g when copying label or O.F.F. values per 100g; use serving when the label values are for the scoop/serving mass you entered.</div>
@@ -11461,6 +11613,7 @@ function renderScoopSection()
     let diary_on = g_export_fmt == 'diary' ? ' on' : '';
     let tsv_on = g_export_fmt == 'tsv' ? ' on' : '';
     let bodyweight_kcal_csv_on = g_export_fmt == 'bodyweight_kcal_csv' ? ' on' : '';
+    let pantry_nutrition_csv_on = g_export_fmt == 'pantry_nutrition_csv' ? ' on' : '';
     let export_text = esc(buildCurrentExportText());
     let copy_status = g_copy_status ? `<span class="fetchstatus" style="padding:6px 0 0">${esc(g_copy_status)}</span>` : '';
 
@@ -11468,9 +11621,11 @@ function renderScoopSection()
       <div class="exp-tabs">
         <button class="smallbtn${diary_on}" data-a="export-fmt" data-f="diary">diary (text)</button>
         <button class="smallbtn${bodyweight_kcal_csv_on}" data-a="export-fmt" data-f="bodyweight_kcal_csv">bodymass/kcal (csv)</button>
+        <button class="smallbtn${pantry_nutrition_csv_on}" data-a="export-fmt" data-f="pantry_nutrition_csv">pantry nutrition (csv)</button>
         <button class="smallbtn${tsv_on}" data-a="export-fmt" data-f="tsv">full backup (tsv)</button>
       </div>
       ${tsv_on ? `<div class="hint" id="scale-backup-status" role="status">${esc(scaleBackupStatus())}</div>` : ''}
+      ${pantry_nutrition_csv_on ? '<div class="hint">Estimates use current pantry nutrition. Older recipe logs without saved ingredients use the current recipe. Blank means unknown.</div>' : ''}
       <textarea class="exp-out" readonly spellcheck="false">${export_text}</textarea>
       <div class="btnrow2">
         <button class="smallbtn" data-a="export-copy"${tsv_on && g_scale_backup_pending ? ' disabled' : ''}>copy</button>
@@ -11890,6 +12045,9 @@ document.addEventListener('input', function(ev)
     g_group_rename_draft = target.value;
     return;
   }
+
+  let nutrition_section = target.closest('[data-pantry-nutrition]');
+  if (nutrition_section) nutrition_section.querySelector('[role="status"]').textContent = '';
 
   let adddraft_field = target.dataset.adddraft;
   if (adddraft_field)
@@ -12800,6 +12958,7 @@ document.addEventListener('click', function(ev)
         downloadText('protein-loadout-export-' + todayISO() + '.tsv', 'text/tab-separated-values', result.text);
       }
       else if (g_export_fmt == 'bodyweight_kcal_csv') downloadText('protein-bodyweight-kcal-' + todayISO() + '.csv', 'text/csv', buildBodyweightKcalCSV());
+      else if (g_export_fmt == 'pantry_nutrition_csv') downloadText('protein-pantry-nutrition-' + todayISO() + '.csv', 'text/csv', buildPantryNutritionCSV());
       else downloadText('protein-loadout-export-' + todayISO() + '.txt', 'text/plain', buildDiaryText());
       return;
 
