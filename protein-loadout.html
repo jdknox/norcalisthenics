@@ -10238,7 +10238,7 @@ function renderItemRow(item, is_today, indent, context)
   /* barcode could be shown beside the brand with: item.barcode ? ' · ' + esc(item.barcode) : '' */
   h += `<tr class="scooprow${row_class}" data-pantry-key="${esc(item.key)}" data-pantry-context="${esc(context)}">
     <td>
-      <span class="foodname"><button class="favoritebtn" data-a="favorite-toggle" data-key="${esc(item.key)}" aria-pressed="${itemIsFavorite(item)}" aria-label="${esc((itemIsFavorite(item) ? 'Unfavorite ' : 'Favorite ') + item.name)}" title="${itemIsFavorite(item) ? 'Unfavorite' : 'Favorite'}">${itemIsFavorite(item) ? '★' : '☆'}</button>${esc(item.name)}&nbsp;<button class="editbtn" data-a="scoop-edit-open" data-key="${item.key}" data-context="${esc(context)}" title="edit name/brand/barcode/volume/scoop/protein/kcal/tags"${recipe_item ? ' disabled' : ''}>✎</button>
+      <span class="foodname"><button class="favoritebtn" data-a="favorite-toggle" data-key="${esc(item.key)}" aria-pressed="${itemIsFavorite(item)}" aria-label="${esc((itemIsFavorite(item) ? 'Unfavorite ' : 'Favorite ') + item.name)}" title="${itemIsFavorite(item) ? 'Unfavorite' : 'Favorite'}">${itemIsFavorite(item) ? '★' : '☆'}</button><span class="pantry-food-icon" aria-hidden="true">${esc(quickLogIcon(item))}</span>&nbsp;${esc(item.name)}&nbsp;<button class="editbtn" data-a="scoop-edit-open" data-key="${item.key}" data-context="${esc(context)}" title="edit name/brand/barcode/volume/scoop/protein/kcal/tags"${recipe_item ? ' disabled' : ''}>✎</button>
         <span class="unit">${esc(item.brand || '')}${is_recipe ? '<span class="recipe-label" title="Recipe">recipe</span>' : ''}</span>
       </span>
     </td>
@@ -11251,15 +11251,17 @@ function quickLogFoods()
     for (let i = entries.length - 1; i >= 0; --i)
     {
       let entry = entries[i];
-      if (logEntryIsDeleted(entry) || entry.item_key == 'custom') continue;
-      let ranked = by_key[entry.item_key];
+      if (logEntryIsDeleted(entry)) continue;
+      let key = entry.item_key == 'custom' ? entry.recipe_snapshot?.item_key : entry.item_key;
+      if (!key || key == 'custom') continue;
+      let ranked = by_key[key];
       if (!ranked)
       {
-        let item = findScoopItem(entry.item_key);
+        let item = findScoopItem(key);
         if (!item || itemIsArchived(item)) continue;
         if (itemTags(item).some(tag => tag.toLowerCase() == 'vitamins')) continue;
         ranked = {item, last_entry:entry, score:0};
-        by_key[entry.item_key] = ranked;
+        by_key[key] = ranked;
       }
       ranked.score += weight;
     }
@@ -11281,12 +11283,16 @@ const QUICK_LOG_ICON_OVERRIDES =
   mw8d4n5iwo6qr8:'🥤', // Kvas barley protein
   mx40am68s17hty:'☕' // Gingerbread Latte
 };
+const QUICK_LOG_ICONS_BY_NAME = {};
 
 function quickLogIcon(item)
 {
   if (Object.hasOwn(QUICK_LOG_ICON_OVERRIDES, item.key)) return QUICK_LOG_ICON_OVERRIDES[item.key];
 
   let name = item.name;
+  let name_key = name.trim().toLowerCase();
+  if (Object.hasOwn(QUICK_LOG_ICONS_BY_NAME, name_key)) return QUICK_LOG_ICONS_BY_NAME[name_key];
+
   if (/\b(?:coffee|espresso|latte|cappuccino|tea)\b/i.test(name)) return '☕';
   if (/\beggs?\b/i.test(name)) return '🥚';
   if (/salmon|tuna|sardine|fish|barramundi|trout/i.test(name)) return '🐟';
@@ -11336,7 +11342,7 @@ function renderQuickLog()
     let amount = last_entry.grams == null ? '' : String(last_entry.grams) + ' g';
     let detail = [item.brand, amount].filter(Boolean).join(' · ');
     h += `<button type="button" class="quick-log-food" data-a="quick-log-open" data-key="${esc(item.key)}" aria-expanded="${selected}">
-      <span class="quick-log-icon" aria-hidden="true">${quickLogIcon(item)}</span>
+      <span class="quick-log-icon" aria-hidden="true">${esc(quickLogIcon(item))}</span>
       <span class="quick-log-label">${esc(item.name)}${detail ? `<small>${esc(detail)}</small>` : ''}</span>
     </button>`;
   }
@@ -12497,6 +12503,11 @@ document.addEventListener('click', function(ev)
         return food.item.key == target.dataset.key;
       });
       if (!food) return;
+      if (Array.isArray(food.item.ingredients))
+      {
+        openRecipeDraft(food.item);
+        return;
+      }
       openScaleEdit(food.item.key, 'quick-log', food.last_entry);
       let title = document.getElementById('quick-log-editor-title');
       title.focus({preventScroll:true});

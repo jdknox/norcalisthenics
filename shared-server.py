@@ -76,6 +76,20 @@ def noCacheHeaders(handler):
     handler.send_header('Surrogate-Control', 'no-store')
 
 
+def pantryFoodIcons():
+    path = 'docs/pantry-food-icons.csv'
+    icons = {}
+    if not fileExists(path):
+        return icons
+    source = io.StringIO(readTextFile(path).lstrip('\ufeff'))
+    for row in csv.DictReader(source):
+        name = row['Name'].strip().lower()
+        icon = row['Icon'].strip()
+        if name and icon:
+            icons[name] = icon
+    return icons
+
+
 def versionHtmlScripts(html_text):
     version_marker = "const PROTEIN_VERSION = 'unversioned';"
     if version_marker in html_text:
@@ -101,6 +115,9 @@ def versionHtmlScripts(html_text):
         html_text = html_text[:css_start] + '<style id="protein-styles">\n' + css_text + '\n</style>' + html_text[css_end:]
         storage_script = readTextFile('protein-shared-storage.js')
         html_text = html_text.replace('<script src="protein-shared-storage.js"></script>', '<script id="protein-storage">\n' + storage_script + '\n</script>')
+        icon_marker = 'const QUICK_LOG_ICONS_BY_NAME = {};'
+        icon_entries = json.dumps(list(pantryFoodIcons().items())).replace('<', '\\u003c')
+        html_text = html_text.replace(icon_marker, f'const QUICK_LOG_ICONS_BY_NAME = Object.fromEntries({icon_entries});')
 
     nonce = str(time.time_ns())
     css_start = 'href="protein.css'

@@ -245,6 +245,10 @@ def main(chrome):
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')
     assert evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent.includes("Matches the newest version")')
+    assert evaluate(browser, session, '''quickLogIcon({key:'apple-juice-test', name:'  APPLE JUICE  '}) == '🧃' &&
+      quickLogIcon({key:'mw8d4n5iwo6qr8', name:'Kvas barley protein'}) == '🥤' &&
+      quickLogIcon({key:'orange-test', name:'Navel orange'}) == '🍊' &&
+      quickLogIcon({key:'unmatched-test', name:'Special mix'}) == '🍽️';''')
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopStyle') == 'dashed'
     assert evaluate(browser, session, 'getComputedStyle(document.body,"::before").borderTopColor') == 'rgb(203, 187, 127)'
     assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
