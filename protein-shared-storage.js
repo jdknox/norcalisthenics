@@ -7,6 +7,7 @@
 
 let protein_storage_url = '/api/storage';
 let protein_storage_timeout_ms = 10000;
+let protein_storage_write_timeout_ms = 30000;
 
 function proteinStorageUrl(key)
 {
@@ -31,13 +32,15 @@ function readProteinStorageJson(response)
 
 function proteinStorageFetch(url, options)
 {
+  // Saves upload the complete database, so allow extra time on slow links.
+  let timeout_ms = options.method == 'POST' ? protein_storage_write_timeout_ms : protein_storage_timeout_ms;
   let controller = new AbortController();
   let timed_out = false;
   let timeout_id = setTimeout(function()
   {
     timed_out = true;
     controller.abort();
-  }, protein_storage_timeout_ms);
+  }, timeout_ms);
 
   options.signal = controller.signal;
 
@@ -48,7 +51,7 @@ function proteinStorageFetch(url, options)
   }, function(error)
   {
     clearTimeout(timeout_id);
-    if (timed_out) throw new Error('storage ' + options.method + ' timed out after ' + protein_storage_timeout_ms/1000 + ' seconds');
+    if (timed_out) throw new Error('storage ' + options.method + ' timed out after ' + timeout_ms/1000 + ' seconds');
     throw error;
   });
 }
