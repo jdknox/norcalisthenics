@@ -9087,6 +9087,7 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
       {
         let next = events[end];
         if (next.event_type != 'water' || !next.timestamp || massEventIsDeleted(next)) break;
+        if (Boolean(next.food_water) != Boolean(event.food_water)) break;
         let next_time = massEventMillis(next);
         if (!last_time || !next_time || next_time - last_time > 5*60000) break;
         last_time = next_time;

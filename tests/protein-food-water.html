@@ -139,16 +139,32 @@ function runChecks()
     let pantry_count = g_scoop_items.length;
     logRecipeDraft();
     if (g_scoop_items.length != pantry_count || g_log[g_view_date].at(-1).water_sources[0].water_ml != 125) throw Error('quick recipe logs batch water without saving pantry item');
+    g_log[g_view_date] = g_log[g_view_date].slice(-1);
+    g_log[g_view_date][0].water_sources[0].timestamp = g_view_date + 'T09:00';
+    g_active_tab = 'mass';
     let before_drink = computeMassLedger(g_view_date).totals;
     addMassWater(100);
     let after_drink = computeMassLedger(g_view_date).totals;
     if (after_drink.water_in_ml - before_drink.water_in_ml != 100 || Math.abs(after_drink.total_mass_in_kg - before_drink.total_mass_in_kg - 0.1) > 0.000001) throw Error('manual drinks still add water and mass');
+    g_mass_events[g_view_date][0].timestamp = g_view_date + 'T09:01';
+    render();
   `);
-  app.eval("g_recipe_draft = null; g_scoop_add_draft = {name:'Drink', brand:'', barcode:'', tags:'', scoop_g:'200', macro_mode:'100g', macro_protein:'0', macro_kcal:'0', water_content:''}; render(); window.writes_before = test_writes;");
+  let manual_id = app.eval('g_mass_events[g_view_date][0].id');
+  let manual_edit = '[data-a="mass-event-edit"][data-event="' + manual_id + '"]';
+  let edit_button = doc.querySelector(manual_edit);
+  check(edit_button && !edit_button.disabled && !edit_button.closest('details'), 'manual drink has a visible edit button after recipe water');
+  edit_button.click();
+  inputField('[data-massedit="timestamp"]', '08:59');
+  doc.querySelector('[data-a="mass-event-save"]').click();
+  check(!doc.querySelector(manual_edit).closest('details'), 'manual drink stays separate before recipe water');
+  check(app.eval(`g_mass_events[g_view_date][0].timestamp == g_view_date + 'T08:59' &&
+    foodWaterEvents(g_view_date)[0].timestamp == g_view_date + 'T09:00' &&
+    computeMassLedger(g_view_date).totals.water_in_ml == 225`), 'manual time saves independently of recipe water and hydration totals');
+  app.eval("g_active_tab = 'pantry'; g_recipe_draft = null; g_scoop_add_draft = {name:'Drink', brand:'', barcode:'', tags:'', scoop_g:'200', macro_mode:'100g', macro_protein:'0', macro_kcal:'0', water_content:''}; render(); window.writes_before = test_writes;");
   inputField('[data-adddraft="water_content"]', '90');
   check(doc.querySelector('[data-water-preview="add"]').textContent.includes('180.0 g'), 'new pantry item preview');
   check(app.eval('test_writes == writes_before'), 'typing water content does not save');
   app.eval("saveAddItemDraft(); if (g_scoop_items.at(-1).water_content != 90) throw Error('new pantry water saved');");
-  document.getElementById('result').textContent = 'PASS: food water, scaling, recipes, overrides, history, grouping, deletion, sync, mass accounting, backups, exports, and live input previews';
+  document.getElementById('result').textContent = 'PASS: food water, scaling, recipes, overrides, history, grouping, manual time edits, deletion, sync, mass accounting, backups, exports, and live input previews';
 }
 </script>
