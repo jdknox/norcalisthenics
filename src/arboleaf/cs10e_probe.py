@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+# Usage: cs10e_probe.py plain|fedcba|replay [SESSION_SECONDS [MEASUREMENTS]]
+# Connects to the Arboleaf CS10E from the Pi and replays the Arboleaf app's FFF2 sequence
+# (btsnoop 2026-12-11 12:03:36) to find out whether the AE01 handshake is required.
+#   plain   only FFF1/FFF2, no AE00 service at all
+#   fedcba  also subscribe to AE02 and send the plain fe dc ba info request on AE01
+#   replay  also replay the app's encrypted AE01 packets from that capture
+# Step on the scale after starting; it only advertises while awake.
+import ctypes
+import errno
+import os
+import select
+import statistics
+import sys
+import time
+
+import arboreader
+
+SCALE_ADDRESS = 'FF:07:00:15:C2:E0'
+CONNECT_SECONDS = 180
+FFF1_VALUE_HANDLE = 0x0012
+FFF1_CCCD_HANDLE = 0x0013
+FFF2_HANDLE = 0x0015
+AE01_HANDLE = 0x0082
+AE02_VALUE_HANDLE = 0x0084
+AE02_CCCD_HANDLE = 0x0085
+ATT_MTU = 512
+QN_EPOCH = 946684800  # 2000-01-01 UTC; the app's time sync counts UTC seconds from here
+# Sent by the app on AE01 on the second connection of the capture.
+REPLAY_AE01 = [
+    '0005eff700e9a13ae5ca0bcbd0484764bd',
+    '0270617373',
+    '01f85af422f90bd5025c735c61f8fd47fb',
+]
+FEDCBA_INFO_REQUEST = 'fedcbac003000613ffffffff00ef'
+# Profile bytes copied from the app's A0 frames after the user id (00 03 E8 = 1000).
+PROFILE_BODY = '002d07580702'
+USER_ID_TEXT = os.environ.get('CS10E_USER_ID', '1000')  # a number, or 'fresh' for a new id per connection
+ATT_REQUEST_OPCODES = {0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0E, 0x10, 0x12, 0x16, 0x18, 0x20}
+# ---------------------------------------------------------------------------
+# CS10E impedance channels
+#
+# Order of the ten u16 LE values (tenths of an ohm) in each 0.1 ohm block:
+#   index  0 LH20   1 LH100   left arm   (H = hand)
+#   index  2 RH20   3 RH100   right arm
+#   index  4 LF20   5 LF100   left leg   (F = foot)
+#   index  6 RF20   7 RF100   right leg
+#   index  8 T20    9 T100    torso
+# Labels from ble-scale-sync issue #331. 20/100 kHz from the Euler CS10E and
+# Yolanda CP10A specs; every segment reads 11-21% lower at 100 kHz, as expected.
+#
+# Where the blocks are:
+#   B1 (119 bytes, live result)   weight 5-6, block 1 at 7, block 2 at 27
+#   B4 (125 bytes, stored record) time 7-10, weight 11-12, block 1 at 13, block 2 at 33
+# Block 2 is not a correction of block 1: within one connection it keeps the
+# first measurement's values (T100 differed by 0.1 ohm), and after a reconnect
+# it matches the new measurement again. Use block 1.
+# B1 also ends with the same ten values at 0.01 ohm, each followed by 10 27
+# (10000), in a different order: LH20 RH20 T20 LF20 RF20, then the five at
+# 100 kHz. After a failed measurement that tail repeats the last good result.
+#
+# Measurement order: all five segments at 20 kHz (LH, RH, LF, RF, T), then all
+# five at 100 kHz. A measurement that loses contact stops and zeroes the rest,
+# shows no result on the display, but still sends the partial frame:
+#   13:23:50  left hand too loose: 20 kHz pass done, every 100 kHz value zero;
+#             LH20 129.6 and LF20 100.8 (vs ~283 and ~250), so the values sent
+#             before the abort are wrong too
+#   13:16:36  paper under right thumb: LH20 only, so it failed at RH20
+# Treat any zero in block 1 as a rejected measurement and discard the frame.
+# Full contact (bare feet, both handles) is required; right hand only gave all
+# zeros twice (13:01, 13:02).
+#
+# Left/right confirmed 2026-12-11 by a loose-grip test (20 kHz, ohms):
+#   grip           LH     RH     LF     RF     T
+#   left loose     269.2  275.3  253.2  244.9  30.1
+#   right loose    285.4  264.0  248.9  246.8  26.8
+#   both firm      283.2  277.0  250.0  244.7  24.0
+# Only the loose side's arm value moved (down 13-14 ohm; the other arm stayed
+# within 2 ohm) and the torso rose 3-6 ohm. The segments are computed from
+# electrode-pair paths, so poor contact shifts impedance from that arm into
+# the torso. Wetting a hand or foot barely changed anything (separate current
+# and voltage electrodes cancel skin contact).
+#
+# Electrodes (2026-12-11): each handle has a thumb electrode and a finger
+# plate, each foot plate a heel and a toe electrode.
+#   thumbs, toes   current. A left thumb too loose to pass full current halved
+#                  both LH and LF, so the left-arm and left-leg measurements
+#                  both drive current through the left thumb.
+#   finger plates  voltage sense. Thumbs only (no fingers) aborts.
+#   left heel      blocking it aborts before any value, every time (3 tries).
+#                  Probably a shared voltage reference the contact check needs.
+#   right heel     blocking it never aborts (3 tries): RF20 530-560 ohm (~2.1x
+#                  LF20) and T20 12-16 ohm, the rest normal. The contact check
+#                  doesn't cover it, so RF20/LF20 > 1.3 gets a note in the CSV.
+# Timing after the stable weight: a full measurement takes ~13.4 s; a contact
+# failure aborts after 4-5 s, apparently in a contact check before measuring.
+# The single LH20 value in the right-thumb and right-toe aborts came from that
+# check, so the abort point doesn't map electrodes to segments reliably. The
+# left-hand-too-loose case ran the full 13.4 s and lost only the 100 kHz pass.
+# Data: data/arboleaf/cs10e-2026-12-11-131045.csv, -132301.csv, -133836.csv
+# ---------------------------------------------------------------------------
+CHANNEL_NAMES = ['LH20', 'LH100', 'RH20', 'RH100', 'LF20', 'LF100', 'RF20', 'RF100', 'T20', 'T100']
+# Normal RF20/LF20 was 0.97-0.99 on 2026-12-11; a blocked right heel gave 2.04-2.13.
+RIGHT_HEEL_SUSPECT_RATIO = 1.3
+# The scale's weight memory snaps both the stable weight and the last live frames to a remembered
+# value. The A2 frame tells the scale a previous weight (the app sent 77.85 kg); test whether
+# sending 0 clears the memory. Set CS10E_LAST_WEIGHT_KG to change it.
+LAST_WEIGHT_KG = float(os.environ.get('CS10E_LAST_WEIGHT_KG', '77.85'))
+# Settling frames further than this from the stable weight are the step-on ramp or step-off.
+SETTLING_WINDOW_KG = 1.0
+record_path = os.path.expanduser(time.strftime('~/.local/share/norcalisthenics/arboleaf/cs10e-%Y-%m-%d-%H%M%S.csv'))
+weights_path = record_path.replace('.csv', '-weights.csv')
+settling_weights = []
+# Byte 3 of the 13 config frame is the unit (1 kg, 2 lb). CS10E_ALTERNATE_UNITS=1 switches
+# between lb and kg on every connection, to test whether a unit change clears the weight memory.
+UNIT_KG = 0x01
+UNIT_LB = 0x02
+KG_PER_LB = 0.45359237
+ALTERNATE_UNITS = os.environ.get('CS10E_ALTERNATE_UNITS') == '1'
+connection_count = 0
+unit_code = UNIT_KG
+recorded_count = 0
+measurement_limit = None  # stop the session after this many saved measurements; None = no limit
+
+
+def withChecksum(hex_text):
+    body = bytes.fromhex(hex_text)
+    return body + bytes([sum(body) & 0xFF])
+
+
+def clock():
+    now = time.time()
+    return time.strftime('%H:%M:%S', time.localtime(now)) + f'.{int(now*1000) % 1000:03d}'
+
+
+def readOhms(value, offset):
+    # Ten u16 LE values in tenths of an ohm, in CHANNEL_NAMES order.
+    ohms = []
+    for index in range(10):
+        start = offset + index*2
+        ohms.append(int.from_bytes(value[start:start + 2], 'little')/10)
+    return ohms
+
+
+def limitReached():
+    return measurement_limit != None and recorded_count >= measurement_limit
+
+
+def recordMeasurement(source, value, record_time, kilograms, measured_ohms, corrected_ohms):
+    global recorded_count
+    # Any zero means the scale aborted (it shows no result); the values it did send are unreliable.
+    if not all(measured_ohms):
+        pairs = ' '.join(f'{name}={ohms:.1f}' for name, ohms in zip(CHANNEL_NAMES, measured_ohms))
+        print(f'{clock()} {source} {kilograms:.2f} kg: rejected, incomplete measurement: {pairs}', flush=True)
+        return
+    # The contact check misses a poor right-heel contact: RF reads ~2x and T drops instead of aborting.
+    notes = ''
+    right_leg_ratio = measured_ohms[6]/measured_ohms[4]
+    if right_leg_ratio > RIGHT_HEEL_SUSPECT_RATIO:
+        notes = f'RF20/LF20 {right_leg_ratio:.2f}: check right heel contact'
+    pairs = ' '.join(f'{name}={ohms:.1f}' for name, ohms in zip(CHANNEL_NAMES, measured_ohms))
+    print(f'{clock()} {source} {kilograms:.2f} kg at {record_time}: {pairs} {notes}', flush=True)
+    new_file = not os.access(record_path, os.F_OK)
+    handle = open(record_path, 'a')
+    if new_file:
+        corrected_names = ','.join(f'{name}_corrected' for name in CHANNEL_NAMES)
+        handle.write(f'received,source,measured_at,weight_kg,{",".join(CHANNEL_NAMES)},{corrected_names},notes,raw\n')
+    received = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+    numbers = ','.join(f'{ohms:.1f}' for ohms in measured_ohms + corrected_ohms)
+    handle.write(f'{received},{source},{record_time},{kilograms:.2f},{numbers},{notes},{value.hex()}\n')
+    recorded_count += 1
+    handle.close()
+
+
+def describe(value):
+    if len(value) == 20 and value[0] == 0x10:
+        kilograms = ((value[5] << 8) | value[6])/100
+        stable = 'stable' if value[3] == 0x01 else 'settling'
+        return f'  weight {kilograms:.2f} kg {stable}'
+    if value[0] == 0x23:
+        return '  (0x23)'
+    if value[0] == 0xB1:
+        return '  measurement (B1)'
+    if value[0] == 0xB4:
+        return '  stored record (B4)'
+    return ''
+
+
+def noteWeightFrame(value):
+    # Collects live weights until the stable frame, then logs the stable weight beside the
+    # median and SD of the settling weights near it, and how many of the last settling frames
+    # already equaled the stable value (the memory snapping in).
+    # Values are in the unit the config frame selected (kg or lb), in hundredths.
+    global settling_weights
+    weight = ((value[5] << 8) | value[6])/100
+    if value[3] != 0x01:
+        settling_weights.append(weight)
+        return
+    if not settling_weights:
+        return
+    window = SETTLING_WINDOW_KG if unit_code == UNIT_KG else SETTLING_WINDOW_KG/KG_PER_LB
+    near = [settling for settling in settling_weights if abs(settling - weight) <= window]
+    trailing_equal = 0
+    for settling in reversed(settling_weights):
+        if settling != weight:
+            break
+        trailing_equal += 1
+    settling_weights = []
+    if not near:
+        return
+    median = statistics.median(near)
+    deviation = statistics.stdev(near) if len(near) > 1 else 0.0
+    unit_name = 'kg' if unit_code == UNIT_KG else 'lb'
+    kilograms = weight if unit_code == UNIT_KG else weight*KG_PER_LB
+    print(f'{clock()} stable {weight:.2f} {unit_name} ({kilograms:.3f} kg), settling median {median:.3f} sd {deviation:.3f} n {len(near)}, last {trailing_equal} equal to stable', flush=True)
+    new_file = not os.access(weights_path, os.F_OK)
+    handle = open(weights_path, 'a')
+    if new_file:
+        handle.write('received,unit,last_weight_sent_kg,stable,stable_kg,settling_median,settling_sd,settling_n,trailing_equal_n,settling_weights\n')
+    received = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+    weights_text = ' '.join(f'{settling:.2f}' for settling in near)
+    handle.write(f'{received},{unit_name},{LAST_WEIGHT_KG:.2f},{weight:.2f},{kilograms:.3f},{median:.3f},{deviation:.3f},{len(near)},{trailing_equal},{weights_text}\n')
+    handle.close()
+
+
+def decodeMeasurement(value):
+    if len(value) == 20 and value[0] == 0x10:
+        noteWeightFrame(value)
+    # B1: weight at 5-6, measured ohms at 7, corrected at 27 (weigh-in just done, no timestamp).
+    # B4: record time at 7-10, weight at 11-12, measured ohms at 13, corrected at 33.
+    if value[0] == 0xB1 and len(value) == 0x77:
+        kilograms = int.from_bytes(value[5:7], 'little')/100
+        measured_at = time.strftime('%Y-%m-%dT%H:%M:%S%z')
+        recordMeasurement('B1', value, measured_at, kilograms, readOhms(value, 7), readOhms(value, 27))
+    if value[0] == 0xB4 and len(value) == 0x7D:
+        seconds = int.from_bytes(value[7:11], 'little') + QN_EPOCH
+        measured_at = time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(seconds))
+        kilograms = int.from_bytes(value[11:13], 'little')/100
+        recordMeasurement('B4', value, measured_at, kilograms, readOhms(value, 13), readOhms(value, 33))
+
+
+def connect(deadline):
+    while time.monotonic() < deadline:
+        fd, connect_error = arboreader.openAtt(SCALE_ADDRESS, arboreader.BDADDR_LE_PUBLIC)
+        if connect_error == 0:
+            unused_read, writable, failed = select.select([], [fd], [fd], deadline - time.monotonic())
+            if writable or failed:
+                value = ctypes.c_int(0)
+                size = ctypes.c_uint32(ctypes.sizeof(value))
+                arboreader.check(arboreader.libc.getsockopt(fd, arboreader.SOL_SOCKET, arboreader.SO_ERROR, ctypes.byref(value), ctypes.byref(size)), 'getsockopt')
+                connect_error = value.value
+            else:
+                connect_error = errno.ETIMEDOUT
+        if connect_error == 0:
+            return fd
+        print(f'{clock()} connect failed: {os.strerror(connect_error)}', flush=True)
+        os.close(fd)
+        time.sleep(1)
+    return None
+
+
+def send(fd, pdu, label):
+    print(f'{clock()} tx {label} {pdu.hex(" ")}', flush=True)
+    os.write(fd, pdu)
+
+
+def pump(fd, seconds, wanted_first_byte=None):
+    # Prints everything the scale sends, answers its ATT requests, and returns the first FFF1
+    # notification that starts with wanted_first_byte (None waits the full time).
+    deadline = time.monotonic() + seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        readable, unused_write, unused_failed = select.select([fd], [], [], remaining)
+        if not readable:
+            return None
+        pdu = os.read(fd, ATT_MTU + 16)
+        if not pdu:
+            raise ConnectionError('scale closed the connection')
+        opcode = pdu[0]
+        if opcode == 0x02:
+            print(f'{clock()} rx MTU request {int.from_bytes(pdu[1:3], "little")}', flush=True)
+            send(fd, bytes([0x03]) + ATT_MTU.to_bytes(2, 'little'), 'MTU response')
+            continue
+        if opcode in (0x1B, 0x1D):
+            handle = int.from_bytes(pdu[1:3], 'little')
+            value = pdu[3:]
+            name = {FFF1_VALUE_HANDLE: 'FFF1', AE02_VALUE_HANDLE: 'AE02'}.get(handle, f'{handle:#06x}')
+            print(f'{clock()} rx {name} {value.hex(" ")}{describe(value)}', flush=True)
+            if opcode == 0x1D:
+                os.write(fd, bytes([0x1E]))
+            if handle == FFF1_VALUE_HANDLE and value:
+                decodeMeasurement(value)
+                # A new user id only takes effect on a new connection, so start one per weigh-in.
+                if USER_ID_TEXT == 'fresh' and value[0] == 0xB1:
+                    raise ConnectionError('result received; reconnecting as a new user')
+                if limitReached():
+                    return None
+            # The app acknowledges each stored record; without this the scale resends it.
+            if handle == FFF1_VALUE_HANDLE and value and value[0] == 0xB4:
+                writeCommand(fd, FFF2_HANDLE, withChecksum('b50401'), 'B4 ack')
+            if handle == FFF1_VALUE_HANDLE and value and value[0] == wanted_first_byte:
+                return value
+            continue
+        if opcode in ATT_REQUEST_OPCODES:
+            print(f'{clock()} rx request {pdu.hex(" ")}, answering not supported', flush=True)
+            os.write(fd, bytes([0x01, opcode, 0x00, 0x00, 0x06]))
+            continue
+        print(f'{clock()} rx ATT {pdu.hex(" ")}', flush=True)
+
+
+def writeCommand(fd, handle, value, label):
+    send(fd, bytes([0x52]) + handle.to_bytes(2, 'little') + value, label)
+
+
+def subscribe(fd, cccd_handle, label):
+    send(fd, bytes([0x12]) + cccd_handle.to_bytes(2, 'little') + b'\x01\x00', label)
+    pump(fd, 1.0)
+
+
+def handshake(fd, mode):
+    subscribe(fd, FFF1_CCCD_HANDLE, 'subscribe FFF1')
+    if mode != 'plain':
+        subscribe(fd, AE02_CCCD_HANDLE, 'subscribe AE02')
+    pump(fd, 2.0, 0x12)
+    if mode == 'replay':
+        for packet in REPLAY_AE01:
+            writeCommand(fd, AE01_HANDLE, bytes.fromhex(packet), 'AE01')
+            pump(fd, 0.3)
+    if mode != 'plain':
+        writeCommand(fd, AE01_HANDLE, bytes.fromhex(FEDCBA_INFO_REQUEST), 'AE01 info')
+        pump(fd, 0.5)
+
+    global connection_count, unit_code
+    connection_count += 1
+    unit_code = UNIT_LB if ALTERNATE_UNITS and connection_count % 2 == 1 else UNIT_KG
+    writeCommand(fd, FFF2_HANDLE, withChecksum(f'130aff{unit_code:02x}1000000200'), f'config unit {unit_code}')
+    pump(fd, 2.0, 0x14)
+    qn_seconds = int(time.time()) - QN_EPOCH
+    writeCommand(fd, FFF2_HANDLE, withChecksum('2009ff' + qn_seconds.to_bytes(4, 'little').hex() + '98'), 'time')
+    pump(fd, 2.0, 0x21)
+    # The app also sends A0 0D 04 FE 00.. here, which its code calls deleteUser (index FE);
+    # skipped so registered users and their slots are kept.
+    # A0 01 [slot 00 = new] [user id u16 BE] [profile] registers a user; the A1 reply's byte 3 is
+    # the slot the scale assigned. A0 02 [slot] [user id] [profile] then selects that user.
+    # The weight memory may be per user, so CS10E_USER_ID=fresh registers a new id each connection.
+    user_id = int(time.time()) % 60000 + 2000 if USER_ID_TEXT == 'fresh' else int(USER_ID_TEXT)
+    user_hex = user_id.to_bytes(2, 'big').hex()
+    writeCommand(fd, FFF2_HANDLE, withChecksum('a00d0100' + user_hex + PROFILE_BODY), f'A0 01 register user {user_id}')
+    reply = pump(fd, 2.0, 0xA1)
+    slot = reply[3] if reply != None and len(reply) > 3 else 0x02
+    print(f'{clock()} user {user_id} got slot {slot}', flush=True)
+    writeCommand(fd, FFF2_HANDLE, withChecksum('2206ff0005'), 'stored-data query')
+    writeCommand(fd, FFF2_HANDLE, withChecksum(f'a00d02{slot:02x}' + user_hex + PROFILE_BODY), f'A0 02 select slot {slot}')
+    pump(fd, 2.0, 0xA1)
+    last_weight = round(LAST_WEIGHT_KG*100).to_bytes(2, 'big').hex()
+    writeCommand(fd, FFF2_HANDLE, withChecksum('a20602' + last_weight), 'A2 last weight')
+
+
+def main():
+    global measurement_limit
+    if len(sys.argv) not in (2, 3, 4) or sys.argv[1] not in ('plain', 'fedcba', 'replay'):
+        sys.exit('Usage: cs10e_probe.py plain|fedcba|replay [SESSION_SECONDS [MEASUREMENTS]]')
+    mode = sys.argv[1]
+    session_seconds = float(sys.argv[2]) if len(sys.argv) >= 3 else 60
+    if len(sys.argv) == 4:
+        measurement_limit = int(sys.argv[3])
+    # Stays connected for the whole session and reconnects if the scale drops the link.
+    session_end = time.monotonic() + session_seconds
+    print(f'{clock()} mode {mode}; waiting for {SCALE_ADDRESS}, step on the scale', flush=True)
+    print(f'{clock()} recording complete measurements to {record_path}', flush=True)
+    while time.monotonic() < session_end and not limitReached():
+        fd = connect(min(session_end, time.monotonic() + CONNECT_SECONDS))
+        if fd == None:
+            continue
+        print(f'{clock()} connected', flush=True)
+        try:
+            handshake(fd, mode)
+            print(f'{clock()} handshake sent; listening until the session ends', flush=True)
+            pump(fd, session_end - time.monotonic())
+        except (ConnectionError, OSError) as error:
+            print(f'{clock()} disconnected: {error}', flush=True)
+        os.close(fd)
+    print(f'{clock()} session over, {recorded_count} measurements saved', flush=True)
+
+
+if __name__ == '__main__':
+    main()
