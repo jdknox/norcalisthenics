@@ -49,6 +49,19 @@
         table { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-numeric: tabular-nums; }
         td { padding: 8px 0; border-bottom: 1px solid #222c28; color: #c8d3cc; }
         td.grams { text-align: right; color: #eef3ef; }
+        .cs10e table { font-size: 13px; }
+        .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
+        .cs10e th:first-child, .cs10e td:first-child { text-align: left; }
+        .cs10e td { text-align: right; vertical-align: top; }
+        .cs10e td + td, .cs10e th + th { padding-left: 8px; }
+        .cs10e tr.summary td { color: #abb9b1; }
+        .cs10e .sub { display: block; margin-top: 2px; color: #85968d; font-size: 11px; }
+        .cs10e .empty { color: #85968d; font-size: 13px; }
+        .context-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+        .context-button { padding: 7px 14px; border: 1px solid #3a4a42; border-radius: 6px; background: #19221e; color: #eef3ef; font: inherit; font-size: 13px; cursor: pointer; }
+        .context-button:hover { border-color: #c9f785; }
+        .context-button.active { border-color: #c9f785; color: #c9f785; }
+        .context-button:disabled { opacity: .45; cursor: default; }
     </style>
 </head>
 <body>
@@ -83,6 +96,23 @@
             <span id="control-message" class="control-message"></span>
         </div>
     </div>
+    <h2>BODY SCALE CONTEXT</h2>
+    <div class="context-buttons">
+        <button type="button" class="context-button" data-context="morning">Morning</button>
+        <button type="button" class="context-button" data-context="pre-workout">Pre-workout</button>
+        <button type="button" class="context-button" data-context="post-workout">Post-workout</button>
+        <button type="button" class="context-button" data-context="rest-day">Rest day</button>
+        <button type="button" class="context-button" data-context="">Clear</button>
+    </div>
+    <div id="context-detail" class="detail"></div>
+    <section class="cs10e">
+        <h2>BODY SCALE TODAY · Ω 20 KHZ / 100 KHZ</h2>
+        <table>
+            <thead><tr><th>Time</th><th>kg</th><th>LH</th><th>RH</th><th>LF</th><th>RF</th><th>T</th></tr></thead>
+            <tbody id="cs10e-readings"></tbody>
+        </table>
+        <div id="cs10e-empty" class="empty">No body scale readings today.</div>
+    </section>
     <section id="live" class="live stale" hidden>
         <h2>LIVE FRAMES</h2>
         <ol id="live-values"></ol>
@@ -285,6 +315,7 @@ function renderStatus(state)
     }
     document.getElementById('detail').textContent = detail;
     renderControl(state);
+    renderContext(state.cs10e);
     renderLive(state.live_values, current);
     renderFlags(state.live_values);
     renderHistory(state.history);
@@ -415,6 +446,184 @@ function sendConnection()
 
 document.getElementById('connection-button').addEventListener('click', sendConnection);
 
+const CS10E_POLL_MS = 10000;
+// Segments in table order; each has a 20 kHz and a 100 kHz channel, adjacent in the reading.
+const CS10E_SEGMENTS = ['LH', 'RH', 'LF', 'RF', 'T'];
+
+function addCell(row, main_text, sub_text)
+{
+    let cell = document.createElement('td');
+    cell.textContent = main_text;
+    if (sub_text != '')
+    {
+        let sub = document.createElement('span');
+        sub.className = 'sub';
+        sub.textContent = sub_text;
+        cell.appendChild(sub);
+    }
+    row.appendChild(cell);
+}
+
+function addSegmentCells(row, ohms_by_channel, channels, digits)
+{
+    for (let index = 0; index < CS10E_SEGMENTS.length; index += 1)
+    {
+        let segment = CS10E_SEGMENTS[index];
+        let low = ohms_by_channel[channels.indexOf(segment + '20')];
+        let high = ohms_by_channel[channels.indexOf(segment + '100')];
+        addCell(row, low.toFixed(digits), high.toFixed(digits));
+    }
+}
+
+function columnStatistics(readings, column)
+{
+    let total = 0;
+    for (let index = 0; index < readings.length; index += 1)
+    {
+        total += column(readings[index]);
+    }
+    let mean = total/readings.length;
+    let squares = 0;
+    for (let index = 0; index < readings.length; index += 1)
+    {
+        squares += (column(readings[index]) - mean)**2;
+    }
+    return [mean, Math.sqrt(squares/(readings.length - 1))];
+}
+
+function renderCs10e(data)
+{
+    let body = document.getElementById('cs10e-readings');
+    body.textContent = '';
+    let readings = data.readings;
+    document.getElementById('cs10e-empty').hidden = readings.length > 0;
+    for (let index = 0; index < readings.length; index += 1)
+    {
+        let reading = readings[index];
+        let row = document.createElement('tr');
+        let label = reading.context;
+        if (reading.notes != '')
+        {
+            label = (label == '' ? '' : label + ' · ') + reading.notes;
+        }
+        addCell(row, reading.measured_at.slice(11, 19), label);
+        addCell(row, reading.weight_kg.toFixed(2), '');
+        addSegmentCells(row, reading.ohms, data.channels, 1);
+        body.appendChild(row);
+    }
+    if (readings.length < 2)
+    {
+        return;
+    }
+    let means = [];
+    let deviations = [];
+    for (let channel = 0; channel < data.channels.length; channel += 1)
+    {
+        let statistics = columnStatistics(readings, function (reading) { return reading.ohms[channel]; });
+        means.push(statistics[0]);
+        deviations.push(statistics[1]);
+    }
+    let weight = columnStatistics(readings, function (reading) { return reading.weight_kg; });
+    let mean_row = document.createElement('tr');
+    mean_row.className = 'summary';
+    addCell(mean_row, 'Mean', 'n ' + readings.length);
+    addCell(mean_row, weight[0].toFixed(2), '');
+    addSegmentCells(mean_row, means, data.channels, 1);
+    body.appendChild(mean_row);
+    let deviation_row = document.createElement('tr');
+    deviation_row.className = 'summary';
+    addCell(deviation_row, 'SD', '');
+    addCell(deviation_row, weight[1].toFixed(2), '');
+    addSegmentCells(deviation_row, deviations, data.channels, 1);
+    body.appendChild(deviation_row);
+}
+
+function pollCs10e()
+{
+    let request = new XMLHttpRequest();
+    request.open('GET', '/api/cs10e');
+    request.timeout = 5000;
+    request.onload = function ()
+    {
+        if (request.status == 200)
+        {
+            renderCs10e(JSON.parse(request.responseText));
+        }
+        window.setTimeout(pollCs10e, CS10E_POLL_MS);
+    };
+    request.onerror = function ()
+    {
+        window.setTimeout(pollCs10e, CS10E_POLL_MS);
+    };
+    request.ontimeout = request.onerror;
+    request.send();
+}
+
+// The CS10E body scale logger writes the chosen context into each measurement for 2 hours.
+let context_pending = false;
+let context_error = '';
+
+function renderContext(cs10e)
+{
+    let buttons = document.querySelectorAll('.context-button');
+    for (let index = 0; index < buttons.length; index += 1)
+    {
+        let button = buttons[index];
+        let context = button.getAttribute('data-context');
+        button.className = (context != '' && context == cs10e.context) ? 'context-button active' : 'context-button';
+        button.disabled = context_pending;
+    }
+    let detail = 'No context: body scale readings are untagged.';
+    if (cs10e.context != '')
+    {
+        detail = 'Tagging body scale readings "' + cs10e.context + '" until ' + formatClock(cs10e.expires_at).slice(0, 5) + '.';
+    }
+    if (context_error != '')
+    {
+        detail = context_error;
+    }
+    document.getElementById('context-detail').textContent = detail;
+}
+
+function sendContext(context)
+{
+    context_pending = true;
+    context_error = '';
+    let request = new XMLHttpRequest();
+    request.open('POST', '/api/context');
+    request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+    request.setRequestHeader('Content-Type', 'application/json');
+    request.timeout = 3000;
+    request.onload = function ()
+    {
+        context_pending = false;
+        if (request.status != 202)
+        {
+            context_error = 'Request failed: ' + request.status + ' ' + request.responseText;
+        }
+    };
+    request.onerror = function ()
+    {
+        context_pending = false;
+        context_error = 'Request failed: Pi unreachable';
+    };
+    request.ontimeout = request.onerror;
+    request.send(JSON.stringify({context: context}));
+}
+
+function setupContextButtons()
+{
+    let buttons = document.querySelectorAll('.context-button');
+    for (let index = 0; index < buttons.length; index += 1)
+    {
+        let button = buttons[index];
+        button.addEventListener('click', function ()
+        {
+            sendContext(button.getAttribute('data-context'));
+        });
+    }
+}
+
 const DEBUG_KEY = 'arboleaf-debug';
 
 function applyDebug(enabled)
@@ -435,8 +644,10 @@ function setupDebugSwitch()
 }
 
 setupDebugSwitch();
+setupContextButtons();
 renderFlags([]);
 pollStatus();
+pollCs10e();
 </script>
 </body>
 </html>
