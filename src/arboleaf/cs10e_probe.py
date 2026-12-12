@@ -10,8 +10,11 @@ import ctypes
 import errno
 import os
 import select
+import socket
 import statistics
+import struct
 import sys
+import threading
 import time
 
 import arboreader
@@ -146,6 +149,24 @@ def limitReached():
     return measurement_limit != None and recorded_count >= measurement_limit
 
 
+# cs10e_context.sh writes the current context (morning, pre-workout, post-workout, rest-day, ...)
+# here; it tags the measurements recorded within CONTEXT_SECONDS of being set.
+context_path = os.path.expanduser('~/.local/share/norcalisthenics/arboleaf/cs10e-context.txt')
+CONTEXT_SECONDS = 2*3600
+
+
+def currentContext():
+    try:
+        if time.time() - os.path.getmtime(context_path) > CONTEXT_SECONDS:
+            return ''
+        handle = open(context_path)
+        text = handle.read().strip()
+        handle.close()
+    except OSError:
+        return ''
+    return text.replace(',', ';').replace('\n', ' ')
+
+
 def recordMeasurement(source, value, record_time, kilograms, measured_ohms, corrected_ohms):
     global recorded_count
     # Any zero means the scale aborted (it shows no result); the values it did send are unreliable.
@@ -158,16 +179,17 @@ def recordMeasurement(source, value, record_time, kilograms, measured_ohms, corr
     right_leg_ratio = measured_ohms[6]/measured_ohms[4]
     if right_leg_ratio > RIGHT_HEEL_SUSPECT_RATIO:
         notes = f'RF20/LF20 {right_leg_ratio:.2f}: check right heel contact'
+    context = currentContext()
     pairs = ' '.join(f'{name}={ohms:.1f}' for name, ohms in zip(CHANNEL_NAMES, measured_ohms))
-    print(f'{clock()} {source} {kilograms:.2f} kg at {record_time}: {pairs} {notes}', flush=True)
+    print(f'{clock()} {source} {kilograms:.2f} kg at {record_time} [{context}]: {pairs} {notes}', flush=True)
     new_file = not os.access(record_path, os.F_OK)
     handle = open(record_path, 'a')
     if new_file:
         corrected_names = ','.join(f'{name}_corrected' for name in CHANNEL_NAMES)
-        handle.write(f'received,source,measured_at,weight_kg,{",".join(CHANNEL_NAMES)},{corrected_names},notes,raw\n')
+        handle.write(f'received,source,measured_at,weight_kg,{",".join(CHANNEL_NAMES)},{corrected_names},context,notes,raw\n')
     received = time.strftime('%Y-%m-%dT%H:%M:%S%z')
     numbers = ','.join(f'{ohms:.1f}' for ohms in measured_ohms + corrected_ohms)
-    handle.write(f'{received},{source},{record_time},{kilograms:.2f},{numbers},{notes},{value.hex()}\n')
+    handle.write(f'{received},{source},{record_time},{kilograms:.2f},{numbers},{context},{notes},{value.hex()}\n')
     recorded_count += 1
     handle.close()
 
@@ -259,6 +281,39 @@ def connect(deadline):
     return None
 
 
+# About 4 s after connecting the scale asks (L2CAP connection parameter update) for a 15-35 ms
+# interval and a 3 s supervision timeout. Through a wall at -89 dBm it loses more than 3 s of
+# packets around the impedance phase and the link drops (btmon, 2026-12-11 20:05). As central, the
+# Pi then sets the same interval with a 10 s timeout. Sending HCI commands needs CAP_NET_RAW,
+# which pi_cs10e_logger.service grants.
+SOL_L2CAP = 6
+L2CAP_CONNINFO = 0x02
+HCI_LE_CONNECTION_UPDATE = 0x2013
+CONNECTION_UPDATE_DELAY_SECONDS = 6.0
+SUPERVISION_TIMEOUT_10MS = 1000
+
+
+def connectionHandle(fd):
+    info = ctypes.create_string_buffer(8)
+    size = ctypes.c_uint32(len(info))
+    arboreader.check(arboreader.libc.getsockopt(fd, SOL_L2CAP, L2CAP_CONNINFO, info, ctypes.byref(size)), 'getsockopt L2CAP_CONNINFO')
+    return struct.unpack('<H', info.raw[:2])[0]
+
+
+def lengthenSupervisionTimeout(handle):
+    # Interval 12-28 x 1.25 ms, latency 0, timeout x 10 ms, connection event length 0.
+    parameters = struct.pack('<HHHHHHH', handle, 12, 28, 0, SUPERVISION_TIMEOUT_10MS, 0, 0)
+    packet = struct.pack('<BHB', 0x01, HCI_LE_CONNECTION_UPDATE, len(parameters)) + parameters
+    try:
+        hci = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+        hci.bind((0,))
+        hci.send(packet)
+        hci.close()
+        print(f'{clock()} tx LE connection update, handle {handle:#x}, supervision timeout {SUPERVISION_TIMEOUT_10MS*10} ms', flush=True)
+    except OSError as error:
+        print(f'{clock()} LE connection update failed: {error}', flush=True)
+
+
 def send(fd, pdu, label):
     print(f'{clock()} tx {label} {pdu.hex(" ")}', flush=True)
     os.write(fd, pdu)
@@ -340,8 +395,13 @@ def handshake(fd, mode):
     qn_seconds = int(time.time()) - QN_EPOCH
     writeCommand(fd, FFF2_HANDLE, withChecksum('2009ff' + qn_seconds.to_bytes(4, 'little').hex() + '98'), 'time')
     pump(fd, 2.0, 0x21)
-    # The app also sends A0 0D 04 FE 00.. here, which its code calls deleteUser (index FE);
-    # skipped so registered users and their slots are kept.
+    # A0 04 FE is the app's deleteUser (index FE). It clears the users registered on earlier
+    # connections; without it, every A0 01 below takes a new slot until all 8 are full, and then
+    # the scale dropped the link mid-measurement (2026-12-11 19:39-19:42). Fresh mode skips it
+    # to test whether the weight memory follows the user.
+    if USER_ID_TEXT != 'fresh':
+        writeCommand(fd, FFF2_HANDLE, withChecksum('a00d04fe' + '00'*8), 'A0 04 delete users')
+        pump(fd, 2.0, 0xA1)
     # A0 01 [slot 00 = new] [user id u16 BE] [profile] registers a user; the A1 reply's byte 3 is
     # the slot the scale assigned. A0 02 [slot] [user id] [profile] then selects that user.
     # The weight memory may be per user, so CS10E_USER_ID=fresh registers a new id each connection.
@@ -375,12 +435,18 @@ def main():
         if fd == None:
             continue
         print(f'{clock()} connected', flush=True)
+        update_timer = None
         try:
+            update_timer = threading.Timer(CONNECTION_UPDATE_DELAY_SECONDS, lengthenSupervisionTimeout, (connectionHandle(fd),))
+            update_timer.daemon = True
+            update_timer.start()
             handshake(fd, mode)
             print(f'{clock()} handshake sent; listening until the session ends', flush=True)
             pump(fd, session_end - time.monotonic())
         except (ConnectionError, OSError) as error:
             print(f'{clock()} disconnected: {error}', flush=True)
+        if update_timer != None:
+            update_timer.cancel()
         os.close(fd)
     print(f'{clock()} session over, {recorded_count} measurements saved', flush=True)
 

@@ -6,6 +6,8 @@ Wants=bluetooth.service
 [Service]
 Type=simple
 User=knox
+# Lets the probe send the HCI LE Connection Update that lengthens the supervision timeout.
+AmbientCapabilities=CAP_NET_RAW
 WorkingDirectory=/home/knox/.local/share/norcalisthenics/arboleaf
 # A one-year session; Restart covers the exit at its end and any crash.
 ExecStart=/usr/bin/python3 -u /home/knox/.local/share/norcalisthenics/arboleaf/cs10e_probe.py plain 31536000
