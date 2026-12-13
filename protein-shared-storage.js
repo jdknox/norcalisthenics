@@ -6,8 +6,7 @@
 */
 
 let protein_storage_url = '/api/storage';
-let protein_storage_timeout_ms = 10000;
-let protein_storage_write_timeout_ms = 30000;
+let protein_storage_timeout_ms = 30000;
 
 function proteinStorageUrl(key)
 {
@@ -32,8 +31,8 @@ function readProteinStorageJson(response)
 
 function proteinStorageFetch(url, options)
 {
-  // Saves upload the complete database, so allow extra time on slow links.
-  let timeout_ms = options.method == 'POST' ? protein_storage_write_timeout_ms : protein_storage_timeout_ms;
+  // Reads and writes transfer the full pantry database.
+  let timeout_ms = protein_storage_timeout_ms;
   let controller = new AbortController();
   let timed_out = false;
   let timeout_id = setTimeout(function()
@@ -44,10 +43,10 @@ function proteinStorageFetch(url, options)
 
   options.signal = controller.signal;
 
-  return fetch(url, options).then(function(response)
+  return fetch(url, options).then(readProteinStorageJson).then(function(result)
   {
     clearTimeout(timeout_id);
-    return response;
+    return result;
   }, function(error)
   {
     clearTimeout(timeout_id);
@@ -61,7 +60,7 @@ function getProteinStorage(key)
   return proteinStorageFetch(proteinStorageUrl(key), {
     method: 'GET',
     cache: 'no-store'
-  }).then(readProteinStorageJson);
+  });
 }
 
 function setProteinStorage(key, value, revision)
@@ -76,7 +75,7 @@ function setProteinStorage(key, value, revision)
     method: 'POST',
     headers: headers,
     body: value
-  }).then(readProteinStorageJson);
+  });
 }
 
 window.storage = {
