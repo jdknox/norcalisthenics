@@ -6,6 +6,7 @@
 #   fedcba  also subscribe to AE02 and send the plain fe dc ba info request on AE01
 #   replay  also replay the app's encrypted AE01 packets from that capture
 # Step on the scale after starting; it only advertises while awake.
+import csv
 import ctypes
 import errno
 import os
@@ -118,7 +119,6 @@ settling_weights = []
 # between lb and kg on every connection, to test whether a unit change clears the weight memory.
 UNIT_KG = 0x01
 UNIT_LB = 0x02
-KG_PER_LB = 0.45359237
 ALTERNATE_UNITS = os.environ.get('CS10E_ALTERNATE_UNITS') == '1'
 connection_count = 0
 unit_code = UNIT_KG
@@ -153,6 +153,37 @@ def limitReached():
 # here; it tags the measurements recorded within CONTEXT_SECONDS of being set.
 context_path = os.path.expanduser('~/.local/share/norcalisthenics/arboleaf/cs10e-context.txt')
 CONTEXT_SECONDS = 2*3600
+
+
+def readMeasurements(first_date):
+    # The measurements recorded on first_date (YYYY-MM-DD) or later, oldest first. Each logger
+    # start writes a new file, so a day's measurements can sit in the previous day's file. The
+    # scale resends stored (B4) records, sometimes with a slightly different time; identical
+    # impedances mean the same measurement.
+    directory = os.path.dirname(record_path)
+    if not os.path.isdir(directory):
+        return []
+    day_before = time.strftime('%Y-%m-%d', time.localtime(time.mktime(time.strptime(first_date, '%Y-%m-%d')) - 86400)) if first_date else ''
+    measurements = {}
+    for name in sorted(os.listdir(directory)):
+        if not name.startswith('cs10e-') or not name.endswith('.csv') or name.endswith('-weights.csv'):
+            continue
+        if name[6:16] < day_before:
+            continue
+        handle = open(os.path.join(directory, name), newline='')
+        for row in csv.DictReader(handle):
+            if (row.get('measured_at') or '')[:10] < first_date:
+                continue
+            try:
+                ohms = [float(row[channel]) for channel in CHANNEL_NAMES]
+                kilograms = float(row['weight_kg'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            key = tuple(ohms)
+            if key not in measurements:
+                measurements[key] = {'measured_at': row['measured_at'], 'source': row['source'], 'weight_kg': kilograms, 'ohms': ohms, 'context': row.get('context') or '', 'notes': row.get('notes') or ''}
+        handle.close()
+    return sorted(measurements.values(), key=lambda measurement: measurement['measured_at'])
 
 
 def currentContext():
@@ -212,19 +243,19 @@ def noteWeightFrame(value):
     # Collects live weights until the stable frame, then logs the stable weight beside the
     # median and SD of the settling weights near it, and how many of the last settling frames
     # already equaled the stable value (the memory snapping in).
-    # Values are in the unit the config frame selected (kg or lb), in hundredths.
+    # Always kg in hundredths: the config frame's unit only changes the display (unit test,
+    # 2026-12-11 14:52).
     global settling_weights
-    weight = ((value[5] << 8) | value[6])/100
+    kilograms = ((value[5] << 8) | value[6])/100
     if value[3] != 0x01:
-        settling_weights.append(weight)
+        settling_weights.append(kilograms)
         return
     if not settling_weights:
         return
-    window = SETTLING_WINDOW_KG if unit_code == UNIT_KG else SETTLING_WINDOW_KG/KG_PER_LB
-    near = [settling for settling in settling_weights if abs(settling - weight) <= window]
+    near = [settling for settling in settling_weights if abs(settling - kilograms) <= SETTLING_WINDOW_KG]
     trailing_equal = 0
     for settling in reversed(settling_weights):
-        if settling != weight:
+        if settling != kilograms:
             break
         trailing_equal += 1
     settling_weights = []
@@ -232,16 +263,35 @@ def noteWeightFrame(value):
         return
     median = statistics.median(near)
     deviation = statistics.stdev(near) if len(near) > 1 else 0.0
-    unit_name = 'kg' if unit_code == UNIT_KG else 'lb'
-    kilograms = weight if unit_code == UNIT_KG else weight*KG_PER_LB
-    print(f'{clock()} stable {weight:.2f} {unit_name} ({kilograms:.3f} kg), settling median {median:.3f} sd {deviation:.3f} n {len(near)}, last {trailing_equal} equal to stable', flush=True)
+    print(f'{clock()} stable {kilograms:.2f} kg, settling median {median:.3f} sd {deviation:.3f} n {len(near)}, last {trailing_equal} equal to stable', flush=True)
     new_file = not os.access(weights_path, os.F_OK)
     handle = open(weights_path, 'a')
     if new_file:
-        handle.write('received,unit,last_weight_sent_kg,stable,stable_kg,settling_median,settling_sd,settling_n,trailing_equal_n,settling_weights\n')
+        handle.write('received,display_unit,last_weight_sent_kg,stable_kg,settling_median_kg,settling_sd_kg,settling_n,trailing_equal_n,settling_weights\n')
     received = time.strftime('%Y-%m-%dT%H:%M:%S%z')
     weights_text = ' '.join(f'{settling:.2f}' for settling in near)
-    handle.write(f'{received},{unit_name},{LAST_WEIGHT_KG:.2f},{weight:.2f},{kilograms:.3f},{median:.3f},{deviation:.3f},{len(near)},{trailing_equal},{weights_text}\n')
+    unit_name = 'kg' if unit_code == UNIT_KG else 'lb'
+    handle.write(f'{received},{unit_name},{LAST_WEIGHT_KG:.2f},{kilograms:.2f},{median:.3f},{deviation:.3f},{len(near)},{trailing_equal},{weights_text}\n')
+    handle.close()
+    appendWeighIn(kilograms)
+
+
+# The protein site groups and averages the Etekcity's weigh-ins from the CSVs in the bia
+# directory; each CS10E weigh-in goes there in the same format. Its impedance column stays empty:
+# the ten segment values are not comparable with the Etekcity's single foot-to-foot value and
+# stay in the arboleaf CSVs.
+WEIGH_IN_PATH = os.path.expanduser('~/.local/share/norcalisthenics/bia/cs10e_weight_only.csv')
+
+
+def appendWeighIn(kilograms):
+    new_file = not os.access(WEIGH_IN_PATH, os.F_OK)
+    handle = open(WEIGH_IN_PATH, 'a')
+    if new_file:
+        handle.write('unix_timestamp,iso8601_timestamp,weight_kg,impedance_ohms\n')
+    now = time.time()
+    offset = time.strftime('%z', time.localtime(now))
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now)) + offset[:3] + ':' + offset[3:]
+    handle.write(f'{int(now)},{stamp},{kilograms:.3f},\n')
     handle.close()
 
 

@@ -137,7 +137,7 @@ const WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1';
 const BLUETOOTH_WEIGH_INS_KEY = 'protein-loadout:bluetooth-weigh-ins';
 const SCALE_BACKUP_KEY = 'protein-loadout:scale-backup';
 const SCALE_BACKUP_COLUMNS = ['file', 'unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms'];
-const SCALE_BACKUP_FILES = ['impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv'];
+const SCALE_BACKUP_FILES = ['impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv', 'cs10e_weight_only.csv'];
 let g_scale_backup_rows = null;
 let g_scale_backup_pending = false;
 let g_scale_backup_fresh = false;
@@ -9533,7 +9533,7 @@ function groupScaleReadings(readings, records, links)
       visible.push(
       {
         id:'mean:' + id, group_id:id, date:accepted[0].date, timestamp:accepted[0].timestamp,
-        end_timestamp:accepted[accepted.length - 1].timestamp, source:'bluetooth_average',
+        end_timestamp:accepted[accepted.length - 1].timestamp, source:'bluetooth_average', scale:accepted[0].scale,
         raw_weight_kg:total_raw_kg/accepted.length, corrected_grams:total_grams/accepted.length,
         impedance_ohms:impedance_count ? total_impedance/impedance_count : null,
         reading_count:accepted.length, impedance_count, readings:accepted, members
@@ -9867,7 +9867,7 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   let is_reference = reference && (reference.id == reading.id || reference.id == linked?.id);
   let impedance = linked ? linked.impedance_ohms : reading.impedance_ohms;
   let weight = renderScaleWeight(correctedScaleGrams(reading, records), is_reference, records);
-  let label = reading.source == 'checkpoint' ? massEventLabel(event.event_type) : reading.source == 'bluetooth' ? 'Bluetooth' : 'Manual weigh-in';
+  let label = reading.source == 'checkpoint' ? massEventLabel(event.event_type) : reading.source == 'bluetooth' ? (reading.scale == 'cs10e' ? 'CS10E' : 'Bluetooth') : 'Manual weigh-in';
   let details = '';
   if (info?.net_bracket_mass_kg != null) details = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
   else if (info?.anchor_reset) details = 'new anchor';
@@ -10006,7 +10006,7 @@ function renderScaleGroupRow(event, group, records, roles, info, readings, links
       ${is_reference || mass_out ? `<div class="mass-event-detail">${is_reference ? '<span class="scale-reference-marker">reference</span>' : ''}${is_reference && mass_out ? ' · ' : ''}${esc(mass_out)}</div>` : ''}
       ${renderEvacuationPicks(group, roles)}
       <details class="scale-group-details" id="scale-group:${esc(group.group_id)}"${open ? ' open' : ''}>
-        <summary class="mass-event-detail">Mean of ${group.reading_count} readings${impedance_count}</summary>`;
+        <summary class="mass-event-detail">Mean of ${group.reading_count} ${group.scale == 'cs10e' ? 'CS10E ' : ''}readings${impedance_count}</summary>`;
   for (let member of group.members)
   {
     let reading = member.reading;
