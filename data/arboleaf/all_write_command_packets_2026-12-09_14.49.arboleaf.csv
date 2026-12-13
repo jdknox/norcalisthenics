@@ -1,0 +1,7 @@
+"No.","Time","Source","Destination","Protocol","Length","Value","Opcode","Info"
+"441","1.808978","c0:1c:6a:79:16:72 (P9P_6.8)","ff:03:00:76:17:42 (QN-KS)","ATT","14","","Write Request","Sent Write Request, Handle: 0x0013 (Unknown: Unknown: Client Characteristic Configuration)"
+"492","2.006566","c0:1c:6a:79:16:72 (P9P_6.8)","ff:03:00:76:17:42 (QN-KS)","ATT","17","19050e103c","Write Command","Sent Write Command, Handle: 0x0015 (Unknown: Aliro)"
+"12918","81.750852","c0:1c:6a:79:16:72 (P9P_6.8)","ff:03:00:76:17:42 (QN-KS)","ATT","14","","Write Request","Sent Write Request, Handle: 0x0013 (Unknown: Unknown: Client Characteristic Configuration)"
+"12972","82.019027","c0:1c:6a:79:16:72 (P9P_6.8)","ff:03:00:76:17:42 (QN-KS)","ATT","17","19050e103c","Write Command","Sent Write Command, Handle: 0x0015 (Unknown: Aliro)"
+"17671","112.056368","c0:1c:6a:79:16:72 (P9P_6.8)","ff:03:00:76:17:42 (QN-KS)","ATT","14","","Write Request","Sent Write Request, Handle: 0x0013 (Unknown: Unknown: Client Characteristic Configuration)"
+"17726","112.338448","c0:1c:6a:79:16:72 (P9P_6.8)","ff:03:00:76:17:42 (QN-KS)","ATT","17","19050e103c","Write Command","Sent Write Command, Handle: 0x0015 (Unknown: Aliro)"

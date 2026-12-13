@@ -24,6 +24,10 @@ app_uid=$(adb shell pm list packages -U com.qingniu.arboleaf | sed 's/.*uid://')
 adb logcat -d --uid="$app_uid" > "$app_log_path"
 
 python3 -I "$source_dir/att_dump.py" "$log_path" $address > "$dump_path"
+# The full log is git-ignored; the trimmed one keeps only this device's connections for the repo.
+if [ -n "$address" ]; then
+    python3 -I "$source_dir/trim_snoop.py" "$log_path" "$data_dir/btsnoop-$stamp-$(printf '%s' "$address" | tr -d :).log" "$address"
+fi
 grep -v ' rx ATT 1b 12 00 20 04 01 25' "$dump_path" | grep -E ' (tx ATT (12|52|d2)|LE connect|disconnect)'
 grep -E 'BluetoothGatt: (onConnectionState|disconnect)|onPageFinished url => [^#]*#/$' "$app_log_path" | cut -c1-160
 printf '%s\n' "Snoop log: $log_path" "Full ATT dump: $dump_path" "App log: $app_log_path"
