@@ -1,0 +1,8 @@
+[Unit]
+Description=Monitor the Pi's Wi-Fi band and scan after fallback
+
+[Service]
+Type=oneshot
+RuntimeDirectory=pi-wifi-band
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 %h/.local/libexec/pi-wifi-band/monitor.py %t/pi-wifi-band/state.json
