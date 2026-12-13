@@ -178,7 +178,7 @@ def main(chrome):
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
     # Every reading in the reference group is flagged; the artifact averages them like the site.
     # The step-on without a measurement has no row.
-    assert [(row['daily_reference'], row['context']) for row in rows] == [('1', 'reference')]*3
+    assert [(row['daily_reference'], row['context']) for row in rows] == [('1', ''), ('1', 'test'), ('1', 'pre_workout')]
     assert rows[0]['timestamp'] == '2026-12-06T07:05:00-06:00' and rows[0]['z_20k_la'] == '295.0' and rows[0]['z_100k_tr'] == '22.3'
     weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
     assert [(row['scale'], row['source'], row['daily_reference']) for row in weigh_ins] == [
@@ -201,33 +201,84 @@ def main(chrome):
         singles().join() == 'cs10e:1796562340:77.900:';
     })()''')
     # Context labels: the logger's shows until one is picked on the site; a grouped reading's card labels
-    # the whole group, and None replaces a logged label.
+    # the whole group, and None clears a mixed group.
     single_row = '.scale-log-row:not(.scale-group-row)[data-reading^="cs10e:1796562340:"]'
-    assert evaluate(browser, session, f'''(() => {{
+    labels = evaluate(browser, session, f'''(() => {{
+      function selectValue(selector, value)
+      {{
+        let select = document.querySelector(selector);
+        select.value = value;
+        select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      }}
       let logged = document.querySelector('{single_row} .mass-event-detail').textContent.trim().startsWith('CS10E · Test');
-      document.querySelector('.scale-group-row [data-a="scale-group-edit"]').click();
+      let group_edit = '.scale-group-row [data-a="scale-group-edit"]';
+      document.querySelector(group_edit).click();
       let select = document.querySelector('[data-scale-group-edit="context"]');
-      let group_card = select.parentElement.textContent.startsWith('Context of all 2 readings') && select.value == '';
-      select.value = 'post_workout';
-      select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      let group_card = select.parentElement.textContent.startsWith('Context of all 2 readings') && select.value == 'mixed' &&
+        select.options[select.selectedIndex].textContent == 'Mixed' && document.querySelector('[data-workout-area]').hidden;
+      selectValue('[data-scale-group-edit="context"]', '');
+      document.querySelector('[data-a="scale-group-save"]').click();
+      document.querySelector(group_edit).click();
+      let cleared = document.querySelector('[data-scale-group-edit="context"]').value == '';
+      selectValue('[data-scale-group-edit="context"]', 'post_workout');
+      let area_visible = !document.querySelector('[data-workout-area]').hidden;
+      selectValue('[data-scale-group-edit="workout_area"]', 'lower_body');
       document.querySelector('[data-a="scale-group-save"]').click();
       // A member's card shows the group's label and would change it for the whole group.
       document.querySelector('.scale-group-row [data-a="scale-reading-edit"][data-reading^="cs10e:1796562300:"]').click();
-      let member_card = document.querySelector('[data-scale-edit="context"]').value == 'post_workout';
+      let member_card = document.querySelector('[data-scale-edit="context"]').value == 'post_workout' &&
+        document.querySelector('[data-scale-edit="workout_area"]').value == 'lower_body';
       document.querySelector('[data-a="mass-event-cancel"]').click();
       document.querySelector('{single_row} [data-a="scale-reading-edit"]').click();
       select = document.querySelector('[data-scale-edit="context"]');
-      let single_card = select.parentElement.textContent.startsWith('Context ') && select.value == 'test';
-      select.value = '';
-      select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      let single_card = select.parentElement.textContent.trim().startsWith('Context') && select.value == 'test' &&
+        document.querySelector('[data-workout-area]').hidden;
+      selectValue('[data-scale-edit="context"]', 'pre_workout');
+      selectValue('[data-scale-edit="workout_area"]', 'upper_body');
       document.querySelector('[data-a="scale-reading-save"]').click();
-      return logged && group_card && member_card && single_card &&
-        document.querySelector('.scale-group-row .mass-event-detail').textContent.startsWith('Post-workout') &&
-        document.querySelector('{single_row} .mass-event-detail').textContent.trim().startsWith('CS10E ·') == false;
+      return {{logged, group_card, cleared, area_visible, member_card, single_card,
+        group_label:document.querySelector('.scale-group-row .mass-event-detail').textContent.startsWith('Post-workout · Lower body'),
+        single_label:document.querySelector('{single_row} .mass-event-detail').textContent.startsWith('CS10E · Pre-workout · Upper body')}};
     }})()''')
+    assert labels and all(labels.values()), labels
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-mean-reference"]').click();''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
-    assert [row['context'] for row in rows] == ['post_workout', '', 'post_workout'], rows
+    assert [(row['daily_reference'], row['context'], row['workout_area']) for row in rows] == [
+        ('1', 'post_workout', 'lower_body'), ('0', 'pre_workout', 'upper_body'), ('1', 'post_workout', 'lower_body')
+    ], rows
+
+    # Restore the browser's full TSV into an empty scale directory.
+    evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
+      document.querySelector('[data-a="export-toggle"]').click();
+      document.querySelector('[data-f="tsv"]').click();''')
+    waitFor(browser, session, 'g_scale_backup_fresh && !g_scale_backup_pending')
+    backup = evaluate(browser, session, 'buildBackupTSV().text')
+    assert '[scale_readings]\nfile\tunix_timestamp\tiso8601_timestamp\tweight_kg\timpedance_ohms\tcs10e_data\n' in backup
+    connection.request('GET', '/api/protein-scale-backup')
+    assert all(len(row) == 5 for row in json.load(connection.getresponse()))
+    local = tempfile.TemporaryDirectory(prefix='protein-cs10e-restore-')
+    atexit.register(local.cleanup)
+    _, local_port = harness['startServer'](0, local.name)
+    cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{local_port}/protein-loadout.html'}, session)
+    waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight')
+    evaluate(browser, session, f'''g_import_text = {json.dumps(backup)};
+      parseImportText();
+      if (!g_import_pending) throw Error(g_import_status);
+      applyReplaceImport();''')
+    waitFor(browser, session, '!g_import_pending && !g_scale_restores.length && !g_sync_in_flight && !readUnsyncedFlag()')
+    local_connection = http.client.HTTPConnection('127.0.0.1', local_port, timeout=5)
+    assert exportRows(local_connection, '/api/cs10e-impedance.csv') == rows
+    local_connection.request('GET', '/api/protein-weigh-ins')
+    restored_readings = json.load(local_connection.getresponse())
+    assert restored_readings == readings
+    with open(local.name + '/storage.json', encoding='utf-8') as handle:
+        generation = json.load(handle)['protein-restored-scale:v1']
+    with open(local.name + '/restored-scale/' + generation + '/cs10e_step_ons.csv', newline='') as handle:
+        restored_step_ons = list(csv.reader(handle))
+    with open(fixture.name + '/cs10e_step_ons.csv', newline='') as handle:
+        assert restored_step_ons == list(csv.reader(handle))
     print('PASS: separate CS10E impedance reference, readings joining reference groups and single readings, context labels, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
 
 
