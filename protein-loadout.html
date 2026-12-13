@@ -13103,7 +13103,6 @@ function retryMissingAppResources()
 function refreshTodayCalorieWeight()
 {
   if (document.visibilityState != 'visible') return;
-  refreshWatchSteps();
   if (g_active_tab == 'mass') refreshBluetoothWeighIns();
   if (g_view_date != todayISO()) return;
   if (bodyCompEstimateForDate(g_view_date))
@@ -13115,9 +13114,15 @@ function refreshTodayCalorieWeight()
   refreshTrendsEstimates();
 }
 
+function refreshVisibleWatchSteps()
+{
+  if (document.visibilityState == 'visible') refreshWatchSteps();
+}
+
 document.addEventListener('visibilitychange', saveInputWhenHidden);
 window.addEventListener('pagehide', flushPendingInputSave);
 setInterval(refreshTodayCalorieWeight, 60000);
+setInterval(refreshVisibleWatchSteps, 10000);
 
 function shouldGuardBrowserBack()
 {

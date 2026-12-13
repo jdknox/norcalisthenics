@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for Gadgetbridge backups
+
+[Path]
+PathChanged=%h/gadgetbridge/Gadgetbridge.zip
+PathChanged=%h/gadgetbridge
+Unit=watch-steps.service
+
+[Install]
+WantedBy=default.target
