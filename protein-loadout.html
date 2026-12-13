@@ -1420,19 +1420,24 @@ function dayTotals(date)
   let protein = 0;
   let kcal = 0;
   let grams = 0;
+  let has_kcal = false;
 
-  if (!day) return { protein:0, kcal:0, grams:0 };
+  if (!day) return { protein:0, kcal:0, grams:0, has_kcal:false };
 
   for (let i = 0; i < day.length; ++i)
   {
     if (logEntryIsDeleted(day[i])) continue;
     if (day[i].protein_g != null) protein += day[i].protein_g;
-    if (day[i].kcal != null) kcal += day[i].kcal;
+    if (day[i].kcal != null)
+    {
+      kcal += day[i].kcal;
+      has_kcal = true;
+    }
     if (day[i].grams != null) grams += Number(day[i].grams);
     else if (day[i].recipe_snapshot) grams += knownIngredientGrams(day[i].recipe_snapshot);
   }
 
-  return { protein:protein, kcal:kcal, grams:grams };
+  return { protein:protein, kcal:kcal, grams:grams, has_kcal:has_kcal };
 }
 
 function pad2(n)
@@ -5317,9 +5322,9 @@ function parseBodyweightKcalActivityImport(text)
   };
 }
 
-function sortedBodyweightKcalExportDates()
+function sortedBodyweightKcalExportDates(today)
 {
-  let seen = {};
+  let seen = {[today]:true};
   let dates = [];
 
   for (let date in g_bodyweight_by_date) seen[date] = true;
@@ -5336,7 +5341,8 @@ function sortedBodyweightKcalExportDates()
 
 function buildBodyweightKcalCSV()
 {
-  let dates = sortedBodyweightKcalExportDates();
+  let today = todayISO();
+  let dates = sortedBodyweightKcalExportDates(today);
   let lines = ['date,body_mass_kg,daily_kcal,water_in_kg,mass_in_kg,steps,ebike_minutes,ebike_km'];
 
   for (let i = 0; i < dates.length; ++i)
@@ -5353,15 +5359,26 @@ function buildBodyweightKcalCSV()
     {
       bodyweight_kg = lowest_weigh_in_kg;
     }
-    if (bodyweight_kg == null && totals.kcal <= 0 && !has_mass_data) continue;
+    if (date == today)
+    {
+      let records = scaleRecordsForDate(date);
+      let reference = scaleReference(records);
+      if (reference)
+      {
+        let adjustment = savedEvacuationResult(records);
+        let reference_grams = adjustment ? adjustment.adjusted : correctedScaleGrams(reference, records);
+        bodyweight_kg = reference_grams/1000;
+      }
+    }
+    else if (bodyweight_kg == null && totals.kcal <= 0 && !has_mass_data) continue;
 
     let line =  csvCell(date)
       + ',' + csvCell(bodyweight_kg != null ? fmt2(bodyweight_kg) : '')
-      + ',' + csvCell(fmt0(totals.kcal))
+      + ',' + csvCell(date != today || totals.has_kcal ? fmt0(totals.kcal) : '')
       + ',' + csvCell(mass_summary.water_in_kg ? fmt3(mass_summary.water_in_kg) : '')
       + ',' + csvCell(mass_summary.pantry_mass_in_kg ? fmt3(mass_summary.pantry_mass_in_kg) : '')
       + ',' + csvCell(mass_summary.steps ?? '')
-      + ',' + csvCell(mass_summary.ebike_minutes ? Math.round(mass_summary.ebike_minutes) : '')
+      + ',' + csvCell(mass_summary.ebike_minutes || (date == today && g_daily_activity[date]?.ebike_minutes_entered) ? Math.round(mass_summary.ebike_minutes) : '')
       + ',' + csvCell(mass_summary.ebike_km ? fmt2(mass_summary.ebike_km) : '');
     lines.push(line);
   }

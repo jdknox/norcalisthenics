@@ -20,7 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -448,6 +448,8 @@ def activeProteinMassEvents(events, deleted_ids):
 
 
 def buildProteinBodyweightKcalCSV(payload, watch_steps):
+    # Match the app's 01:00 rollover for logging.
+    today = (datetime.now(BODY_COMP_TIME_ZONE) - timedelta(hours=1)).date().isoformat()
     bodyweights = payload.get('bodyweight_by_date') or {}
     log = payload.get('log') or {}
     mass_events = payload.get('mass_events') or {}
@@ -469,24 +471,29 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
     writer = csv.writer(output, lineterminator='\n')
     writer.writerow(['date', 'body_mass_kg', 'daily_kcal', 'water_in_kg', 'mass_in_kg', 'steps', 'ebike_minutes', 'ebike_km'])
 
-    for date in sorted(bodyweights.keys() | log.keys() | mass_events.keys() | daily_activity.keys() | watch_steps.keys()):
+    dates = bodyweights.keys() | log.keys() | mass_events.keys() | daily_activity.keys() | watch_steps.keys() | {today}
+    for date in sorted(dates):
         bodyweight_kg = bodyweights.get(date)
         if bodyweight_kg != None:
             bodyweight_kg = float(bodyweight_kg or 0)
 
         events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
-        evacuation = scaleEvacuationResult(proteinScaleRecords(events))
+        records = proteinScaleRecords(events)
+        evacuation = scaleEvacuationResult(records)
         if evacuation:
             adjusted_kg = evacuation['adjusted_grams']/1000
             if bodyweight_kg == None or adjusted_kg < bodyweight_kg:
                 bodyweight_kg = adjusted_kg
 
         kcal = 0.0
+        has_kcal = False
         pantry_grams = 0.0
         for entry in proteinLogEntries(log.get(date) or [], pantry_items):
             if entry.get('deleted_at') or float(entry.get('delete_count') or 0) > 0 or entry.get('id') in deleted_log_ids:
                 continue
-            kcal += float(entry.get('kcal') or 0)
+            if entry.get('kcal') != None:
+                kcal += float(entry['kcal'] or 0)
+                has_kcal = True
             grams = entry.get('grams')
             if grams != None:
                 pantry_grams += float(grams or 0)
@@ -528,6 +535,12 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
                     if bodyweight_kg == None or weight_kg < bodyweight_kg:
                         bodyweight_kg = weight_kg
 
+        if date == today:
+            reference = scaleWeightReference(records)
+            if reference:
+                reference_grams = evacuation['adjusted_grams'] if evacuation else scaleAdjustedGrams(reference, records)
+                bodyweight_kg = reference_grams/1000
+
         activity = daily_activity.get(date) or {}
         steps = float(activity.get('steps') or 0)
         if steps > 0 or activity.get('steps_entered'):
@@ -538,7 +551,7 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
         ebike_km = roundProteinExportNumber(float(activity.get('ebike_km') or 0)*100)/100
         # Paired meal deltas only affect row inclusion, and those days already have a weigh-in.
         total_mass_g = roundProteinExportNumber((water_kg + manual_food_kg + pantry_kg)*1000)
-        if bodyweight_kg == None and kcal <= 0 and steps == None and not (water_in_ml or total_mass_g or ebike_minutes or ebike_km):
+        if date != today and bodyweight_kg == None and kcal <= 0 and steps == None and not (water_in_ml or total_mass_g or ebike_minutes or ebike_km):
             continue
 
         water_kg += food_water_kg
@@ -546,11 +559,11 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
         writer.writerow([
             date,
             formatProteinExportNumber(bodyweight_kg, 2) if bodyweight_kg != None else '',
-            formatProteinExportNumber(kcal, 0),
+            formatProteinExportNumber(kcal, 0) if date != today or has_kcal else '',
             formatProteinExportNumber(water_kg, 3) if water_kg else '',
             formatProteinExportNumber(pantry_kg, 3) if pantry_kg else '',
             steps if steps != None else '',
-            ebike_minutes or '',
+            ebike_minutes if ebike_minutes or (date == today and activity.get('ebike_minutes_entered')) else '',
             formatProteinExportNumber(ebike_km, 2) if ebike_km else ''
         ])
 
@@ -743,11 +756,16 @@ def proteinScaleRecords(events):
     return records
 
 
+def scaleWeightReference(records):
+    adjustment = records.get('evacuation') or {}
+    return records.get('reference', adjustment.get('reference'))
+
+
 def scaleEvacuationResult(records):
     adjustment = records.get('evacuation')
     if not adjustment:
         return None
-    reference = records.get('reference', adjustment['reference'])
+    reference = scaleWeightReference(records)
     if not reference:
         return None
     reference_grams = scaleAdjustedGrams(reference, records)
@@ -880,7 +898,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
             if key.startswith('reading:'):
                 readings[reading['id']] = reading
         adjustment = records.get('evacuation')
-        reference = records.get('reference', adjustment['reference'] if adjustment else None)
+        reference = scaleWeightReference(records)
         reference_id = reference['id'] if reference else ''
         reference_weight = ''
         delta = ''

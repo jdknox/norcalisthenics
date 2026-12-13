@@ -7,6 +7,8 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 
 PATH = '/api/protein-bodyweight-kcal.csv'
@@ -22,13 +24,14 @@ def main(chrome):
     atexit.register(fixture.cleanup)
     server, port = harness['startServer'](0, fixture.name)
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    today = (datetime.now(ZoneInfo('America/Mexico_City')) - timedelta(hours=1)).date().isoformat()
     connection.request('GET', PATH)
-    assert connection.getresponse().read().decode() == HEADER
+    assert connection.getresponse().read().decode() == HEADER + today + ',,,,,,,\n'
 
     payload = {
         'foods': [],
         'scoop_items': [{'key': 'legacy', 'name': 'Legacy', 'scoop_g': 60, 'kcal': 23.25}],
-        'bodyweight_by_date': {'2026-10-01': 82, '2026-10-03': 80.5},
+        'bodyweight_by_date': {'2026-10-01': 82, '2026-10-03': 80.5, today: 77.5},
         'log': {
             '2026-10-01': [
                 {'id': 'recipe', 'item_key': 'recipe', 'kcal': 100.5,
@@ -37,7 +40,8 @@ def main(chrome):
                 {'id': 'deleted-log', 'item_key': 'legacy', 'kcal': 200, 'grams': 100, 'delete_count': 1,
                  'water_sources': [{'water_ml': 500}]}
             ],
-            '2026-10-05': {'legacy': 2}
+            '2026-10-05': {'legacy': 2},
+            today: [{'id': 'deleted-today', 'item_key': 'legacy', 'kcal': 200, 'delete_count': 1}]
         },
         'mass_events': {
             '2026-10-01': [
@@ -62,7 +66,12 @@ def main(chrome):
                  }}}
             ],
             '2026-10-03': [{'id': 'higher', 'event_type': 'checkpoint_weight', 'body_mass_kg': 81}],
-            '2026-10-06': [{'id': 'removed', 'event_type': 'checkpoint_weight', 'body_mass_kg': 79, 'delete_count': 1}]
+            '2026-10-06': [{'id': 'removed', 'event_type': 'checkpoint_weight', 'body_mass_kg': 79, 'delete_count': 1}],
+            today: [{'id': 'today-reference', 'event_type': 'scale_record', 'timestamp': today + 'T15:00:00Z',
+                     'scale_data': {'key': 'reference', 'value': {
+                         'id': 'bluetooth:today', 'source': 'bluetooth', 'date': today,
+                         'timestamp': today + 'T08:00:00-06:00', 'raw_weight_kg': 78.4
+                     }}}]
         },
         'deleted_mass_event_ids': {'legacy-deleted': True},
         'daily_activity': {
@@ -92,6 +101,7 @@ def main(chrome):
         '2026-10-05,,47,,0.120,,,\n'
         '2026-10-07,,0,,,100,,\n'
         '2026-10-08,,0,,,0,,\n'
+        f'{today},78.25,,,,,,\n'
     )
     connection.request('GET', PATH)
     response = connection.getresponse()
@@ -107,6 +117,10 @@ def main(chrome):
     saved = json.loads(storage['readTextFile'](fixture.name + '/storage.json'))
     assert saved['protein-loadout:v1'] == json.dumps(payload)
     assert saved['watch-steps:v1'] == watch_steps
+    logged_today = json.loads(json.dumps(payload))
+    logged_today['log'][today].append({'id': 'zero-kcal', 'item_key': 'legacy', 'kcal': 0})
+    logged_today['daily_activity'][today] = {'steps': 0, 'steps_entered': True, 'ebike_minutes_entered': True}
+    assert storage['buildProteinBodyweightKcalCSV'](logged_today, watch_steps).splitlines()[-1] == f'{today},78.25,0,,,0,0,'
 
     browser = subprocess.Popen([
         'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome, '--headless=new', '--disable-gpu',
@@ -120,6 +134,18 @@ def main(chrome):
     cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
     waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight && g_watch_steps["2026-10-01"] == 8780')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
+    assert evaluate(browser, session, r'''(() => {
+      let today = todayISO();
+      let entries = g_log[today];
+      let activity = g_daily_activity[today];
+      g_log[today] = [...entries, {id:'zero-kcal', item_key:'legacy', kcal:0}];
+      g_daily_activity[today] = {steps:0, steps_entered:true, ebike_minutes_entered:true};
+      let row = buildBodyweightKcalCSV().trimEnd().split('\n').at(-1);
+      g_log[today] = entries;
+      if (activity) g_daily_activity[today] = activity;
+      else delete g_daily_activity[today];
+      return row == today + ',78.25,0,,,0,0,';
+    })()''')
     assert evaluate(browser, session, r'''document.querySelector('[data-tab="trends"]').click();
       let watch_dates = document.querySelectorAll('#watch-steps-status dd');
       let offset = watch_dates[0].querySelector('.watch-time-zone');
