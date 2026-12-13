@@ -320,12 +320,14 @@ def main(chrome):
       if (g_active_tab != 'mass') document.querySelector('[data-tab="mass"]').click();
       render();
       refreshBluetoothWeighIns();''')
-    waitFor(browser, session, 'document.querySelector("[data-scale-add-to-group] option[value^=bluetooth]")')
+    waitFor(browser, session, 'document.querySelector(".scale-group-row") && document.querySelectorAll(".scale-log-row").length == 2')
     rows = [row for row in exportRows(connection) if row['date'] == '2026-12-06']
     assert [row['reading_count'] for row in rows] == ['3', '1']
-    assert evaluate(browser, session, '''let select = document.querySelector('[data-scale-add-to-group]');
+    assert evaluate(browser, session, '''document.querySelector('.scale-log-row:not(.scale-group-row) [data-a="scale-reading-edit"]').click();
+      let select = document.querySelector('[data-scale-edit="group"]');
       select.selectedIndex = 1;
       select.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('[data-a="scale-reading-save"]').click();
       document.querySelectorAll('.scale-log-row').length == 1 &&
         document.querySelector('.scale-group-row summary').textContent == 'Mean of 4 readings';''')
     waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')

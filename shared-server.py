@@ -801,16 +801,15 @@ def buildCs10eImpedanceCSV(payload):
     measurements = cs10e_probe.readMeasurements('')
     for measurement in measurements:
         measurement['time'] = datetime.strptime(measurement['measured_at'], '%Y-%m-%dT%H:%M:%S%z')
-    # A day's reference weigh-in, when it came from the CS10E, marks the measurement whose
+    # The day's impedance reference (picked on the protein site) marks the measurement whose
     # impedance followed it; the weight is logged when it settles, the impedance a few seconds later.
     reference_measurements = set()
     events_by_date = payload.get('mass_events') or {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
     for date in sorted({measurement['measured_at'][:10] for measurement in measurements}):
         records = proteinScaleRecords(activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids))
-        adjustment = records.get('evacuation')
-        reference = records.get('reference', adjustment['reference'] if adjustment else None)
-        if not reference or 'cs10e:' not in reference['id']:
+        reference = records.get('impedance_reference')
+        if not reference:
             continue
         reference_time = datetime.strptime(reference['timestamp'], '%Y-%m-%dT%H:%M:%S%z')
         following = [measurement for measurement in measurements
@@ -823,9 +822,10 @@ def buildCs10eImpedanceCSV(payload):
     writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns + ['context', 'notes'])
     for measurement in measurements:
         ohms = [formatProteinExportNumber(value, 1) for value in measurement['ohms']]
+        is_reference = id(measurement) in reference_measurements
         writer.writerow([measurement['measured_at'][:10], measurement['time'].isoformat(), measurement['source'],
-                         formatProteinExportNumber(measurement['weight_kg'], 2), int(id(measurement) in reference_measurements)]
-                        + ohms + [measurement['context'], measurement['notes']])
+                         formatProteinExportNumber(measurement['weight_kg'], 2), int(is_reference)]
+                        + ohms + ['reference' if is_reference else measurement['context'], measurement['notes']])
     return output.getvalue()
 
 
@@ -864,6 +864,11 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
         if reference:
             readings.setdefault(reference_id, reference)
             reference_weight = formatProteinExportNumber(scaleAdjustedGrams(reference, records)/1000, 3)
+        # The CS10E impedance reference stays a separate row, like the weight reference.
+        impedance_reference = records.get('impedance_reference')
+        if impedance_reference:
+            readings.setdefault(impedance_reference['id'], impedance_reference)
+            protected_ids.add(impedance_reference['id'])
         if adjustment:
             for role in ('before', 'after'):
                 reading = adjustment[role]

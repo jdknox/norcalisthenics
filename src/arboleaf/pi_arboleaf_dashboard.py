@@ -9,8 +9,9 @@ import cs10e_probe
 
 source_dir = __file__.rsplit('/', 1)[0]
 LIVE_SECONDS = 3
-# Labels the dashboard can set for the CS10E logger's context column ('' clears it).
-CS10E_CONTEXTS = ('morning', 'pre-workout', 'post-workout', 'rest-day', '')
+# Labels the dashboard can set for the CS10E logger's context column ('' clears it). The
+# 'reference' context comes from the impedance reference picked on the protein site instead.
+CS10E_CONTEXTS = ('pre_workout', 'post_workout', 'test', '')
 
 
 def readContext():

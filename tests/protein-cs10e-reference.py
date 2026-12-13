@@ -1,0 +1,133 @@
+"""Run from the repo root with python3 tests/protein-cs10e-reference.py /path/to/chrome."""
+
+import atexit
+import csv
+import http.client
+import io
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+
+
+def exportRows(connection, path):
+    connection.request('GET', path)
+    response = connection.getresponse()
+    assert response.status == 200
+    return list(csv.DictReader(io.StringIO(response.read().decode())))
+
+
+def writeFile(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    handle = open(path, 'w', encoding='utf-8')
+    handle.write(text)
+    handle.close()
+
+
+def main(chrome):
+    harness = runpy.run_path('tests/protein-offline-cache.py')
+    cdp = harness['cdp']
+    evaluate = harness['evaluate']
+    waitFor = harness['waitFor']
+    fixture = tempfile.TemporaryDirectory(prefix='protein-cs10e-test-')
+    atexit.register(fixture.cleanup)
+    header = 'unix_timestamp,iso8601_timestamp,weight_kg,impedance_ohms\n'
+    writeFile(fixture.name + '/impedance_data.csv', header + '1796562000,2026-12-06T07:00:00-06:00,78.000,520\n')
+    writeFile(fixture.name + '/cs10e_weight_only.csv', header +
+              '1796562300,2026-12-06T07:05:00-06:00,77.900,\n'
+              '1796562340,2026-12-06T07:05:40-06:00,77.900,\n'
+              '1796563800,2026-12-06T07:30:00-06:00,77.800,\n')
+    # The CS10E logger's measurements; the server finds them under $HOME like on the Pi.
+    channels = 'LH20,LH100,RH20,RH100,LF20,LF100,RF20,RF100,T20,T100'
+    ohms = '295.0,262.0,297.0,262.0,270.0,235.0,269.0,234.0,26.5,22.3'
+    writeFile(fixture.name + '/home/.local/share/norcalisthenics/arboleaf/cs10e-2026-12-06-065900.csv',
+              f'measured_at,source,weight_kg,{channels},context,notes\n'
+              f'2026-12-06T07:05:14-0600,B1,77.90,{ohms},,\n'
+              f'2026-12-06T07:05:54-0600,B1,77.90,{ohms.replace("295.0", "296.0")},test,socks\n'
+              f'2026-12-06T07:30:14-0600,B1,77.80,{ohms.replace("295.0", "297.0")},pre_workout,\n')
+    home = os.environ['HOME']
+    os.environ['HOME'] = fixture.name + '/home'
+    server, port = harness['startServer'](0, fixture.name)
+    os.environ['HOME'] = home
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    browser = subprocess.Popen([
+        'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome, '--headless=new', '--disable-gpu',
+        '--no-sandbox', '--remote-debugging-pipe', '--user-data-dir=' + fixture.name + '/chrome', 'about:blank'
+    ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    atexit.register(harness['stopProcess'], browser)
+    target = cdp(browser, 'Target.createTarget', {'url': 'about:blank'})['result']['targetId']
+    session = cdp(browser, 'Target.attachToTarget', {'targetId': target, 'flatten': True})['result']['sessionId']
+    cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
+    waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight')
+    evaluate(browser, session, '''g_view_date = '2026-12-06';
+      document.querySelector('[data-tab="mass"]').click();''')
+    waitFor(browser, session, 'document.querySelector(".scale-group-row") && document.querySelectorAll("#mass-event-log .scale-log-row").length == 3')
+    # The CS10E mean gets the impedance reference; the Etekcity reading keeps the weight reference.
+    assert evaluate(browser, session, '''let button = document.querySelector('.scale-group-row [data-a="scale-mean-reference"]');
+      if (button.textContent != 'Set as impedance reference') throw Error('CS10E mean offers ' + button.textContent);
+      button.click();
+      document.querySelector('[data-a="scale-reading-edit"][data-reading^="bluetooth:"]').click();
+      let label = document.querySelector('[data-scale-edit="reference"]').parentElement.textContent.trim();
+      if (label != 'Reference') throw Error('Etekcity reading offers ' + label);
+      document.querySelector('[data-scale-edit="reference"]').click();
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      let records = scaleRecordsForDate(g_view_date);
+      let markers = Array.from(document.querySelectorAll('.scale-reference-marker'), marker => marker.textContent).sort();
+      scaleReference(records).id.startsWith('bluetooth:') && records.impedance_reference.id.startsWith('mean:cs10e:') &&
+        markers.join() == 'impedance reference,reference' &&
+        !document.querySelector('.scale-group-row .scale-reference-adjusted');''')
+    single_edit = '.scale-log-row:not(.scale-group-row) [data-a="scale-reading-edit"][data-reading^="cs10e:"]'
+    assert evaluate(browser, session, f'''document.querySelector('{single_edit}').click();
+      let cs10e_label = document.querySelector('[data-scale-edit="reference"]').parentElement.textContent.trim();
+      g_scale_edit_draft = null;
+      render();
+      cs10e_label == 'Impedance reference';''')
+    # A single reading joins any group, even the reference one, and the reference follows the group.
+    join = f'''(() => {{
+      document.querySelector('{single_edit}').click();
+      let group_select = document.querySelector('[data-scale-edit="group"]');
+      group_select.selectedIndex = 1;
+      group_select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      let joined = scaleRecordsForDate(g_view_date).impedance_reference;
+      return joined.reading_count == 3 && joined.timestamp == '2026-12-06T07:05:00-06:00' &&
+        document.querySelector('.scale-group-row summary').textContent == 'Mean of 3 CS10E readings' &&
+        !document.querySelector('{single_edit}');
+    }})()'''
+    assert evaluate(browser, session, join)
+    # Grouped readings stay grouped: their edit card has no reference or group choice.
+    assert evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reading-edit"]').click();
+      let member_card = !document.querySelector('[data-scale-edit="reference"]') && !document.querySelector('[data-scale-edit="group"]');
+      g_scale_edit_draft = null;
+      render();
+      member_card;''')
+    # Ignoring a member of the reference group shrinks the reference mean.
+    assert evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reading-include"]:not([data-include])').click();
+      let shrunk = scaleRecordsForDate(g_view_date).impedance_reference;
+      shrunk.reading_count == 2 && document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)';''')
+    # Bringing it back as the reference, then grouping it, hands the reference to the group.
+    assert evaluate(browser, session, '''document.querySelector('#scale-ignored-readings [data-a="scale-reading-include"]').click();
+      document.querySelector('.scale-log-row:not(.scale-group-row) [data-a="scale-reading-edit"]').click();
+      document.querySelector('[data-scale-edit="reference"]').click();
+      true;''')
+    assert evaluate(browser, session, join)
+    # CS10E weights stay out of the evacuation adjustment and the mass ledger.
+    assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
+      let picks = document.querySelectorAll('[data-reading*="cs10e:"] [data-a="evacuation-pick"]').length;
+      document.querySelector('[data-a="evacuation-cancel"]').click();
+      picks == 0 && hydrationMassLedger(g_view_date, massScaleForDate(g_view_date)).totals.checkpoint_count == 0;''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    rows = exportRows(connection, '/api/cs10e-impedance.csv')
+    assert [row['daily_reference'] for row in rows] == ['1', '0', '0']
+    assert [row['context'] for row in rows] == ['reference', 'test', 'pre_workout']
+    assert rows[0]['timestamp'] == '2026-12-06T07:05:14-06:00' and rows[0]['z_20k_la'] == '295.0' and rows[0]['z_100k_tr'] == '22.3'
+    weigh_ins = exportRows(connection, '/api/protein-weigh-ins.csv')
+    assert [(row['scale'], row['source'], row['daily_reference']) for row in weigh_ins] == [
+        ('etekcity', 'bluetooth', '1'), ('cs10e', 'bluetooth_average', '0')]
+    assert weigh_ins[1]['reading_count'] == '3'
+    print('PASS: separate CS10E impedance reference, readings joining reference groups, CS10E weights kept out of the weight reference, evacuation and mass ledger')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1])
