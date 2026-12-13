@@ -9508,9 +9508,20 @@ function scaleMean(group_id, accepted, members, records)
     id:'mean:' + group_id, group_id, date:accepted[0].date, timestamp:accepted[0].timestamp,
     end_timestamp:accepted[accepted.length - 1].timestamp, source:'bluetooth_average', scale:accepted[0].scale,
     raw_weight_kg:total_raw_kg/accepted.length, corrected_grams:total_grams/accepted.length,
-    impedance_ohms:impedance_count ? total_impedance/impedance_count : null,
+    impedance_ohms:impedance_count ? total_impedance/impedance_count : null, ohms:meanCs10eOhms(accepted),
     reading_count:accepted.length, impedance_count, readings:accepted, members
   };
+}
+
+// The CS10E's segment impedances, by channel (LH20 ... T100), averaged over the readings that have them.
+function meanCs10eOhms(readings)
+{
+  let measured = readings.filter(reading => reading.ohms);
+  if (!measured.length) return null;
+  let ohms = {};
+  for (let channel in measured[0].ohms)
+    ohms[channel] = measured.reduce((total, reading) => total + reading.ohms[channel], 0)/measured.length;
+  return ohms;
 }
 
 function scaleReadingGroup(id, visible)
@@ -9566,12 +9577,14 @@ function groupScaleReadings(readings, records, links)
   {
     let mean = saved_means[id];
     let members = [];
-    for (let reading of mean.readings)
+    for (let saved of mean.readings)
     {
+      // Live readings match their saved copies but may carry newer fields, such as CS10E segments.
+      let reading = readings.find(candidate => candidate.id == saved.id) || saved;
       members.push({reading, included:true});
       if (!records['split:' + id]) saved_members.add(reading.id);
     }
-    visible.push({...mean, members});
+    visible.push({...mean, ohms:mean.ohms || meanCs10eOhms(members.map(member => member.reading)), members});
   }
   for (let reading of readings)
   {
@@ -9940,6 +9953,134 @@ function renderScaleImpedance(ohms)
   return ` · <span class="scale-impedance">${esc(ohms)} Ω</span>`;
 }
 
+const CS10E_SEGMENTS = [['L arm', 'LH'], ['R arm', 'RH'], ['Trunk', 'T'], ['L leg', 'LF'], ['R leg', 'RF']];
+
+// The CS10E reads weight too coarsely, so the day's nearest Etekcity weigh-in stands in for it.
+function cs10eBodyWeightKg(reading, records)
+{
+  let time = scaleClockSeconds(reading);
+  let nearest = reading;
+  let nearest_gap = Infinity;
+  for (let candidate of scaleReadingsForDate(reading.date || g_view_date, records))
+  {
+    let gap = Math.abs(scaleClockSeconds(candidate) - time);
+    if (candidate.source != 'bluetooth' || !scaleWeightIsUsable(candidate) || !(gap < nearest_gap)) continue;
+    nearest = candidate;
+    nearest_gap = gap;
+  }
+  return correctedScaleGrams(nearest, records)/1000;
+}
+
+// Body water from the CS10E's segments (male): total from Sun 2003, extracellular from De Lorenzo 1997.
+function cs10eBodyWater(reading, records)
+{
+  let ohms = reading.ohms;
+  if (!ohms || !g_height.cm) return null;
+  let height_squared = g_height.cm*g_height.cm;
+  let weight = cs10eBodyWeightKg(reading, records);
+  let wholeBody = frequency => (ohms['LH' + frequency] + ohms['RH' + frequency])/2 + ohms['T' + frequency] +
+    (ohms['LF' + frequency] + ohms['RF' + frequency])/2;
+  let total = 1.203 + 0.449*height_squared/wholeBody(100) + 0.176*weight;
+  let extracellular = 0.307*Math.pow(height_squared*Math.sqrt(weight)/wholeBody(20), 2/3);
+  return {total_l:total, extracellular_percent:100*extracellular/total};
+}
+
+// Mean segment impedances of the impedance references in the 28 days before date, once there are 7.
+function cs10eReferenceOhms(date)
+{
+  let totals = {};
+  let days = 0;
+  for (let offset = 1; offset <= 28; ++offset)
+  {
+    let ohms = scaleRecordsForDate(shiftDateISO(date, -offset)).impedance_reference?.ohms;
+    if (!ohms) continue;
+    ++days;
+    for (let channel in ohms) totals[channel] = (totals[channel] || 0) + ohms[channel];
+  }
+  if (days < 7) return null;
+  for (let channel in totals) totals[channel] /= days;
+  return totals;
+}
+
+function renderCs10eWater(water)
+{
+  return `<span class="scale-water">≈${fmt1(water.total_l)} L</span> water`;
+}
+
+function cs10eOutsideCellsText(water)
+{
+  return Math.round(water.extracellular_percent) + '% outside cells';
+}
+
+function cs10eOhmsText(ohms)
+{
+  return ohms.toFixed(ohms < 100 ? 1 : 0);
+}
+
+function renderCs10eSegments(reading)
+{
+  let id = 'cs10e-segments:' + reading.id;
+  let open = document.getElementById(id)?.open ? ' open' : '';
+  let reference = cs10eReferenceOhms(reading.date || g_view_date);
+  let h = `<details class="scale-group-details" id="${esc(id)}"${open}>
+    <summary class="mass-event-detail">Segments</summary>
+    <table class="cs10e-segments"><tr><th></th><th>20 kHz</th><th>100 kHz</th><th>vs 28-day ref</th></tr>`;
+  for (let [name, segment] of CS10E_SEGMENTS)
+  {
+    let change = '–';
+    if (reference && segment != 'T')
+    {
+      // Lower impedance than the reference (more water in the segment) shows as a positive change.
+      let percent = Math.round(1000*(reference[segment + '100']/reading.ohms[segment + '100'] - 1))/10;
+      change = (percent > 0 ? '+' : percent < 0 ? '−' : '') + Math.abs(percent).toFixed(1) + '%';
+    }
+    h += `<tr><th>${name}</th><td>${cs10eOhmsText(reading.ohms[segment + '20'])}</td>
+      <td>${cs10eOhmsText(reading.ohms[segment + '100'])}</td><td>${change}</td></tr>`;
+  }
+  return h + '</table></details>';
+}
+
+// A poor electrode contact shows as a zero, a left/right pair more than 30% apart, or a segment more
+// than 30% off its group's median (taken over the whole group, so one bad reading can't move it far).
+// Flagged for checking, never dropped.
+const CS10E_CONTACT_RATIO = 1.3;
+
+function cs10eRatioTooLarge(a, b)
+{
+  return Math.max(a, b) > CS10E_CONTACT_RATIO*Math.min(a, b);
+}
+
+function cs10eContactProblems(reading, group = [])
+{
+  let ohms = reading.ohms;
+  if (!ohms) return [];
+  if (Object.values(ohms).some(value => !(value > 0))) return ['no contact'];
+  let problems = [];
+  for (let [name, left, right] of [['arms', 'LH', 'RH'], ['legs', 'LF', 'RF']])
+  {
+    if ([20, 100].some(frequency => cs10eRatioTooLarge(ohms[left + frequency], ohms[right + frequency])))
+      problems.push('L/R ' + name + ' differ');
+  }
+  let compared = group.filter(other => other.ohms);
+  for (let [name, segment] of compared.length > 1 ? CS10E_SEGMENTS : [])
+  {
+    let off = [20, 100].some(function offTheOthers(frequency)
+    {
+      let values = compared.map(other => other.ohms[segment + frequency]).sort((a, b) => a - b);
+      let median = (values[(values.length - 1) >> 1] + values[values.length >> 1])/2;
+      return cs10eRatioTooLarge(ohms[segment + frequency], median);
+    });
+    if (off) problems.push(name + ' off the others');
+  }
+  return problems;
+}
+
+function renderCs10eContactProblems(problems)
+{
+  if (!problems.length) return '';
+  return ` · <span class="scale-contact-warning">⚠ check contact: ${esc(problems.join(', '))}</span>`;
+}
+
 function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_id)
 {
   let key = scaleReferenceKey(reading);
@@ -9949,6 +10090,7 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   let is_reference = reference && (reference.id == reading.id || reference.id == linked?.id);
   let impedance = linked ? linked.impedance_ohms : reading.impedance_ohms;
   let weight = renderScaleWeight(correctedScaleGrams(reading, records), is_reference && key == 'reference', records);
+  let water = cs10eBodyWater(reading, records);
   let label = reading.source == 'checkpoint' ? massEventLabel(event.event_type) : reading.source == 'bluetooth' ? (reading.scale == 'cs10e' ? 'CS10E' : 'Bluetooth') : 'Manual weigh-in';
   let details = '';
   if (info?.net_bracket_mass_kg != null) details = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
@@ -9961,13 +10103,13 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
       <button class="editbtn mass-event-editbtn" data-a="scale-reading-edit" data-reading="${esc(reading.id)}" aria-label="Edit weigh-in">✎</button>
     </div>
     <div class="mass-event-main">
-      <div class="mass-event-title">${weight}${renderScaleImpedance(impedance)}</div>
+      <div class="mass-event-title">${water ? renderCs10eWater(water) : weight + renderScaleImpedance(impedance)}</div>
       <div class="mass-event-detail">${esc(label)}
         ${is_reference ? ` · <span class="scale-reference-marker">${scaleReferenceText(key)}</span>` : ''}
-        ${clothing ? ` · <span class="body-weight-muted">−${esc(clothing)} g</span>` : ''}${details ? ' · ' + esc(details) : ''}
-        ${linked?.source == 'bluetooth_average' ? ' · linked mean of ' + esc(linked.reading_count) : ''}
+        ${clothing && !water ? ` · <span class="body-weight-muted">−${esc(clothing)} g</span>` : ''}${details ? ' · ' + esc(details) : ''}
+        ${linked?.source == 'bluetooth_average' ? ' · linked mean of ' + esc(linked.reading_count) : ''}${water ? ' · ' + cs10eOutsideCellsText(water) : ''}${renderCs10eContactProblems(cs10eContactProblems(reading))}
       </div>
-      ${event.note ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}`;
+      ${event.note ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}${water ? renderCs10eSegments(reading) : ''}`;
   if (regroup_id)
     h += `<button class="smallbtn" data-a="scale-group-join" data-group="${esc(regroup_id)}">Group readings</button>`;
   h += renderEvacuationPicks(pick, roles);
@@ -9994,10 +10136,12 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   return h + '</div>';
 }
 
-function renderRawScaleReading(reading)
+function renderRawScaleReading(reading, records = null)
 {
   let weight = fmt2(reading.raw_weight_kg) + ' kg';
   let time = esc(reading.timestamp.slice(11, 19));
+  let water = records && cs10eBodyWater(reading, records);
+  if (water) return `<span class="scale-reading-time">${time}</span> · ${renderCs10eWater(water)}`;
   return `<span class="scale-reading-time">${time}</span> · <span class="body-weight">${weight}</span>${renderScaleImpedance(reading.impedance_ohms)}`;
 }
 
@@ -10062,15 +10206,22 @@ function renderScaleGroupRow(event, group, records, roles, info)
   let reference_text = scaleReferenceText(key);
   let is_reference = scaleReference(records, key)?.id == group.id;
   let weight = renderScaleWeight(group.corrected_grams, is_reference && key == 'reference', records);
+  let water = cs10eBodyWater(group, records);
   let split = records['split:' + group.group_id];
   let impedance_count = group.impedance_count && group.impedance_count != group.reading_count ?
     ' · ' + group.impedance_count + ' with impedance' : '';
-  let mass_out = massOutText(info);
+  let details = [];
+  if (is_reference) details.push(`<span class="scale-reference-marker">${reference_text}</span>`);
+  if (massOutText(info)) details.push(esc(massOutText(info)));
+  if (water) details.push(cs10eOutsideCellsText(water));
+  let compared = group.members.filter(member => member.included).map(member => member.reading);
+  let flagged = compared.filter(reading => cs10eContactProblems(reading, compared).length).length;
+  if (flagged) details.push(`<span class="scale-contact-warning">⚠ ${flagged} ${flagged == 1 ? 'reading' : 'readings'} to check</span>`);
   let h = `<div class="mass-event scale-log-row scale-group-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(group.id)}">
     <div class="mass-event-time">${esc(massEventTimeText(event))}</div>
     <div class="mass-event-main">
-      <div class="mass-event-title">${weight}${renderScaleImpedance(mean_impedance)}</div>
-      ${is_reference || mass_out ? `<div class="mass-event-detail">${is_reference ? `<span class="scale-reference-marker">${reference_text}</span>` : ''}${is_reference && mass_out ? ' · ' : ''}${esc(mass_out)}</div>` : ''}
+      <div class="mass-event-title">${water ? renderCs10eWater(water) : weight + renderScaleImpedance(mean_impedance)}</div>
+      ${details.length ? `<div class="mass-event-detail">${details.join(' · ')}</div>` : ''}
       ${renderEvacuationPicks(group, roles)}
       <details class="scale-group-details" id="scale-group:${esc(group.group_id)}"${open ? ' open' : ''}>
         <summary class="mass-event-detail">Mean of ${group.reading_count} ${group.scale == 'cs10e' ? 'CS10E ' : ''}readings${impedance_count}</summary>`;
@@ -10086,7 +10237,7 @@ function renderScaleGroupRow(event, group, records, roles, info)
     let edit_button = `<button class="smallbtn scale-group-icon"
       data-a="scale-reading-edit" data-reading="${esc(reading.id)}" aria-label="Edit reading">✎</button>`;
     h += `<div class="scale-group-member${member.included ? '' : ' excluded'}">
-      <span>${renderRawScaleReading(reading)}
+      <span>${renderRawScaleReading(reading, records)}${renderCs10eContactProblems(cs10eContactProblems(reading, compared))}
         ${!member.included ? (reading.suspected_reset ? ' · possible reset' : ' · ignored') : ''}
       </span>
       <div class="scale-group-member-actions">${member.included ? edit_button : ''}${include_button}</div>
@@ -10103,6 +10254,7 @@ function renderScaleGroupRow(event, group, records, roles, info)
   return h + `<button class="smallbtn" data-a="scale-mean-reference" data-reading="${esc(group.id)}">${(is_reference ? 'Clear ' : 'Set as ') + reference_text}</button>
       <button class="smallbtn" data-a="${split ? 'scale-group-join' : 'scale-group-split'}" data-group="${esc(group.group_id)}">${split ? 'Group readings' : 'Split group'}</button>
       </details>
+      ${water ? renderCs10eSegments(group) : ''}
     </div>
   </div>`;
 }

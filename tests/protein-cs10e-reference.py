@@ -83,6 +83,23 @@ def main(chrome):
       g_scale_edit_draft = null;
       render();
       cs10e_label == 'Impedance reference';''')
+    # CS10E rows show body water from the segments and the Etekcity weight, not the CS10E's own weight.
+    weight = (78000 - evaluate(browser, session, 'SCALE_CLOTHING_GRAMS'))/1000
+    whole_100 = (262 + 262)/2 + 22.3 + (235 + 234)/2
+    whole_20 = (297 + 297)/2 + 26.5 + (270 + 269)/2
+    total = 1.203 + 0.449*188*188/whole_100 + 0.176*weight
+    extracellular = 0.307*(188*188*weight**0.5/whole_20)**(2/3)
+    read_row = '''(() => {
+      let row = document.querySelector(ROW);
+      return [row.querySelector('.mass-event-title').textContent,
+        row.querySelector('.mass-event-detail').textContent.replace(/\\s+/g, ' ').trim(),
+        Array.from(row.querySelectorAll('.cs10e-segments tr'), tr => Array.from(tr.cells, cell => cell.textContent.trim()).join('|'))];
+    })()'''
+    title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-log-row:not(.scale-group-row)[data-reading^=\"cs10e:\"]'"))
+    assert title == f'≈{total:.1f} L water', title
+    assert detail == f'CS10E · {round(100*extracellular/total)}% outside cells', detail
+    assert segments == ['|20 kHz|100 kHz|vs 28-day ref', 'L arm|297|262|–', 'R arm|297|262|–',
+                        'Trunk|26.5|22.3|–', 'L leg|270|235|–', 'R leg|269|234|–'], segments
     # A single reading joins any group, even the reference one, and the reference follows the group.
     join = f'''(() => {{
       document.querySelector('{single_edit}').click();
@@ -117,16 +134,49 @@ def main(chrome):
       let picks = document.querySelectorAll('[data-reading*="cs10e:"] [data-a="evacuation-pick"]').length;
       document.querySelector('[data-a="evacuation-cancel"]').click();
       picks == 0 && hydrationMassLedger(g_view_date, massScaleForDate(g_view_date)).totals.checkpoint_count == 0;''')
+    # After 7 days of impedance references, segments show their change against the 28-day mean.
+    evaluate(browser, session, '''(() => {
+      let reference = scaleRecordsForDate(g_view_date).impedance_reference;
+      let ohms = {...reference.ohms, LH100:reference.ohms.LH100*1.01, LF100:reference.ohms.LF100*0.99};
+      for (let offset = 1; offset <= 7; ++offset)
+      {
+        let date = shiftDateISO(g_view_date, -offset);
+        appendScaleRecord(date, 'impedance_reference', {...reference, id:'mean:reference-' + offset, date, ohms});
+      }
+      render();
+    })()''')
+    title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
+    assert title.startswith('≈') and 'impedance reference · ' in detail
+    assert [row.split('|')[3] for row in segments[1:]] == ['+1.0%', '0.0%', '–', '−1.0%', '0.0%'], segments
+    # Poor contact is flagged, not dropped: zeros, left/right pairs over 30% apart, segments over 30% off the group's median.
+    assert evaluate(browser, session, '''(() => {
+      let base = scaleRecordsForDate(g_view_date).impedance_reference.ohms;
+      let make = (id, changes) => ({id, ohms:{...base, ...changes}});
+      let others = [make('a', {}), make('b', {})];
+      return [make('x', {}), make('x', {RF20:0}), make('x', {RF20:530}), make('x', {T100:40})]
+        .map(reading => cs10eContactProblems(reading, reading.ohms.T100 == 40 ? others.concat([reading]) : []).join());
+    })()''') == ['', 'no contact', 'L/R legs differ', 'Trunk off the others']
+    assert evaluate(browser, session, '''(() => {
+      let reading = g_bluetooth_weigh_ins.find(reading => reading.id.startsWith('cs10e:1796563800:'));
+      reading.ohms.RF20 = 530;
+      render();
+      let group = document.querySelector('.scale-group-row');
+      let shown = group.querySelector('.mass-event-detail').textContent.includes('⚠ 1 reading to check') &&
+        group.textContent.includes('⚠ check contact: L/R legs differ, R leg off the others');
+      reading.ohms.RF20 = 269;
+      render();
+      return shown && !document.querySelector('.scale-contact-warning');
+    })()''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
-    assert [row['daily_reference'] for row in rows] == ['1', '0', '0']
-    assert [row['context'] for row in rows] == ['reference', 'test', 'pre_workout']
+    # Every reading in the reference group is flagged; the artifact averages them like the site.
+    assert [(row['daily_reference'], row['context']) for row in rows] == [('1', 'reference')]*3
     assert rows[0]['timestamp'] == '2026-12-06T07:05:14-06:00' and rows[0]['z_20k_la'] == '295.0' and rows[0]['z_100k_tr'] == '22.3'
-    weigh_ins = exportRows(connection, '/api/protein-weigh-ins.csv')
+    weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
     assert [(row['scale'], row['source'], row['daily_reference']) for row in weigh_ins] == [
         ('etekcity', 'bluetooth', '1'), ('cs10e', 'bluetooth_average', '0')]
     assert weigh_ins[1]['reading_count'] == '3'
-    print('PASS: separate CS10E impedance reference, readings joining reference groups, CS10E weights kept out of the weight reference, evacuation and mass ledger')
+    print('PASS: separate CS10E impedance reference, readings joining reference groups, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
 
 
 if __name__ == '__main__':

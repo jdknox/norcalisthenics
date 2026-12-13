@@ -682,6 +682,14 @@ def readBluetoothWeighIns(snapshot):
             batch.append(reading)
             last_seconds = seconds
         markBluetoothGroup(batch)
+    # Each CS10E weigh-in gets the segment impedances measured right after it, before its next weigh-in.
+    measurements = readCs10eMeasurements()
+    cs10e_readings = [reading for reading in readings if reading['scale'] == 'cs10e']
+    for index, reading in enumerate(cs10e_readings):
+        end = parseIsoTime(cs10e_readings[index + 1]['timestamp']) if index + 1 < len(cs10e_readings) else None
+        measurement = cs10eMeasurementAfter(measurements, reading['timestamp'], end)
+        if measurement:
+            reading['ohms'] = dict(zip(cs10e_probe.CHANNEL_NAMES, measurement['ohms']))
     return readings
 
 
@@ -797,32 +805,49 @@ def cs10eImpedanceColumn(channel):
     return 'z_' + channel[len(segment):] + 'k_' + CS10E_SEGMENT_COLUMNS[segment]
 
 
-def buildCs10eImpedanceCSV(payload):
+def parseIsoTime(text):
+    return datetime.strptime(text, '%Y-%m-%dT%H:%M:%S%z')
+
+
+def readCs10eMeasurements():
     measurements = cs10e_probe.readMeasurements('')
     for measurement in measurements:
-        measurement['time'] = datetime.strptime(measurement['measured_at'], '%Y-%m-%dT%H:%M:%S%z')
-    # The day's impedance reference (picked on the protein site) marks the measurement whose
-    # impedance followed it; the weight is logged when it settles, the impedance a few seconds later.
-    reference_measurements = set()
+        measurement['time'] = parseIsoTime(measurement['measured_at'])
+    return measurements
+
+
+def cs10eMeasurementAfter(measurements, timestamp, end=None):
+    # The CS10E logs the weight when it settles and measures the impedance a few seconds later.
+    start = parseIsoTime(timestamp)
+    following = [measurement for measurement in measurements
+                 if 0 <= (measurement['time'] - start).total_seconds() <= SCALE_GROUP_SECONDS
+                 and (end == None or measurement['time'] < end)]
+    return min(following, key=lambda measurement: measurement['time']) if following else None
+
+
+def buildCs10eImpedanceCSV(payload, bluetooth):
+    measurements = readCs10eMeasurements()
+    # Every reading in the day's impedance reference (picked on the protein site, one reading or a
+    # group) is flagged; the artifact averages them like the site does. Readings carry the segment
+    # impedances of their measurement, which identify its row.
+    ohms_by_id = {reading['id']: reading['ohms'] for reading in bluetooth if 'ohms' in reading}
+    reference_ohms = set()
     events_by_date = payload.get('mass_events') or {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
     for date in sorted({measurement['measured_at'][:10] for measurement in measurements}):
         records = proteinScaleRecords(activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids))
         reference = records.get('impedance_reference')
-        if not reference:
-            continue
-        reference_time = datetime.strptime(reference['timestamp'], '%Y-%m-%dT%H:%M:%S%z')
-        following = [measurement for measurement in measurements
-                     if 0 <= (measurement['time'] - reference_time).total_seconds() <= SCALE_GROUP_SECONDS]
-        if following:
-            reference_measurements.add(id(min(following, key=lambda measurement: measurement['time'])))
+        for reading in (reference.get('readings') or [reference]) if reference else []:
+            ohms = ohms_by_id.get(reading['id'])
+            if ohms:
+                reference_ohms.add(tuple(ohms[channel] for channel in cs10e_probe.CHANNEL_NAMES))
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
     writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns + ['context', 'notes'])
     for measurement in measurements:
         ohms = [formatProteinExportNumber(value, 1) for value in measurement['ohms']]
-        is_reference = id(measurement) in reference_measurements
+        is_reference = tuple(measurement['ohms']) in reference_ohms
         writer.writerow([measurement['measured_at'][:10], measurement['time'].isoformat(), measurement['source'],
                          formatProteinExportNumber(measurement['weight_kg'], 2), int(is_reference)]
                         + ohms + ['reference' if is_reference else measurement['context'], measurement['notes']])
@@ -993,10 +1018,11 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writeJsonText(self, 200, scaleBackupRows(readSharedStorageSnapshot(), SCALE_CSV_FILES))
 
         if path == '/api/cs10e-impedance.csv':
-            payload = readSharedStorageSnapshot().get('protein-loadout:v1')
+            snapshot = readSharedStorageSnapshot()
+            payload = snapshot.get('protein-loadout:v1')
             if isinstance(payload, str):
                 payload = parseStorageValue(payload)
-            return writePlainText(self, 200, buildCs10eImpedanceCSV(payload or {}), 'text/plain; charset=utf-8')
+            return writePlainText(self, 200, buildCs10eImpedanceCSV(payload or {}, readBluetoothWeighIns(snapshot)), 'text/plain; charset=utf-8')
 
         if path == '/api/protein-weigh-ins.csv':
             snapshot = readSharedStorageSnapshot()
