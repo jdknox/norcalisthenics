@@ -696,12 +696,15 @@ def readBluetoothWeighIns(snapshot):
 def markBluetoothGroup(batch):
     if len(batch) < 2:
         return
+    # The CS10E's weight snaps and swings by a few hundred grams, and only its impedances are used,
+    # so its readings group by time alone; the site flags poor contacts instead.
+    band_grams = math.inf if batch[0]['scale'] == 'cs10e' else SCALE_GROUP_GRAMS
     by_weight = sorted(batch, key=lambda reading: reading['raw_weight_kg'])
     lightest = roundProteinExportNumber(by_weight[0]['raw_weight_kg']*1000)
     accepted = []
     for reading in by_weight:
         grams = roundProteinExportNumber(reading['raw_weight_kg']*1000)
-        if grams - lightest > SCALE_GROUP_GRAMS:
+        if grams - lightest > band_grams:
             break
         accepted.append(reading)
     if len(accepted)*2 <= len(batch):

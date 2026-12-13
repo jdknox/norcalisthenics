@@ -26,6 +26,13 @@ def writeFile(path, text):
 
 
 def main(chrome):
+    # CS10E weigh-ins group by time alone; the Etekcity's weight band would leave these 2026-12-11 14:30 ones apart.
+    server_code = runpy.run_path('shared-server.py')
+    for scale, grouped in (('cs10e', True), ('etekcity', False)):
+        batch = [{'id': f'{scale}:{index}', 'scale': scale, 'raw_weight_kg': kilograms}
+                 for index, kilograms in enumerate((77.85, 78.25, 77.85, 78.25, 78.00))]
+        server_code['markBluetoothGroup'](batch)
+        assert all((reading.get('group_id') == batch[0]['id'] and not reading['suspected_reset']) == grouped for reading in batch)
     harness = runpy.run_path('tests/protein-offline-cache.py')
     cdp = harness['cdp']
     evaluate = harness['evaluate']
