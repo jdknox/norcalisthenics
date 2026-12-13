@@ -56,7 +56,9 @@ def getRequest(handler):
     if path == '/api/status':
         return sendJson(handler, 200, readState())
     if path == '/api/cs10e':
-        readings = cs10e_probe.readMeasurements(time.strftime('%Y-%m-%d'))
+        step_ons = cs10e_probe.readStepOns(cs10e_probe.STEP_ON_PATH, time.strftime('%Y-%m-%d'))
+        # Measurements with zeros lost contact; the protein site flags them, the mean here skips them.
+        readings = [step_on for step_on in step_ons if step_on['ohms'] and all(step_on['ohms'])]
         return sendJson(handler, 200, {'channels': list(cs10e_probe.CHANNEL_NAMES), 'readings': readings})
     if path != '/':
         return sendResponse(handler, 404, b'Not found.', 'text/plain; charset=utf-8')

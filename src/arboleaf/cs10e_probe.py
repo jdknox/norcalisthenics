@@ -70,7 +70,7 @@ ATT_REQUEST_OPCODES = {0x04, 0x06, 0x08, 0x0A, 0x0C, 0x0E, 0x10, 0x12, 0x16, 0x1
 #             LH20 129.6 and LF20 100.8 (vs ~283 and ~250), so the values sent
 #             before the abort are wrong too
 #   13:16:36  paper under right thumb: LH20 only, so it failed at RH20
-# Treat any zero in block 1 as a rejected measurement and discard the frame.
+# Treat any zero in block 1 as a failed measurement; it is logged with a note.
 # Full contact (bare feet, both handles) is required; right hand only gave all
 # zeros twice (13:01, 13:02).
 #
@@ -112,8 +112,7 @@ RIGHT_HEEL_SUSPECT_RATIO = 1.3
 LAST_WEIGHT_KG = float(os.environ.get('CS10E_LAST_WEIGHT_KG', '77.85'))
 # Settling frames further than this from the stable weight are the step-on ramp or step-off.
 SETTLING_WINDOW_KG = 1.0
-record_path = os.path.expanduser(time.strftime('~/.local/share/norcalisthenics/arboleaf/cs10e-%Y-%m-%d-%H%M%S.csv'))
-weights_path = record_path.replace('.csv', '-weights.csv')
+weights_path = os.path.expanduser(time.strftime('~/.local/share/norcalisthenics/arboleaf/cs10e-%Y-%m-%d-%H%M%S-weights.csv'))
 settling_weights = []
 # Byte 3 of the 13 config frame is the unit (1 kg, 2 lb). CS10E_ALTERNATE_UNITS=1 switches
 # between lb and kg on every connection, to test whether a unit change clears the weight memory.
@@ -155,40 +154,50 @@ context_path = os.path.expanduser('~/.local/share/norcalisthenics/arboleaf/cs10e
 CONTEXT_SECONDS = 2*3600
 
 
-def readMeasurements(first_date):
-    # The measurements recorded on first_date (YYYY-MM-DD) or later, oldest first. Each logger
-    # start writes a new file, so a day's measurements can sit in the previous day's file. The
-    # scale resends stored (B4) records, sometimes with a slightly different time; identical
-    # impedances mean the same measurement.
-    directory = os.path.dirname(record_path)
-    if not os.path.isdir(directory):
-        return []
-    day_before = time.strftime('%Y-%m-%d', time.localtime(time.mktime(time.strptime(first_date, '%Y-%m-%d')) - 86400)) if first_date else ''
-    measurements = {}
-    for name in sorted(os.listdir(directory)):
-        if not name.startswith('cs10e-') or not name.endswith('.csv') or name.endswith('-weights.csv'):
-            continue
-        if name[6:16] < day_before:
-            continue
-        handle = open(os.path.join(directory, name), newline='')
-        for row in csv.DictReader(handle):
-            if (row.get('measured_at') or '')[:10] < first_date:
-                continue
-            try:
-                ohms = [float(row[channel]) for channel in CHANNEL_NAMES]
-                kilograms = float(row['weight_kg'])
-            except (KeyError, TypeError, ValueError):
-                continue
-            key = tuple(ohms)
-            if key not in measurements:
-                measurements[key] = {'measured_at': row['measured_at'], 'source': row['source'], 'weight_kg': kilograms, 'ohms': ohms, 'context': row.get('context') or '', 'notes': row.get('notes') or ''}
-        handle.close()
-    return sorted(measurements.values(), key=lambda measurement: measurement['measured_at'])
+# One row per step-on, in the bia directory beside the Etekcity's CSVs. The first four columns are
+# the Etekcity's format, so the protein site reads and backs up CS10E weigh-ins the same way; its
+# impedance_ohms stays empty because the ten segment values after it are not comparable with the
+# Etekcity's single foot-to-foot value. source says where the row came from:
+#   B1    live weigh-in, completed by the measurement the scale sent right after it
+#   none  live weigh-in the scale sent no measurement for (stepped off, or the link dropped)
+#   B4    measurement the scale stored while not connected; its time is the scale's clock
+# A measurement with zeros lost contact. It stays in the log with a note; the site flags it.
+STEP_ON_PATH = os.path.expanduser('~/.local/share/norcalisthenics/bia/cs10e_step_ons.csv')
+STEP_ON_HEADER = ['unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms', 'source'] + CHANNEL_NAMES + ['context', 'notes', 'raw']
+# B1 arrives 1-15 s after the stable weight; until then the weigh-in waits here.
+pending_weigh_in = None
+# The scale resends stored records, sometimes with a slightly different time; identical impedances
+# mean the same measurement. Loaded from the log on the first B4.
+logged_ohms = None
 
 
-def currentContext():
+def readStepOns(path, first_date=''):
+    # The step-ons on first_date (YYYY-MM-DD) or later, oldest first. ohms is None when the scale
+    # sent no measurement.
+    step_ons = []
+    if not os.access(path, os.F_OK):
+        return step_ons
+    handle = open(path, newline='')
+    for row in csv.DictReader(handle):
+        if row['iso8601_timestamp'][:10] < first_date:
+            continue
+        try:
+            ohms = [float(row[channel]) for channel in CHANNEL_NAMES]
+        except ValueError:
+            ohms = None
+        step_ons.append({'unix_timestamp': row['unix_timestamp'], 'timestamp': row['iso8601_timestamp'],
+                         'weight_text': row['weight_kg'], 'weight_kg': float(row['weight_kg']), 'source': row['source'],
+                         'ohms': ohms, 'context': row['context'], 'notes': row['notes']})
+    handle.close()
+    return sorted(step_ons, key=lambda step_on: int(step_on['unix_timestamp']))
+
+
+def contextAt(seconds):
+    # The context applies from when it was set until CONTEXT_SECONDS later, so a stored record
+    # from before then stays untagged.
     try:
-        if time.time() - os.path.getmtime(context_path) > CONTEXT_SECONDS:
+        set_at = os.path.getmtime(context_path)
+        if not set_at <= seconds <= set_at + CONTEXT_SECONDS:
             return ''
         handle = open(context_path)
         text = handle.read().strip()
@@ -198,31 +207,70 @@ def currentContext():
     return text.replace(',', ';').replace('\n', ' ')
 
 
-def recordMeasurement(source, value, record_time, kilograms, measured_ohms, corrected_ohms):
-    global recorded_count
+def currentContext():
+    return contextAt(time.time())
+
+
+def isoTime(seconds):
+    offset = time.strftime('%z', time.localtime(seconds))
+    return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(seconds)) + offset[:3] + ':' + offset[3:]
+
+
+def writeStepOn(seconds, kilograms, source, ohms, context, notes, raw):
+    new_file = not os.access(STEP_ON_PATH, os.F_OK)
+    handle = open(STEP_ON_PATH, 'a', newline='')
+    writer = csv.writer(handle, lineterminator='\n')
+    if new_file:
+        writer.writerow(STEP_ON_HEADER)
+    ohms_cells = [f'{value:.1f}' for value in ohms] if ohms else ['']*len(CHANNEL_NAMES)
+    writer.writerow([seconds, isoTime(seconds), f'{kilograms:.3f}', '', source] + ohms_cells + [context, notes, raw])
+    handle.close()
+    print(f'{clock()} step-on {isoTime(seconds)} {kilograms:.2f} kg {source} [{context}] {notes}', flush=True)
+
+
+def writePendingWeighIn():
+    # A weigh-in the scale sent no measurement for still counts as a step-on.
+    global pending_weigh_in
+    if pending_weigh_in == None:
+        return
+    writeStepOn(pending_weigh_in['seconds'], pending_weigh_in['kilograms'], 'none', None, pending_weigh_in['context'], 'no measurement', '')
+    pending_weigh_in = None
+
+
+def measurementNotes(measured_ohms):
     # Any zero means the scale aborted (it shows no result); the values it did send are unreliable.
     if not all(measured_ohms):
-        pairs = ' '.join(f'{name}={ohms:.1f}' for name, ohms in zip(CHANNEL_NAMES, measured_ohms))
-        print(f'{clock()} {source} {kilograms:.2f} kg: rejected, incomplete measurement: {pairs}', flush=True)
-        return
+        return ['incomplete measurement: check contact']
     # The contact check misses a poor right-heel contact: RF reads ~2x and T drops instead of aborting.
-    notes = ''
     right_leg_ratio = measured_ohms[6]/measured_ohms[4]
     if right_leg_ratio > RIGHT_HEEL_SUSPECT_RATIO:
-        notes = f'RF20/LF20 {right_leg_ratio:.2f}: check right heel contact'
-    context = currentContext()
+        return [f'RF20/LF20 {right_leg_ratio:.2f}: check right heel contact']
+    return []
+
+
+def recordMeasurement(source, value, record_seconds, kilograms, measured_ohms):
+    global recorded_count, pending_weigh_in, logged_ohms
     pairs = ' '.join(f'{name}={ohms:.1f}' for name, ohms in zip(CHANNEL_NAMES, measured_ohms))
-    print(f'{clock()} {source} {kilograms:.2f} kg at {record_time} [{context}]: {pairs} {notes}', flush=True)
-    new_file = not os.access(record_path, os.F_OK)
-    handle = open(record_path, 'a')
-    if new_file:
-        corrected_names = ','.join(f'{name}_corrected' for name in CHANNEL_NAMES)
-        handle.write(f'received,source,measured_at,weight_kg,{",".join(CHANNEL_NAMES)},{corrected_names},context,notes,raw\n')
-    received = time.strftime('%Y-%m-%dT%H:%M:%S%z')
-    numbers = ','.join(f'{ohms:.1f}' for ohms in measured_ohms + corrected_ohms)
-    handle.write(f'{received},{source},{record_time},{kilograms:.2f},{numbers},{context},{notes},{value.hex()}\n')
+    print(f'{clock()} {source} {kilograms:.2f} kg at {isoTime(record_seconds)}: {pairs}', flush=True)
+    if logged_ohms == None:
+        logged_ohms = {tuple(step_on['ohms']) for step_on in readStepOns(STEP_ON_PATH) if step_on['ohms']}
+    if source == 'B4' and tuple(measured_ohms) in logged_ohms:
+        print(f'{clock()} B4 already logged', flush=True)
+        return
+    notes = measurementNotes(measured_ohms)
+    if source == 'B1' and pending_weigh_in != None:
+        # The row keeps the weigh-in's time and stable weight, which name the reading on the site.
+        weigh_in = pending_weigh_in
+        pending_weigh_in = None
+        if abs(kilograms - weigh_in['kilograms']) > 0.05:
+            notes.append(f'measured at {kilograms:.2f} kg')
+        writeStepOn(weigh_in['seconds'], weigh_in['kilograms'], source, measured_ohms, weigh_in['context'], '; '.join(notes), value.hex())
+    else:
+        if source == 'B1':
+            notes.append('no stable weight logged')
+        writeStepOn(record_seconds, kilograms, source, measured_ohms, contextAt(record_seconds), '; '.join(notes), value.hex())
+    logged_ohms.add(tuple(measured_ohms))
     recorded_count += 1
-    handle.close()
 
 
 def describe(value):
@@ -245,7 +293,7 @@ def noteWeightFrame(value):
     # already equaled the stable value (the memory snapping in).
     # Always kg in hundredths: the config frame's unit only changes the display (unit test,
     # 2026-12-11 14:52).
-    global settling_weights
+    global settling_weights, pending_weigh_in
     kilograms = ((value[5] << 8) | value[6])/100
     if value[3] != 0x01:
         settling_weights.append(kilograms)
@@ -273,42 +321,22 @@ def noteWeightFrame(value):
     unit_name = 'kg' if unit_code == UNIT_KG else 'lb'
     handle.write(f'{received},{unit_name},{LAST_WEIGHT_KG:.2f},{kilograms:.2f},{median:.3f},{deviation:.3f},{len(near)},{trailing_equal},{weights_text}\n')
     handle.close()
-    appendWeighIn(kilograms)
-
-
-# The protein site groups and averages the Etekcity's weigh-ins from the CSVs in the bia
-# directory; each CS10E weigh-in goes there in the same format. Its impedance column stays empty:
-# the ten segment values are not comparable with the Etekcity's single foot-to-foot value and
-# stay in the arboleaf CSVs.
-WEIGH_IN_PATH = os.path.expanduser('~/.local/share/norcalisthenics/bia/cs10e_weight_only.csv')
-
-
-def appendWeighIn(kilograms):
-    new_file = not os.access(WEIGH_IN_PATH, os.F_OK)
-    handle = open(WEIGH_IN_PATH, 'a')
-    if new_file:
-        handle.write('unix_timestamp,iso8601_timestamp,weight_kg,impedance_ohms\n')
-    now = time.time()
-    offset = time.strftime('%z', time.localtime(now))
-    stamp = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now)) + offset[:3] + ':' + offset[3:]
-    handle.write(f'{int(now)},{stamp},{kilograms:.3f},\n')
-    handle.close()
+    writePendingWeighIn()
+    pending_weigh_in = {'seconds': int(time.time()), 'kilograms': kilograms, 'context': currentContext()}
 
 
 def decodeMeasurement(value):
     if len(value) == 20 and value[0] == 0x10:
         noteWeightFrame(value)
-    # B1: weight at 5-6, measured ohms at 7, corrected at 27 (weigh-in just done, no timestamp).
-    # B4: record time at 7-10, weight at 11-12, measured ohms at 13, corrected at 33.
+    # B1: weight at 5-6, measured ohms at 7 (weigh-in just done, no timestamp).
+    # B4: record time at 7-10, weight at 11-12, measured ohms at 13.
     if value[0] == 0xB1 and len(value) == 0x77:
         kilograms = int.from_bytes(value[5:7], 'little')/100
-        measured_at = time.strftime('%Y-%m-%dT%H:%M:%S%z')
-        recordMeasurement('B1', value, measured_at, kilograms, readOhms(value, 7), readOhms(value, 27))
+        recordMeasurement('B1', value, int(time.time()), kilograms, readOhms(value, 7))
     if value[0] == 0xB4 and len(value) == 0x7D:
         seconds = int.from_bytes(value[7:11], 'little') + QN_EPOCH
-        measured_at = time.strftime('%Y-%m-%dT%H:%M:%S%z', time.localtime(seconds))
         kilograms = int.from_bytes(value[11:13], 'little')/100
-        recordMeasurement('B4', value, measured_at, kilograms, readOhms(value, 13), readOhms(value, 33))
+        recordMeasurement('B4', value, seconds, kilograms, readOhms(value, 13))
 
 
 def connect(deadline):
@@ -479,7 +507,7 @@ def main():
     # Stays connected for the whole session and reconnects if the scale drops the link.
     session_end = time.monotonic() + session_seconds
     print(f'{clock()} mode {mode}; waiting for {SCALE_ADDRESS}, step on the scale', flush=True)
-    print(f'{clock()} recording complete measurements to {record_path}', flush=True)
+    print(f'{clock()} recording step-ons to {STEP_ON_PATH}', flush=True)
     while time.monotonic() < session_end and not limitReached():
         fd = connect(min(session_end, time.monotonic() + CONNECT_SECONDS))
         if fd == None:
@@ -498,6 +526,8 @@ def main():
         if update_timer != None:
             update_timer.cancel()
         os.close(fd)
+        # A measurement cut off by the disconnect comes back later as a stored B4 record of its own.
+        writePendingWeighIn()
     print(f'{clock()} session over, {recorded_count} measurements saved', flush=True)
 
 

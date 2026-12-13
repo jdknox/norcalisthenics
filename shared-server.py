@@ -41,9 +41,11 @@ SCALE_CLOTHING_GRAMS = 150
 SCALE_GROUP_SECONDS = 120
 SCALE_GROUP_GRAMS = 250
 SCALE_RESTORE_KEY = 'protein-restored-scale:v1'
-SCALE_CSV_FILES = ('impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv', 'cs10e_weight_only.csv')
+# cs10e_weight_only.csv held CS10E weigh-ins until 2026-12-13; backups made before then still have it.
+SCALE_CSV_FILES = ('impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv', 'cs10e_weight_only.csv', 'cs10e_step_ons.csv')
 # The files with the user's own weigh-ins and the scale that wrote each.
-SCALE_OWN_CSV_FILES = {'impedance_data.csv': 'etekcity', 'weight_only.csv': 'etekcity', 'cs10e_weight_only.csv': 'cs10e'}
+SCALE_OWN_CSV_FILES = {'impedance_data.csv': 'etekcity', 'weight_only.csv': 'etekcity', 'cs10e_weight_only.csv': 'cs10e', 'cs10e_step_ons.csv': 'cs10e'}
+CS10E_STEP_ON_FILE = 'cs10e_step_ons.csv'
 SCALE_CSV_HEADER = ['unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms']
 scale_csv_directory = os.environ['HOME'] + '/.local/share/norcalisthenics/bia'
 
@@ -573,10 +575,12 @@ def readScaleCsv(path):
         return rows
     handle = open(path, 'r', encoding='utf-8', newline='')
     reader = csv.reader(handle)
-    if next(reader, None) == SCALE_CSV_HEADER:
+    # The CS10E's step-on log has its segment impedances after these four columns.
+    header = next(reader, None)
+    if header and header[:4] == SCALE_CSV_HEADER:
         for row in reader:
-            if validScaleCsvRow(row):
-                rows.append(row)
+            if validScaleCsvRow(row[:4]):
+                rows.append(row[:4])
     handle.close()
     return rows
 
@@ -682,14 +686,11 @@ def readBluetoothWeighIns(snapshot):
             batch.append(reading)
             last_seconds = seconds
         markBluetoothGroup(batch)
-    # Each CS10E weigh-in gets the segment impedances measured right after it, before its next weigh-in.
-    measurements = readCs10eMeasurements()
-    cs10e_readings = [reading for reading in readings if reading['scale'] == 'cs10e']
-    for index, reading in enumerate(cs10e_readings):
-        end = parseIsoTime(cs10e_readings[index + 1]['timestamp']) if index + 1 < len(cs10e_readings) else None
-        measurement = cs10eMeasurementAfter(measurements, reading['timestamp'], end)
-        if measurement:
-            reading['ohms'] = dict(zip(cs10e_probe.CHANNEL_NAMES, measurement['ohms']))
+    # CS10E weigh-ins carry the segment impedances from their step-on row.
+    ohms_by_id = {step_on['id']: step_on['ohms'] for step_on in readCs10eStepOns() if step_on['ohms']}
+    for reading in readings:
+        if reading['id'] in ohms_by_id:
+            reading['ohms'] = dict(zip(cs10e_probe.CHANNEL_NAMES, ohms_by_id[reading['id']]))
     return readings
 
 
@@ -787,16 +788,17 @@ def weighInsForExport(readings, records, protected_ids, saved_means, raw):
         exported.append({
             'id': 'mean:' + group_id, 'timestamp': group[0]['timestamp'], 'source': 'bluetooth_average',
             'raw_weight_kg': raw_weight, 'corrected_grams': corrected_grams, 'impedance_ohms': impedance,
-            'reading_count': len(group), 'impedance_count': len(impedances)
+            'reading_count': len(group), 'impedance_count': len(impedances), 'scale': group[0].get('scale')
         })
     return exported
 
 
 def weighInScale(reading):
-    # Saved readings and means predate the scale field; their ids still name the scale.
     if reading['source'] not in ('bluetooth', 'bluetooth_average'):
         return ''
-    return 'cs10e' if 'cs10e:' in reading['id'] else 'etekcity'
+    # Readings and means saved before the scale field still name a CS10E in their ids
+    # (manual groups don't, but they came later and carry the field).
+    return reading.get('scale') or ('cs10e' if 'cs10e:' in reading['id'] else 'etekcity')
 
 
 CS10E_SEGMENT_COLUMNS = {'RH': 'ra', 'LH': 'la', 'T': 'tr', 'RF': 'rl', 'LF': 'll'}
@@ -808,52 +810,37 @@ def cs10eImpedanceColumn(channel):
     return 'z_' + channel[len(segment):] + 'k_' + CS10E_SEGMENT_COLUMNS[segment]
 
 
-def parseIsoTime(text):
-    return datetime.strptime(text, '%Y-%m-%dT%H:%M:%S%z')
+def readCs10eStepOns():
+    # Each step-on is named on the site like the Etekcity's weigh-ins: scale, time, weight and the
+    # empty foot-to-foot impedance.
+    step_ons = cs10e_probe.readStepOns(scale_csv_directory + '/' + CS10E_STEP_ON_FILE)
+    for step_on in step_ons:
+        step_on['id'] = 'cs10e:' + step_on['unix_timestamp'] + ':' + step_on['weight_text'] + ':'
+    return step_ons
 
 
-def readCs10eMeasurements():
-    measurements = cs10e_probe.readMeasurements('')
-    for measurement in measurements:
-        measurement['time'] = parseIsoTime(measurement['measured_at'])
-    return measurements
-
-
-def cs10eMeasurementAfter(measurements, timestamp, end=None):
-    # The CS10E logs the weight when it settles and measures the impedance a few seconds later.
-    start = parseIsoTime(timestamp)
-    following = [measurement for measurement in measurements
-                 if 0 <= (measurement['time'] - start).total_seconds() <= SCALE_GROUP_SECONDS
-                 and (end == None or measurement['time'] < end)]
-    return min(following, key=lambda measurement: measurement['time']) if following else None
-
-
-def buildCs10eImpedanceCSV(payload, bluetooth):
-    measurements = readCs10eMeasurements()
+def buildCs10eImpedanceCSV(payload):
+    step_ons = [step_on for step_on in readCs10eStepOns() if step_on['ohms']]
     # Every reading in the day's impedance reference (picked on the protein site, one reading or a
-    # group) is flagged; the artifact averages them like the site does. Readings carry the segment
-    # impedances of their measurement, which identify its row.
-    ohms_by_id = {reading['id']: reading['ohms'] for reading in bluetooth if 'ohms' in reading}
-    reference_ohms = set()
+    # group) is flagged; the artifact averages them like the site does.
+    reference_ids = set()
     events_by_date = payload.get('mass_events') or {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
-    for date in sorted({measurement['measured_at'][:10] for measurement in measurements}):
+    for date in sorted({step_on['timestamp'][:10] for step_on in step_ons}):
         records = proteinScaleRecords(activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids))
         reference = records.get('impedance_reference')
         for reading in (reference.get('readings') or [reference]) if reference else []:
-            ohms = ohms_by_id.get(reading['id'])
-            if ohms:
-                reference_ohms.add(tuple(ohms[channel] for channel in cs10e_probe.CHANNEL_NAMES))
+            reference_ids.add(reading['id'])
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
     writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns + ['context', 'notes'])
-    for measurement in measurements:
-        ohms = [formatProteinExportNumber(value, 1) for value in measurement['ohms']]
-        is_reference = tuple(measurement['ohms']) in reference_ohms
-        writer.writerow([measurement['measured_at'][:10], measurement['time'].isoformat(), measurement['source'],
-                         formatProteinExportNumber(measurement['weight_kg'], 2), int(is_reference)]
-                        + ohms + ['reference' if is_reference else measurement['context'], measurement['notes']])
+    for step_on in step_ons:
+        ohms = [formatProteinExportNumber(value, 1) for value in step_on['ohms']]
+        is_reference = step_on['id'] in reference_ids
+        writer.writerow([step_on['timestamp'][:10], step_on['timestamp'], step_on['source'],
+                         formatProteinExportNumber(step_on['weight_kg'], 2), int(is_reference)]
+                        + ohms + ['reference' if is_reference else step_on['context'], step_on['notes']])
     return output.getvalue()
 
 
@@ -1021,11 +1008,10 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writeJsonText(self, 200, scaleBackupRows(readSharedStorageSnapshot(), SCALE_CSV_FILES))
 
         if path == '/api/cs10e-impedance.csv':
-            snapshot = readSharedStorageSnapshot()
-            payload = snapshot.get('protein-loadout:v1')
+            payload = readSharedStorageSnapshot().get('protein-loadout:v1')
             if isinstance(payload, str):
                 payload = parseStorageValue(payload)
-            return writePlainText(self, 200, buildCs10eImpedanceCSV(payload or {}, readBluetoothWeighIns(snapshot)), 'text/plain; charset=utf-8')
+            return writePlainText(self, 200, buildCs10eImpedanceCSV(payload or {}), 'text/plain; charset=utf-8')
 
         if path == '/api/protein-weigh-ins.csv':
             snapshot = readSharedStorageSnapshot()

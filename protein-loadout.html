@@ -137,7 +137,8 @@ const WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1';
 const BLUETOOTH_WEIGH_INS_KEY = 'protein-loadout:bluetooth-weigh-ins';
 const SCALE_BACKUP_KEY = 'protein-loadout:scale-backup';
 const SCALE_BACKUP_COLUMNS = ['file', 'unix_timestamp', 'iso8601_timestamp', 'weight_kg', 'impedance_ohms'];
-const SCALE_BACKUP_FILES = ['impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv', 'cs10e_weight_only.csv'];
+// cs10e_weight_only.csv held CS10E weigh-ins until 2026-12-13; backups made before then still have it.
+const SCALE_BACKUP_FILES = ['impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv', 'cs10e_weight_only.csv', 'cs10e_step_ons.csv'];
 let g_scale_backup_rows = null;
 let g_scale_backup_pending = false;
 let g_scale_backup_fresh = false;
@@ -9565,6 +9566,18 @@ function addScaleReadingToGroup(reading, group, records)
   replaceScaleReadingUses(scaleRecordsForDate(g_view_date), reading.id, mean);
 }
 
+// Two single readings form a new group, also when they were split from an old one. A reference or
+// link on either moves to the new group's mean.
+function groupScaleReadingPair(reading, other)
+{
+  let group_id = 'manual-group:' + uid();
+  for (let member of [reading, other]) appendScaleRecord(g_view_date, 'group:' + member.id, group_id);
+  let records = scaleRecordsForDate(g_view_date);
+  let accepted = [reading, other].sort(compareScaleReadingTimes);
+  let mean = scaleMean(group_id, accepted, accepted.map(member => ({reading:member, included:true})), records);
+  for (let member of accepted) replaceScaleReadingUses(scaleRecordsForDate(g_view_date), member.id, mean);
+}
+
 function groupScaleReadings(readings, records, links)
 {
   let visible = [];
@@ -9747,7 +9760,8 @@ function writeScaleEdit()
   // Group changes come last, so the group's mean uses this edit's clothing and takes over its reference.
   let groups = selectableScaleReadings(records);
   let target = groups.find(group => group.id == draft.add_to_group);
-  if (target) addScaleReadingToGroup(reading, target, scaleRecordsForDate(g_view_date));
+  if (target?.source == 'bluetooth_average') addScaleReadingToGroup(reading, target, scaleRecordsForDate(g_view_date));
+  else if (target) groupScaleReadingPair(reading, target);
   let group = groups.find(group => group.id == draft.group_id);
   if (group && clothing != scaleClothingGrams(reading, records)) rebuildScaleGroup(group, group.readings.slice(), scaleRecordsForDate(g_view_date));
 }
@@ -9769,14 +9783,20 @@ function renderScaleReadingEdit(show_raw = true)
     </div>`;
   if (reading.source == 'bluetooth' && !draft.group_id)
   {
-    let options = '';
-    for (let group of selectableScaleReadings(scaleRecordsForDate(g_view_date)))
+    // Groups first, then the other single readings of the same scale, which form a new group with this one.
+    let groups = '';
+    let singles = '';
+    for (let target of selectableScaleReadings(scaleRecordsForDate(g_view_date)))
     {
-      if (group.source != 'bluetooth_average' || scaleWeightIsUsable(group) != scaleWeightIsUsable(reading)) continue;
-      let text = group.timestamp.slice(11, 16) + ' · ' + fmt2(group.raw_weight_kg) + ' kg · mean of ' + group.reading_count;
-      options += `<option value="${esc(group.id)}"${draft.add_to_group == group.id ? ' selected' : ''}>${esc(text)}</option>`;
+      if (target.id == reading.id || scaleWeightIsUsable(target) != scaleWeightIsUsable(reading)) continue;
+      let selected = draft.add_to_group == target.id ? ' selected' : '';
+      if (target.source == 'bluetooth_average')
+        groups += `<option value="${esc(target.id)}"${selected}>${esc(target.timestamp.slice(11, 16) + ' · ' + fmt2(target.raw_weight_kg) + ' kg · mean of ' + target.reading_count)}</option>`;
+      else if (target.source == 'bluetooth')
+        singles += `<option value="${esc(target.id)}"${selected}>${esc(target.timestamp.slice(11, 19) + ' · ' + fmt2(target.raw_weight_kg) + ' kg')}</option>`;
     }
-    if (options) h += `<label class="scale-edit-link">Add to group <select data-scale-edit="group"><option value="">None</option>${options}</select></label>`;
+    if (groups || singles)
+      h += `<label class="scale-edit-link">Group with <select data-scale-edit="group"><option value="">None</option>${groups}${singles}</select></label>`;
   }
   if (reading.source == 'checkpoint')
   {

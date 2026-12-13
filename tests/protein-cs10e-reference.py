@@ -4,6 +4,7 @@ import atexit
 import csv
 import http.client
 import io
+import json
 import os
 import runpy
 import subprocess
@@ -41,23 +42,22 @@ def main(chrome):
     atexit.register(fixture.cleanup)
     header = 'unix_timestamp,iso8601_timestamp,weight_kg,impedance_ohms\n'
     writeFile(fixture.name + '/impedance_data.csv', header + '1796562000,2026-12-06T07:00:00-06:00,78.000,520\n')
-    writeFile(fixture.name + '/cs10e_weight_only.csv', header +
-              '1796562300,2026-12-06T07:05:00-06:00,77.900,\n'
-              '1796562340,2026-12-06T07:05:40-06:00,77.900,\n'
-              '1796563800,2026-12-06T07:30:00-06:00,77.800,\n')
-    # The CS10E logger's measurements; the server finds them under $HOME like on the Pi.
+    # The CS10E logger writes one row per step-on: the weigh-in, then the segment impedances measured
+    # right after it. A weigh-in the scale sent no measurement for is a step-on without them.
     channels = 'LH20,LH100,RH20,RH100,LF20,LF100,RF20,RF100,T20,T100'
     ohms = '295.0,262.0,297.0,262.0,270.0,235.0,269.0,234.0,26.5,22.3'
-    writeFile(fixture.name + '/home/.local/share/norcalisthenics/arboleaf/cs10e-2026-12-06-065900.csv',
-              f'measured_at,source,weight_kg,{channels},context,notes\n'
-              f'2026-12-06T07:05:14-0600,B1,77.90,{ohms},,\n'
-              f'2026-12-06T07:05:54-0600,B1,77.90,{ohms.replace("295.0", "296.0")},test,socks\n'
-              f'2026-12-06T07:30:14-0600,B1,77.80,{ohms.replace("295.0", "297.0")},pre_workout,\n')
-    home = os.environ['HOME']
-    os.environ['HOME'] = fixture.name + '/home'
+    writeFile(fixture.name + '/cs10e_step_ons.csv', header.rstrip('\n') + f',source,{channels},context,notes,raw\n'
+              f'1796477400,2026-12-05T07:30:00-06:00,77.800,,none,,,,,,,,,,,,no measurement,\n'
+              f'1796562300,2026-12-06T07:05:00-06:00,77.900,,B1,{ohms},,,b1\n'
+              f'1796562340,2026-12-06T07:05:40-06:00,77.900,,B1,{ohms.replace("295.0", "296.0")},test,socks,b1\n'
+              f'1796563800,2026-12-06T07:30:00-06:00,77.800,,B1,{ohms.replace("295.0", "297.0")},pre_workout,,b1\n')
     server, port = harness['startServer'](0, fixture.name)
-    os.environ['HOME'] = home
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    connection.request('GET', '/api/protein-weigh-ins')
+    readings = json.loads(connection.getresponse().read())
+    assert [(reading['id'], 'ohms' in reading) for reading in readings if reading['scale'] == 'cs10e'] == [
+        ('cs10e:1796477400:77.800:', False), ('cs10e:1796562300:77.900:', True),
+        ('cs10e:1796562340:77.900:', True), ('cs10e:1796563800:77.800:', True)], readings
     browser = subprocess.Popen([
         'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome, '--headless=new', '--disable-gpu',
         '--no-sandbox', '--remote-debugging-pipe', '--user-data-dir=' + fixture.name + '/chrome', 'about:blank'
@@ -177,13 +177,30 @@ def main(chrome):
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
     # Every reading in the reference group is flagged; the artifact averages them like the site.
+    # The step-on without a measurement has no row.
     assert [(row['daily_reference'], row['context']) for row in rows] == [('1', 'reference')]*3
-    assert rows[0]['timestamp'] == '2026-12-06T07:05:14-06:00' and rows[0]['z_20k_la'] == '295.0' and rows[0]['z_100k_tr'] == '22.3'
+    assert rows[0]['timestamp'] == '2026-12-06T07:05:00-06:00' and rows[0]['z_20k_la'] == '295.0' and rows[0]['z_100k_tr'] == '22.3'
     weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
     assert [(row['scale'], row['source'], row['daily_reference']) for row in weigh_ins] == [
         ('etekcity', 'bluetooth', '1'), ('cs10e', 'bluetooth_average', '0')]
     assert weigh_ins[1]['reading_count'] == '3'
-    print('PASS: separate CS10E impedance reference, readings joining reference groups, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
+    # Readings split from a group can be grouped again by picking another single reading.
+    assert evaluate(browser, session, '''(() => {
+      document.querySelector('.scale-group-row [data-a="scale-mean-reference"]').click();
+      document.querySelector('.scale-group-row [data-a="scale-group-split"]').click();
+      let singles = () => Array.from(document.querySelectorAll('.scale-log-row:not(.scale-group-row)[data-reading^="cs10e:"]'), row => row.dataset.reading);
+      let split = singles().length == 3 && !document.querySelector('.scale-group-row');
+      document.querySelector('[data-a="scale-reading-edit"][data-reading^="cs10e:1796563800:"]').click();
+      let group_select = document.querySelector('[data-scale-edit="group"]');
+      let labels = Array.from(group_select.options, option => option.textContent);
+      group_select.value = 'cs10e:1796562300:77.900:';
+      group_select.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      return split && labels.join() == 'None,07:05:00 · 77.90 kg,07:05:40 · 77.90 kg' &&
+        document.querySelector('.scale-group-row summary').textContent == 'Mean of 2 CS10E readings' &&
+        singles().join() == 'cs10e:1796562340:77.900:';
+    })()''')
+    print('PASS: separate CS10E impedance reference, readings joining reference groups and single readings, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
 
 
 if __name__ == '__main__':

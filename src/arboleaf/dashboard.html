@@ -505,7 +505,7 @@ function renderCs10e(data)
         {
             label = (label == '' ? '' : label + ' · ') + reading.notes;
         }
-        addCell(row, reading.measured_at.slice(11, 19), label);
+        addCell(row, reading.timestamp.slice(11, 19), label);
         addCell(row, reading.weight_kg.toFixed(2), '');
         addSegmentCells(row, reading.ohms, data.channels, 1);
         body.appendChild(row);

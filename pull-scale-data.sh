@@ -7,8 +7,7 @@ set -eu
 # Usage: pull-scale-data.sh [HOST]   (default rpi)
 host=${1-rpi}
 data_dir=.local/share/norcalisthenics
-mkdir -p "$HOME/$data_dir/bia" "$HOME/$data_dir/arboleaf"
+mkdir -p "$HOME/$data_dir/bia"
+# The CS10E's step-ons, with their segment impedances, are in bia/cs10e_step_ons.csv too.
 rsync -a "$host:$data_dir/bia/*.csv" "$HOME/$data_dir/bia/"
-# The CS10E logger's measurements; cs10e-context.txt stays on the Pi.
-rsync -a "$host:$data_dir/arboleaf/cs10e-*.csv" "$HOME/$data_dir/arboleaf/"
-ls -l "$HOME/$data_dir/bia" "$HOME/$data_dir/arboleaf"
+ls -l "$HOME/$data_dir/bia"
