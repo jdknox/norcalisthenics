@@ -686,11 +686,15 @@ def readBluetoothWeighIns(snapshot):
             batch.append(reading)
             last_seconds = seconds
         markBluetoothGroup(batch)
-    # CS10E weigh-ins carry the segment impedances from their step-on row.
-    ohms_by_id = {step_on['id']: step_on['ohms'] for step_on in readCs10eStepOns() if step_on['ohms']}
+    # CS10E weigh-ins carry the segment impedances and logged context from their step-on row; a
+    # context label picked on the site replaces the logged one.
+    step_ons_by_id = {step_on['id']: step_on for step_on in readCs10eStepOns()}
     for reading in readings:
-        if reading['id'] in ohms_by_id:
-            reading['ohms'] = dict(zip(cs10e_probe.CHANNEL_NAMES, ohms_by_id[reading['id']]))
+        step_on = step_ons_by_id.get(reading['id'])
+        if step_on and step_on['ohms']:
+            reading['ohms'] = dict(zip(cs10e_probe.CHANNEL_NAMES, step_on['ohms']))
+        if step_on and step_on['context']:
+            reading['context'] = step_on['context']
     return readings
 
 
@@ -822,8 +826,10 @@ def readCs10eStepOns():
 def buildCs10eImpedanceCSV(payload):
     step_ons = [step_on for step_on in readCs10eStepOns() if step_on['ohms']]
     # Every reading in the day's impedance reference (picked on the protein site, one reading or a
-    # group) is flagged; the artifact averages them like the site does.
+    # group) is flagged; the artifact averages them like the site does. A context label picked on the
+    # site, even an empty one, replaces the one the logger wrote.
     reference_ids = set()
+    contexts = {}
     events_by_date = payload.get('mass_events') or {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
     for date in sorted({step_on['timestamp'][:10] for step_on in step_ons}):
@@ -831,6 +837,9 @@ def buildCs10eImpedanceCSV(payload):
         reference = records.get('impedance_reference')
         for reading in (reference.get('readings') or [reference]) if reference else []:
             reference_ids.add(reading['id'])
+        for key, value in records.items():
+            if key.startswith('context:') and isinstance(value, str):
+                contexts[key[len('context:'):]] = value
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
@@ -838,9 +847,10 @@ def buildCs10eImpedanceCSV(payload):
     for step_on in step_ons:
         ohms = [formatProteinExportNumber(value, 1) for value in step_on['ohms']]
         is_reference = step_on['id'] in reference_ids
+        context = 'reference' if is_reference else contexts.get(step_on['id'], step_on['context'])
         writer.writerow([step_on['timestamp'][:10], step_on['timestamp'], step_on['source'],
                          formatProteinExportNumber(step_on['weight_kg'], 2), int(is_reference)]
-                        + ohms + ['reference' if is_reference else step_on['context'], step_on['notes']])
+                        + ohms + [context, step_on['notes']])
     return output.getvalue()
 
 

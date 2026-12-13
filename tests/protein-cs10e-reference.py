@@ -104,7 +104,7 @@ def main(chrome):
     })()'''
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-log-row:not(.scale-group-row)[data-reading^=\"cs10e:\"]'"))
     assert title == f'≈{total:.1f} L water', title
-    assert detail == f'CS10E · {round(100*extracellular/total)}% outside cells', detail
+    assert detail == f'CS10E · Pre-workout · {round(100*extracellular/total)}% outside cells', detail
     assert segments == ['|20 kHz|100 kHz|vs 28-day ref', 'L arm|297|262|–', 'R arm|297|262|–',
                         'Trunk|26.5|22.3|–', 'L leg|270|235|–', 'R leg|269|234|–'], segments
     # A single reading joins any group, even the reference one, and the reference follows the group.
@@ -200,7 +200,35 @@ def main(chrome):
         document.querySelector('.scale-group-row summary').textContent == 'Mean of 2 CS10E readings' &&
         singles().join() == 'cs10e:1796562340:77.900:';
     })()''')
-    print('PASS: separate CS10E impedance reference, readings joining reference groups and single readings, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
+    # Context labels: the logger's shows until one is picked on the site; a grouped reading's card labels
+    # the whole group, and None replaces a logged label.
+    single_row = '.scale-log-row:not(.scale-group-row)[data-reading^="cs10e:1796562340:"]'
+    assert evaluate(browser, session, f'''(() => {{
+      let logged = document.querySelector('{single_row} .mass-event-detail').textContent.trim().startsWith('CS10E · Test');
+      document.querySelector('.scale-group-row [data-a="scale-group-edit"]').click();
+      let select = document.querySelector('[data-scale-group-edit="context"]');
+      let group_card = select.parentElement.textContent.startsWith('Context of all 2 readings') && select.value == '';
+      select.value = 'post_workout';
+      select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      document.querySelector('[data-a="scale-group-save"]').click();
+      // A member's card shows the group's label and would change it for the whole group.
+      document.querySelector('.scale-group-row [data-a="scale-reading-edit"][data-reading^="cs10e:1796562300:"]').click();
+      let member_card = document.querySelector('[data-scale-edit="context"]').value == 'post_workout';
+      document.querySelector('[data-a="mass-event-cancel"]').click();
+      document.querySelector('{single_row} [data-a="scale-reading-edit"]').click();
+      select = document.querySelector('[data-scale-edit="context"]');
+      let single_card = select.parentElement.textContent.startsWith('Context ') && select.value == 'test';
+      select.value = '';
+      select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      return logged && group_card && member_card && single_card &&
+        document.querySelector('.scale-group-row .mass-event-detail').textContent.startsWith('Post-workout') &&
+        document.querySelector('{single_row} .mass-event-detail').textContent.trim().startsWith('CS10E ·') == false;
+    }})()''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    rows = exportRows(connection, '/api/cs10e-impedance.csv')
+    assert [row['context'] for row in rows] == ['post_workout', '', 'post_workout'], rows
+    print('PASS: separate CS10E impedance reference, readings joining reference groups and single readings, context labels, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
 
 
 if __name__ == '__main__':
