@@ -788,13 +788,44 @@ def weighInScale(reading):
     return 'cs10e' if 'cs10e:' in reading['id'] else 'etekcity'
 
 
-def buildCs10eImpedanceCSV():
+CS10E_SEGMENT_COLUMNS = {'RH': 'ra', 'LH': 'la', 'T': 'tr', 'RF': 'rl', 'LF': 'll'}
+
+
+def cs10eImpedanceColumn(channel):
+    # LH20 -> z_20k_la: the body comp artifact finds columns by these names.
+    segment = channel.rstrip('0123456789')
+    return 'z_' + channel[len(segment):] + 'k_' + CS10E_SEGMENT_COLUMNS[segment]
+
+
+def buildCs10eImpedanceCSV(payload):
+    measurements = cs10e_probe.readMeasurements('')
+    for measurement in measurements:
+        measurement['time'] = datetime.strptime(measurement['measured_at'], '%Y-%m-%dT%H:%M:%S%z')
+    # A day's reference weigh-in, when it came from the CS10E, marks the measurement whose
+    # impedance followed it; the weight is logged when it settles, the impedance a few seconds later.
+    reference_measurements = set()
+    events_by_date = payload.get('mass_events') or {}
+    deleted_ids = payload.get('deleted_mass_event_ids') or {}
+    for date in sorted({measurement['measured_at'][:10] for measurement in measurements}):
+        records = proteinScaleRecords(activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids))
+        adjustment = records.get('evacuation')
+        reference = records.get('reference', adjustment['reference'] if adjustment else None)
+        if not reference or 'cs10e:' not in reference['id']:
+            continue
+        reference_time = datetime.strptime(reference['timestamp'], '%Y-%m-%dT%H:%M:%S%z')
+        following = [measurement for measurement in measurements
+                     if 0 <= (measurement['time'] - reference_time).total_seconds() <= SCALE_GROUP_SECONDS]
+        if following:
+            reference_measurements.add(id(min(following, key=lambda measurement: measurement['time'])))
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
-    writer.writerow(['measured_at', 'source', 'weight_kg'] + list(cs10e_probe.CHANNEL_NAMES) + ['context', 'notes'])
-    for measurement in cs10e_probe.readMeasurements(''):
+    impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
+    writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns + ['context', 'notes'])
+    for measurement in measurements:
         ohms = [formatProteinExportNumber(value, 1) for value in measurement['ohms']]
-        writer.writerow([measurement['measured_at'], measurement['source'], formatProteinExportNumber(measurement['weight_kg'], 2)] + ohms + [measurement['context'], measurement['notes']])
+        writer.writerow([measurement['measured_at'][:10], measurement['time'].isoformat(), measurement['source'],
+                         formatProteinExportNumber(measurement['weight_kg'], 2), int(id(measurement) in reference_measurements)]
+                        + ohms + [measurement['context'], measurement['notes']])
     return output.getvalue()
 
 
@@ -957,7 +988,10 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writeJsonText(self, 200, scaleBackupRows(readSharedStorageSnapshot(), SCALE_CSV_FILES))
 
         if path == '/api/cs10e-impedance.csv':
-            return writePlainText(self, 200, buildCs10eImpedanceCSV(), 'text/plain; charset=utf-8')
+            payload = readSharedStorageSnapshot().get('protein-loadout:v1')
+            if isinstance(payload, str):
+                payload = parseStorageValue(payload)
+            return writePlainText(self, 200, buildCs10eImpedanceCSV(payload or {}), 'text/plain; charset=utf-8')
 
         if path == '/api/protein-weigh-ins.csv':
             snapshot = readSharedStorageSnapshot()
