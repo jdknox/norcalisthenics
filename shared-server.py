@@ -883,7 +883,8 @@ def weighInsForExport(readings, records, protected_ids, saved_means, raw):
         exported.append({
             'id': 'mean:' + group_id, 'timestamp': group[0]['timestamp'], 'source': 'bluetooth_average',
             'raw_weight_kg': raw_weight, 'corrected_grams': corrected_grams, 'impedance_ohms': impedance,
-            'reading_count': len(group), 'impedance_count': len(impedances), 'scale': group[0].get('scale')
+            'reading_count': len(group), 'impedance_count': len(impedances), 'scale': group[0].get('scale'),
+            'readings': group
         })
     return exported
 
@@ -894,6 +895,31 @@ def weighInScale(reading):
     # Readings and means saved before the scale field still name a CS10E in their ids
     # (manual groups don't, but they came later and carry the field).
     return reading.get('scale') or ('cs10e' if 'cs10e:' in reading['id'] else 'etekcity')
+
+
+# Context labels say when a weigh-in was taken (night_reference: the last weigh-in before bed).
+# A label picked on the protein site, even an empty one, replaces the one the CS10E logger wrote.
+WORKOUT_SCALE_CONTEXTS = ('pre_workout', 'post_workout')
+
+
+def scaleReadingLabels(reading_id, logged_context, records):
+    context = records.get('context:' + reading_id, logged_context)
+    if not isinstance(context, str):
+        context = ''
+    area = records.get('workout_area:' + reading_id, '') if context in WORKOUT_SCALE_CONTEXTS else ''
+    if area not in ('upper_body', 'lower_body'):
+        area = ''
+    return context, area
+
+
+def weighInLabels(reading, records):
+    if reading['source'] == 'bluetooth':
+        return scaleReadingLabels(reading['id'], reading.get('context', ''), records)
+    if reading['source'] != 'bluetooth_average':
+        return '', ''
+    # A mean shows its members' labels when they agree.
+    labels = {scaleReadingLabels(member['id'], member.get('context', ''), records) for member in reading['readings']}
+    return labels.pop() if len(labels) == 1 else ('mixed', '')
 
 
 CS10E_SEGMENT_COLUMNS = {'RH': 'ra', 'LH': 'la', 'T': 'tr', 'RF': 'rl', 'LF': 'll'}
@@ -909,23 +935,17 @@ def buildCs10eImpedanceCSV(payload, snapshot):
     step_ons = [row for row in scaleRowsForFile(snapshot, CS10E_STEP_ON_FILE) if any(row[5:-3])]
     step_ons.sort(key=lambda row: int(row[0]))
     # Every reading in the day's impedance reference (picked on the protein site, one reading or a
-    # group) is flagged; the artifact averages them like the site does. A context label picked on the
-    # site, even an empty one, replaces the one the logger wrote.
+    # group) is flagged; the artifact averages them like the site does.
     reference_ids = set()
-    contexts = {}
-    workout_areas = {}
+    records_by_date = {}
     events_by_date = payload.get('mass_events') or {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
     for date in sorted({row[1][:10] for row in step_ons}):
         records = proteinScaleRecords(activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids))
+        records_by_date[date] = records
         reference = records.get('impedance_reference')
         for reading in (reference.get('readings') or [reference]) if reference else []:
             reference_ids.add(reading['id'])
-        for key, value in records.items():
-            if key.startswith('context:') and isinstance(value, str):
-                contexts[key[len('context:'):]] = value
-            elif key.startswith('workout_area:') and value in ('upper_body', 'lower_body'):
-                workout_areas[key[len('workout_area:'):]] = value
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
@@ -934,8 +954,7 @@ def buildCs10eImpedanceCSV(payload, snapshot):
         seconds, timestamp, weight, impedance, source, *details = row
         reading_id = 'cs10e:' + seconds + ':' + weight + ':' + impedance
         ohms = [formatProteinExportNumber(value, 1) for value in details[:-3]]
-        context = contexts.get(reading_id, details[-3])
-        area = workout_areas.get(reading_id, '') if context in ('pre_workout', 'post_workout') else ''
+        context, area = scaleReadingLabels(reading_id, details[-3], records_by_date[timestamp[:10]])
         writer.writerow([timestamp[:10], timestamp, source,
                          formatProteinExportNumber(weight, 2), int(reading_id in reference_ids)]
                         + ohms + [context, details[-2], area])
@@ -952,7 +971,8 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
     writer = csv.writer(output, lineterminator='\n')
     writer.writerow(['date', 'timestamp', 'source', 'raw_weight_kg', 'corrected_weight_kg', 'impedance_ohms',
                      'daily_reference', 'reference_weight_kg', 'evacuation_delta_kg', 'adjusted_reference_kg',
-                     'linked_checkpoint_id', 'reading_count', 'impedance_count', 'checkpoint_id', 'scale'])
+                     'linked_checkpoint_id', 'reading_count', 'impedance_count', 'checkpoint_id', 'scale',
+                     'context', 'workout_area'])
     for date in sorted(readings_by_date.keys() | events_by_date.keys()):
         readings = readings_by_date.get(date, {})
         events = activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids)
@@ -1017,6 +1037,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
             checkpoint_id = reading['id'] if reading['source'] == 'checkpoint' else ''
             corrected_grams = reading['corrected_grams'] if is_mean else scaleAdjustedGrams(reading, records)
             corrected_weight = formatProteinExportNumber(corrected_grams/1000, 3)
+            context, area = weighInLabels(reading, records)
             writer.writerow([
                 date, reading['timestamp'], reading['source'], formatProteinExportNumber(reading['raw_weight_kg'], 3),
                 corrected_weight, formatProteinExportNumber(impedance, 1) if is_mean and impedance != None else impedance,
@@ -1024,7 +1045,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
                 (reference_weight or corrected_weight) if is_reference else '',
                 delta if is_reference else '', adjusted if is_reference else '', linked_checkpoints.get(reading['id'], ''),
                 reading.get('reading_count', 1), reading.get('impedance_count', int(impedance != None)),
-                checkpoint_id, weighInScale(reading)
+                checkpoint_id, weighInScale(reading), context, area
             ])
     return output.getvalue()
 

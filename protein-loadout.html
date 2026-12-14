@@ -9957,9 +9957,10 @@ function writeScaleEdit()
   saveScaleLabels(group ? group.readings : [reading], records, draft);
 }
 
-// Context labels say when a weigh-in was taken; the CS10E logger may have written one already.
-// A label picked on the site, even none, replaces the logged one.
-const SCALE_CONTEXTS = [['pre_workout', 'Pre-workout'], ['post_workout', 'Post-workout'], ['test', 'Test']];
+// Context labels say when a weigh-in was taken (night reference: the last weigh-in before bed);
+// the CS10E logger may have written one already. A label picked on the site, even none, replaces
+// the logged one.
+const SCALE_CONTEXTS = [['pre_workout', 'Pre-workout'], ['post_workout', 'Post-workout'], ['night_reference', 'Night reference'], ['test', 'Test']];
 const WORKOUT_AREAS = [['upper_body', 'Upper body'], ['lower_body', 'Lower body']];
 
 function workoutScaleContext(context)

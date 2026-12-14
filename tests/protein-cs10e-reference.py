@@ -248,6 +248,21 @@ def main(chrome):
     assert [(row['daily_reference'], row['context'], row['workout_area']) for row in rows] == [
         ('1', 'post_workout', 'lower_body'), ('0', 'pre_workout', 'upper_body'), ('1', 'post_workout', 'lower_body')
     ], rows
+    # Etekcity readings take the same labels; the weigh-ins export carries them, means included.
+    assert evaluate(browser, session, '''(() => {
+      document.querySelector('[data-a="scale-reading-edit"][data-reading^="bluetooth:"]').click();
+      let select = document.querySelector('[data-scale-edit="context"]');
+      select.value = 'night_reference';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+      let area_hidden = document.querySelector('[data-workout-area]').hidden;
+      document.querySelector('[data-a="scale-reading-save"]').click();
+      return area_hidden && document.querySelector('.scale-log-row[data-reading^="bluetooth:"] .mass-event-detail').textContent.includes('Night reference');
+    })()''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
+    assert [(row['scale'], row['source'], row['context'], row['workout_area']) for row in weigh_ins] == [
+        ('etekcity', 'bluetooth', 'night_reference', ''), ('cs10e', 'bluetooth_average', 'post_workout', 'lower_body'),
+        ('cs10e', 'bluetooth', 'pre_workout', 'upper_body')], weigh_ins
 
     # Restore the browser's full TSV into an empty scale directory.
     evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
