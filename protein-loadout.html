@@ -10338,9 +10338,23 @@ function cs10eReferenceOhms(date)
   return totals;
 }
 
-function renderCs10eWater(water)
+// The standard error of a group's mean body water: the SD of each reading's own estimate over √n.
+// It shows how repeatable the step-ons were, not the formula's own error (several litres).
+function cs10eWaterError(readings, records)
 {
-  return `<span class="scale-water">≈${fmt1(water.total_l)} L</span> water`;
+  let measured = (readings || []).filter(reading => reading.ohms);
+  if (measured.length < 2) return null;
+  let totals = measured.map(reading => cs10eBodyWater(reading, records)?.total_l);
+  if (!totals.every(Number.isFinite)) return null;
+  let mean = totals.reduce((total, value) => total + value, 0)/totals.length;
+  let variance = totals.reduce((total, value) => total + (value - mean)*(value - mean), 0)/(totals.length - 1);
+  return Math.sqrt(variance/totals.length);
+}
+
+function renderCs10eWater(water, error = null)
+{
+  let spread = error == null ? '' : ` <span class="cs10e-spread">± ${fmt1(error)}</span>`;
+  return `<span class="scale-water">≈${fmt1(water.total_l)}${spread} L</span> water`;
 }
 
 function cs10eOutsideCellsText(water)
@@ -10353,14 +10367,42 @@ function cs10eOhmsText(ohms)
   return ohms.toFixed(ohms < 100 ? 1 : 0);
 }
 
+// How far a group's readings spread, relative to their mean: each channel's coefficient of variation
+// (sample SD / mean), pooled as a root mean square over a segment's two frequencies and over all ten
+// channels. A single reading has no spread.
+function cs10eSpread(readings)
+{
+  let measured = (readings || []).filter(reading => reading.ohms);
+  if (measured.length < 2) return null;
+  let variations = {};
+  for (let channel in measured[0].ohms)
+  {
+    let values = measured.map(reading => reading.ohms[channel]);
+    let mean = values.reduce((total, value) => total + value, 0)/values.length;
+    let variance = values.reduce((total, value) => total + (value - mean)*(value - mean), 0)/(values.length - 1);
+    variations[channel] = mean > 0 ? Math.sqrt(variance)/mean : null;
+  }
+  let pool = channels => channels.some(channel => variations[channel] == null) ? null :
+    Math.sqrt(channels.reduce((total, channel) => total + variations[channel]*variations[channel], 0)/channels.length);
+  let segments = {};
+  for (let [, segment] of CS10E_SEGMENTS) segments[segment] = pool([segment + '20', segment + '100']);
+  return {segments, overall:pool(Object.keys(variations))};
+}
+
+function cs10eSpreadText(variation)
+{
+  return variation == null ? '–' : '±' + (100*variation).toFixed(1) + '%';
+}
+
 function renderCs10eSegments(reading)
 {
   let id = 'cs10e-segments:' + reading.id;
   let open = document.getElementById(id)?.open ? ' open' : '';
   let reference = cs10eReferenceOhms(reading.date || g_view_date);
+  let spread = cs10eSpread(reading.readings);
   let h = `<details class="scale-group-details" id="${esc(id)}"${open}>
-    <summary class="mass-event-detail">Segments</summary>
-    <table class="cs10e-segments"><tr><th></th><th>20 kHz</th><th>100 kHz</th><th>vs 28-day ref</th></tr>`;
+    <summary class="mass-event-detail">Segments${spread ? ` <span class="cs10e-spread">· ${cs10eSpreadText(spread.overall)} CV</span>` : ''}</summary>
+    <table class="cs10e-segments"><tr><th></th><th>20 kHz</th><th>100 kHz</th><th>vs 28-day ref</th>${spread ? '<th>CV</th>' : ''}</tr>`;
   for (let [name, segment] of CS10E_SEGMENTS)
   {
     let change = '–';
@@ -10371,7 +10413,7 @@ function renderCs10eSegments(reading)
       change = (percent > 0 ? '+' : percent < 0 ? '−' : '') + Math.abs(percent).toFixed(1) + '%';
     }
     h += `<tr><th>${name}</th><td>${cs10eOhmsText(reading.ohms[segment + '20'])}</td>
-      <td>${cs10eOhmsText(reading.ohms[segment + '100'])}</td><td>${change}</td></tr>`;
+      <td>${cs10eOhmsText(reading.ohms[segment + '100'])}</td><td>${change}</td>${spread ? `<td class="cs10e-spread">${cs10eSpreadText(spread.segments[segment])}</td>` : ''}</tr>`;
   }
   return h + '</table></details>';
 }
@@ -10562,7 +10604,7 @@ function renderScaleGroupRow(event, group, records, roles, info)
       <button class="editbtn mass-event-editbtn" data-a="scale-group-edit" data-group="${esc(group.group_id)}" aria-label="Edit group">✎</button>
     </div>
     <div class="mass-event-main">
-      <div class="mass-event-title">${water ? renderCs10eWater(water) : weight + renderScaleImpedance(mean_impedance)}</div>
+      <div class="mass-event-title">${water ? renderCs10eWater(water, cs10eWaterError(group.readings, records)) : weight + renderScaleImpedance(mean_impedance)}</div>
       ${details.length ? `<div class="mass-event-detail">${details.join(' · ')}</div>` : ''}
       ${renderEvacuationPicks(group, roles)}
       <details class="scale-group-details" id="scale-group:${esc(group.group_id)}"${open ? ' open' : ''}>

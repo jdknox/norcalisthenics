@@ -672,6 +672,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .cs10e-segments :is(th,td){padding:2px 0 2px 14px;text-align:right;font-weight:normal}
 .cs10e-segments tr:first-child th,.cs10e-segments th:first-child{color:var(--muted)}
 .cs10e-segments th:first-child{padding-left:0;text-align:left}
+.cs10e-spread{color:var(--muted)}
 .scale-reading-time{color:var(--muted)}
 .scale-log-editor{grid-column:main-start/actions-end;min-width:0}
 .scale-edit-card{max-width:420px;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}

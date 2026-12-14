@@ -105,6 +105,24 @@ def main(chrome):
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-log-row:not(.scale-group-row)[data-reading^=\"cs10e:\"]'"))
     assert title == f'≈{total:.1f} L water', title
     assert detail == f'CS10E · Pre-workout · {round(100*extracellular/total)}% outside cells', detail
+    # A group's body water shows the standard error of its mean; for two readings that is half their gap.
+    group_title, _, _ = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
+    assert group_title == f'≈{total:.1f} ± 0.0 L water', group_title
+    assert evaluate(browser, session, '''(() => {
+      let records = scaleRecordsForDate(g_view_date);
+      let first = g_bluetooth_weigh_ins.find(reading => reading.id.startsWith('cs10e:1796562300:'));
+      let second = {...first, ohms:{...first.ohms, T100:42.3}};
+      let gap = Math.abs(cs10eBodyWater(first, records).total_l - cs10eBodyWater(second, records).total_l);
+      return gap > 0.5 && Math.abs(cs10eWaterError([first, second], records) - gap/2) < 1e-9 &&
+        cs10eWaterError([first], records) == null;
+    })()''')
+    # A group's segments show how far its readings spread: L arm 20 kHz reads 295 and 296 Ω, the rest agree.
+    lh20 = (0.5**0.5)/295.5
+    _, _, group_segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
+    assert group_segments == ['|20 kHz|100 kHz|vs 28-day ref|CV', f'L arm|296|262|–|±{100*lh20/2**0.5:.1f}%',
+                              'R arm|297|262|–|±0.0%', 'Trunk|26.5|22.3|–|±0.0%', 'L leg|270|235|–|±0.0%', 'R leg|269|234|–|±0.0%'], group_segments
+    assert evaluate(browser, session, '''document.querySelector('.scale-group-row [id^="cs10e-segments:"] summary').textContent''') == \
+        f'Segments · ±{100*lh20/10**0.5:.1f}% CV'
     assert segments == ['|20 kHz|100 kHz|vs 28-day ref', 'L arm|297|262|–', 'R arm|297|262|–',
                         'Trunk|26.5|22.3|–', 'L leg|270|235|–', 'R leg|269|234|–'], segments
     # A single reading joins any group, even the reference one, and the reference follows the group.
