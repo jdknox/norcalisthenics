@@ -264,6 +264,23 @@ def main(chrome):
         ('etekcity', 'bluetooth', 'night_reference', ''), ('cs10e', 'bluetooth_average', 'post_workout', 'lower_body'),
         ('cs10e', 'bluetooth', 'pre_workout', 'upper_body')], weigh_ins
 
+    # The open hydration tab picks up a new weigh-in by polling; unchanged polls answer 304.
+    connection.request('GET', '/api/protein-weigh-ins')
+    response = connection.getresponse()
+    response.read()
+    etag = response.getheader('ETag')
+    connection.request('GET', '/api/protein-weigh-ins', headers={'If-None-Match': etag})
+    response = connection.getresponse()
+    assert response.status == 304 and response.read() == b''
+    evaluate(browser, session, '''g_view_date = '2026-12-07';
+      render();''')
+    waitFor(browser, session, 'document.querySelector("#mass-event-log") && !document.querySelector("#mass-event-log .scale-log-row")')
+    with open(fixture.name + '/impedance_data.csv', 'a', encoding='utf-8') as handle:
+        handle.write('1796700600,2026-12-07T21:30:00-06:00,78.400,515\n')
+    waitFor(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row[data-reading^=\\"bluetooth:\\"]").length == 1')
+    connection.request('GET', '/api/protein-weigh-ins')
+    readings = json.loads(connection.getresponse().read())
+
     # Restore the browser's full TSV into an empty scale directory.
     evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
       document.querySelector('[data-a="export-toggle"]').click();

@@ -194,6 +194,26 @@ def writeJsonText(handler, code, value):
     return writePlainText(handler, code, text, 'application/json; charset=utf-8')
 
 
+def writePolledJson(handler, value):
+    # Pages poll these; an unchanged value answers 304 without the body.
+    text = json.dumps(value)
+    etag = '"' + hashlib.sha256(text.encode()).hexdigest()[:32] + '"'
+    if handler.headers.get('If-None-Match') == etag:
+        handler.send_response(304)
+        handler.send_header('ETag', etag)
+        noCacheHeaders(handler)
+        handler.end_headers()
+        return
+    handler.send_response(200)
+    handler.send_header('Content-Type', 'application/json; charset=utf-8')
+    handler.send_header('ETag', etag)
+    body = compressResponseBody(handler, text.encode())
+    handler.send_header('Content-Length', str(len(body)))
+    noCacheHeaders(handler)
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
 def readStorageFile(path):
     if not fileExists(path):
         return ''
@@ -1121,7 +1141,7 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writeJsonText(self, 200, bodyCompEstimateHistory(readSharedStorageSnapshot()))
 
         if path == '/api/protein-weigh-ins':
-            return writeJsonText(self, 200, readBluetoothWeighIns(readSharedStorageSnapshot()))
+            return writePolledJson(self, readBluetoothWeighIns(readSharedStorageSnapshot()))
 
         if path == '/api/protein-scale-backup':
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

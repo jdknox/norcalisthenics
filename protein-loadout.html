@@ -153,6 +153,7 @@ let g_body_comp_restore = null;
 const SCALE_CLOTHING_GRAMS = 150;
 let g_bluetooth_weigh_ins = null;
 let g_bluetooth_weigh_ins_pending = false;
+let g_bluetooth_weigh_ins_etag = '';
 let g_evacuation_draft = null;
 let g_scale_edit_draft = null;
 // The group row being edited: {date, group_id, labels, original_labels}.
@@ -9494,12 +9495,15 @@ function refreshBluetoothWeighIns()
 
   let request = new XMLHttpRequest();
   request.open('GET', '/api/protein-weigh-ins');
+  // The hydration tab polls; the Pi answers 304 while nothing changed.
+  if (g_bluetooth_weigh_ins_etag) request.setRequestHeader('If-None-Match', g_bluetooth_weigh_ins_etag);
   request.responseType = 'json';
   request.timeout = 10000;
   request.onloadend = function receiveBluetoothWeighIns()
   {
     g_bluetooth_weigh_ins_pending = false;
     if (request.status != 200 || !Array.isArray(request.response)) return;
+    g_bluetooth_weigh_ins_etag = request.getResponseHeader('ETag') || '';
     let text = JSON.stringify(request.response);
     if (text == JSON.stringify(g_bluetooth_weigh_ins)) return;
     g_bluetooth_weigh_ins = request.response;
@@ -13699,10 +13703,17 @@ function refreshVisibleWatchSteps()
   if (document.visibilityState == 'visible') refreshWatchSteps();
 }
 
+// New weigh-ins show up on the hydration tab within a few seconds of stepping off the scale.
+function refreshVisibleBluetoothWeighIns()
+{
+  if (document.visibilityState == 'visible' && g_active_tab == 'mass') refreshBluetoothWeighIns();
+}
+
 document.addEventListener('visibilitychange', saveInputWhenHidden);
 window.addEventListener('pagehide', flushPendingInputSave);
 setInterval(refreshTodayCalorieWeight, 60000);
 setInterval(refreshVisibleWatchSteps, 10000);
+setInterval(refreshVisibleBluetoothWeighIns, 5000);
 
 function shouldGuardBrowserBack()
 {
