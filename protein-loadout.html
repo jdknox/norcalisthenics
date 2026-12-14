@@ -823,7 +823,7 @@ function migrateLogFormat()
 
 let g_log = {};                 /* isoDate -> [entry, ...] */
 let g_mass_events = {};         /* isoDate -> [whole-body mass accounting events, ...] */
-let g_daily_activity = {};      /* isoDate -> { steps, ebike_minutes, ebike_km, optional training_minutes } */
+let g_daily_activity = {};      /* isoDate -> { steps, ebike_minutes, ebike_km, optional training_minutes, training_area } */
 let g_view_date = todayISO();   /* editing allowed for today, or viewed date in admin mode */
 let g_admin_mode = false;       /* session-only: lets the viewed day behave as editable */
 let g_barcode_test_value = '';
@@ -1642,6 +1642,14 @@ function waterEventMassKg(event)
   return (Number(event.water_volume_ml) || 0)/1000;
 }
 
+// Missing training_area means unspecified.
+const TRAINING_AREAS =
+{
+  upper_body:'Upper body',
+  lower_body:'Lower body',
+  both:'Both'
+};
+
 function emptyDailyActivity()
 {
   return {
@@ -1673,6 +1681,7 @@ function dailyActivityFromValue(source)
     if (minutes == null) activity.training_minutes = null;
     else if (Number.isFinite(minutes) && minutes >= 0) activity.training_minutes = roundTrainingMinutes(minutes);
   }
+  if (Object.hasOwn(TRAINING_AREAS, source.training_area)) activity.training_area = source.training_area;
   if (validHistoricalBurnAdjustment(source.steps_burn_adjustment, 'baseline_steps'))
     activity.steps_burn_adjustment = source.steps_burn_adjustment;
   if (validHistoricalBurnAdjustment(source.training_burn_adjustment, 'baseline_minutes'))
@@ -1695,6 +1704,7 @@ function dailyActivityHasData(activity)
 {
   if (!activity || typeof activity != 'object') return false;
   if (Number.isFinite(activity.training_minutes) && activity.training_minutes >= 0) return true;
+  if (Object.hasOwn(TRAINING_AREAS, activity.training_area)) return true;
   if (activity.steps_entered || activity.ebike_minutes_entered) return true;
   return !!(Math.round(Number(activity.steps) || 0)
     || Math.round(Number(activity.ebike_minutes) || 0)
@@ -1710,6 +1720,18 @@ function setDailyActivityField(date, field, value_text)
   let num;
 
   if (!viewDateIsEditable()) return;
+
+  if (field == 'training_area')
+  {
+    if (value && !Object.hasOwn(TRAINING_AREAS, value)) return;
+    if (value) activity.training_area = value;
+    else delete activity.training_area;
+    setDailyActivityRecord(date, activity);
+    g_daily_activity_dirty_dates[date] = true;
+    refreshDailyActivitySummary();
+    scheduleInputSave();
+    return;
+  }
 
   switch (field)
   {
@@ -1791,7 +1813,7 @@ function refreshDailyActivitySummary()
   if (node) node.textContent = fmt2(activity.ebike_km) + ' km';
 
   node = document.querySelector('[data-dailyactivity-summary="training_minutes"]');
-  if (node) node.textContent = trainingMinutesText(activity.training_minutes);
+  if (node) node.textContent = trainingText(activity.training_minutes, activity.training_area);
 
   refreshMassBurnEstimates();
 }
@@ -1799,6 +1821,24 @@ function refreshDailyActivitySummary()
 function trainingMinutesText(minutes)
 {
   return minutes == null ? '—' : minutes + ' min';
+}
+
+function trainingText(minutes, area)
+{
+  let text = trainingMinutesText(minutes);
+  if (!Object.hasOwn(TRAINING_AREAS, area)) return text;
+  return text + ' · ' + TRAINING_AREAS[area].toLowerCase();
+}
+
+function renderTrainingAreaSelect(area, disabled)
+{
+  let h = `<select data-dailyactivity="training_area"${disabled}>`;
+  h += `<option value=""${area ? '' : ' selected'}>Unspecified</option>`;
+  for (let key in TRAINING_AREAS)
+  {
+    h += `<option value="${key}"${area == key ? ' selected' : ''}>${TRAINING_AREAS[key]}</option>`;
+  }
+  return h + '</select>';
 }
 
 function setDailyActivityRecord(date, activity)
@@ -2411,6 +2451,7 @@ function massSummaryForDate(date, ledger = computeMassLedger(date))
     ebike_minutes:activity.ebike_minutes,
     ebike_km:activity.ebike_km,
     training_minutes:activity.training_minutes,
+    training_area:activity.training_area,
     first_mass_kg:t.first_mass_kg,
     last_mass_kg:t.latest_mass_kg,
     min_mass_kg:min_mass_kg,
@@ -4933,14 +4974,14 @@ function buildBackupTSV()
   }
 
   pushBackupTsvSection(lines, 'daily_activity', ['date', 'steps', 'ebike_minutes', 'ebike_km', 'training_minutes',
-    'steps_burn_adjustment', 'training_burn_adjustment'], state);
+    'training_area', 'steps_burn_adjustment', 'training_burn_adjustment'], state);
   for (let date in g_daily_activity)
   {
     let activity = dailyActivityForDate(date);
     if (!dailyActivityHasData(activity) && !activity.steps_burn_adjustment && !activity.training_burn_adjustment) continue;
     pushBackupTsvRow(lines, [date, loggedDailyActivityValue(activity, 'steps'),
       loggedDailyActivityValue(activity, 'ebike_minutes'), activity.ebike_km || '', activity.training_minutes,
-      activity.steps_burn_adjustment ? JSON.stringify(activity.steps_burn_adjustment) : '',
+      activity.training_area || '', activity.steps_burn_adjustment ? JSON.stringify(activity.steps_burn_adjustment) : '',
       activity.training_burn_adjustment ? JSON.stringify(activity.training_burn_adjustment) : ''], state);
   }
 
@@ -5718,6 +5759,7 @@ function parseBackupTSV(text)
       setIfNumber(activity, 'ebike_minutes', row.ebike_minutes);
       setIfNumber(activity, 'ebike_km', row.ebike_km);
       setIfNumber(activity, 'training_minutes', row.training_minutes);
+      if (Object.hasOwn(TRAINING_AREAS, row.training_area)) activity.training_area = row.training_area;
       if (row.steps_burn_adjustment) activity.steps_burn_adjustment = parseOptionalJson(row.steps_burn_adjustment);
       if (row.training_burn_adjustment) activity.training_burn_adjustment = parseOptionalJson(row.training_burn_adjustment);
       if (activity.steps == 0) activity.steps_entered = true;
@@ -8797,6 +8839,10 @@ function renderDailyActivityControls()
       <span class="mass-slider-label">training min</span>
       <input type="text" inputmode="decimal" data-dailyactivity="training_minutes" value="${activity.training_minutes == null ? '' : esc(activity.training_minutes)}"${disabled}>
     </label>
+    <label class="unitinput mass-activity-input">
+      <span class="mass-slider-label">training area</span>
+      ${renderTrainingAreaSelect(activity.training_area, disabled)}
+    </label>
   </div>`;
 
   return h;
@@ -8912,7 +8958,7 @@ function renderMassSummary(t)
     <div class="cell"><div class="lab">steps</div><div class="val" data-dailyactivity-summary="steps" data-watch-steps-status="${watchStepsStatus(g_view_date, steps)}">${esc(steps ?? 0)}</div></div>
     <div class="cell"><div class="lab">e-bike min</div><div class="val" data-dailyactivity-summary="ebike_minutes">${esc(Math.round(activity.ebike_minutes))} min</div></div>
     <div class="cell"><div class="lab">e-bike km</div><div class="val" data-dailyactivity-summary="ebike_km">${esc(fmt2(activity.ebike_km))} km</div></div>
-    <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingMinutesText(activity.training_minutes)}</div></div>
+    <div class="cell"><div class="lab">training min</div><div class="val" data-dailyactivity-summary="training_minutes">${trainingText(activity.training_minutes, activity.training_area)}</div></div>
   </div>`;
 
   return h;
@@ -9220,7 +9266,7 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
   {
     let ledger = date == g_view_date ? view_ledger : hydrationMassLedger(date, massScaleForDate(date));
     let s = massSummaryForDate(date, ledger);
-    if (s.min_mass_kg == null && !s.water_in_ml && !s.total_mass_in_g && s.steps == null && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null) continue;
+    if (s.min_mass_kg == null && !s.water_in_ml && !s.total_mass_in_g && s.steps == null && !s.ebike_minutes && !s.ebike_km && s.training_minutes == null && !s.training_area) continue;
 
     let delta_kg = (s.total_mass_in_g - s.inferred_mass_out_g)/1000.0;
     h += `<tr>
@@ -9233,7 +9279,7 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
       <td class="num">${esc(s.steps ?? '—')}</td>
       <td class="num">${s.ebike_minutes ? esc(Math.round(s.ebike_minutes)) + ' min' : '—'}</td>
       <td class="num">${s.ebike_km ? esc(fmt2(s.ebike_km)) + ' km' : '—'}</td>
-      <td class="num">${trainingMinutesText(s.training_minutes)}</td>
+      <td class="num">${trainingText(s.training_minutes, s.training_area)}</td>
       <td class="num" data-mass-burn-date="${esc(s.date)}">${massBurnEstimateHtml(s.date)}</td>
       <td class="num body-weight">${esc(s.first_mass_kg != null ? fmt2(s.first_mass_kg) : '—')}</td>
       <td class="num body-weight">${esc(s.last_mass_kg != null ? fmt2(s.last_mass_kg) : '—')}</td>

@@ -577,10 +577,11 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .recipe-nutrition-line{min-height:21px;overflow-x:auto;font-family:var(--mono);font-size:0.875rem;color:var(--muted)}
 .recipe-nutrition-values{white-space:pre}
 .kcal-protein-ratio,.pantry-macro-ratio.kcal-protein-ratio,.hint.kcal-protein-ratio,.scaleunitbox .scale-macro-ratio,.recipe-ingredient-ratio{color:var(--kcal-protein-ratio)}
-.mass-activity-panel{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0}
+.mass-activity-panel{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0}
 .mass-activity-input{display:block;min-height:54px}
 .mass-activity-input .mass-slider-label{display:block;margin:0 0 4px}
 .mass-activity-input input{width:100%;font-size:1.25rem;font-weight:666;text-align:right;padding:7px 10px}
+.mass-activity-input select{width:100%;font-size:1rem;padding:9px 6px}
 .mass-activity-input[data-watch-steps-status="match"] input,
 .mass-activity-input[data-watch-steps-status="match"] input::placeholder,
 .mass-summary .val[data-watch-steps-status="match"]{color:var(--green-hi);opacity:1}

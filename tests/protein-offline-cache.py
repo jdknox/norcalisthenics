@@ -199,14 +199,19 @@ def main(chrome):
       ride_input.dispatchEvent(new Event('input', {bubbles:true}));
       let training_input = document.querySelector('[data-dailyactivity="training_minutes"]');
       training_input.value = '7.4';
-      training_input.dispatchEvent(new Event('input', {bubbles:true}));''')
+      training_input.dispatchEvent(new Event('input', {bubbles:true}));
+      let area_select = document.querySelector('[data-dailyactivity="training_area"]');
+      area_select.value = 'lower_body';
+      area_select.dispatchEvent(new Event('input', {bubbles:true}));''')
     assert evaluate(browser, session, '''document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent == '2507';''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
       document.querySelector('.mass-summary-top [data-mass-burn-date]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)' &&
       document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 7.5 && !readUnsyncedFlag() && g_input_save_timer == null')
-    assert evaluate(browser, session, 'parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()].training_minutes == 7.5')
+    assert evaluate(browser, session, '''let activity = parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()];
+      activity.training_minutes == 7.5 && activity.training_area == 'lower_body' &&
+      document.querySelector('[data-dailyactivity-summary="training_minutes"]').textContent == '7.5 min · lower body';''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="pantry"]').click();
       document.querySelector('#pantry-nutrition-summary .body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="date-prev"]').click();
