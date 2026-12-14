@@ -261,6 +261,46 @@ def bodyCompEstimateHistory(data):
     return history
 
 
+def bodyCompUpdatedAt(value):
+    timestamp = value.get('updated_at') if isinstance(value, dict) else None
+    if not isinstance(timestamp, str) or not timestamp:
+        return None
+    try:
+        updated_at = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return updated_at if updated_at.tzinfo else None
+
+
+def validBodyCompRestore(restore):
+    if not isinstance(restore, dict):
+        return False
+    totals = restore.get('daily_totals')
+    if totals != None and (not validBodyCompDailyHistory(totals) or not bodyCompUpdatedAt(totals)):
+        return False
+    snapshots = restore.get('model_snapshots') or {}
+    if not isinstance(snapshots, dict):
+        return False
+    return all(isinstance(value, dict) and value.get('version') == 1 and bodyCompUpdatedAt(value) for value in snapshots.values())
+
+
+def restoreBodyComp(data, restore):
+    # A backup only fills what the desktop model's output on the Pi lacks or replaces older copies;
+    # the desktop artifact's later posts still win by updated_at.
+    history = bodyCompEstimateHistory(data)
+    for estimates in (restore.get('model_snapshots') or {}).values():
+        addBodyCompSnapshot(history, estimates)
+    data[BODY_COMP_SNAPSHOTS_KEY] = history
+    newest = max(history.values(), key=bodyCompUpdatedAt, default=None)
+    current = data.get(BODY_COMP_ESTIMATES_KEY)
+    if newest and (not bodyCompUpdatedAt(current) or bodyCompUpdatedAt(newest) > bodyCompUpdatedAt(current)):
+        data[BODY_COMP_ESTIMATES_KEY] = newest
+    totals = restore.get('daily_totals')
+    current = data.get(BODY_COMP_HISTORY_KEY)
+    if totals and (not bodyCompUpdatedAt(current) or bodyCompUpdatedAt(totals) > bodyCompUpdatedAt(current)):
+        data[BODY_COMP_HISTORY_KEY] = totals
+
+
 def validBodyCompDailyHistory(value):
     if not isinstance(value, dict) or value.get('version') != 1:
         return False
@@ -1096,6 +1136,7 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             if key == 'protein-loadout:v1':
                 result['scale_restore_supported'] = True
                 result['watch_steps_restore_supported'] = True
+                result['body_comp_restore_supported'] = True
             if key == WATCH_STEPS_KEY:
                 result['watch_status'] = snapshot.get(WATCH_STEPS_STATUS_KEY)
             return writeJsonText(self, 200, result)
@@ -1134,6 +1175,7 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             new_value = parseStorageValue(text)
             scale_restores = []
             watch_steps_restore = {}
+            body_comp_restore = None
             if key == 'protein-loadout:v1' and isinstance(new_value, dict):
                 scale_restores = new_value.pop('scale_restores', [])
                 if not validScaleRestores(scale_restores):
@@ -1141,6 +1183,9 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                 watch_steps_restore = new_value.pop('watch_steps_restore', {})
                 if not validWatchSteps(watch_steps_restore):
                     return writeJsonText(self, 400, {'error': 'invalid watch steps backup'})
+                body_comp_restore = new_value.pop('body_comp_restore', None)
+                if body_comp_restore != None and not validBodyCompRestore(body_comp_restore):
+                    return writeJsonText(self, 400, {'error': 'invalid desktop estimates backup'})
             if key == BODY_COMP_HISTORY_KEY and not validBodyCompDailyHistory(new_value):
                 return writeJsonText(self, 400, {'error': 'invalid daily estimates'})
             if key == WATCH_STEPS_KEY and not validWatchSteps(new_value):
@@ -1183,6 +1228,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                     saveRestoredScale(data, scale_restores)
                 if watch_steps_restore:
                     restoreWatchSteps(data, watch_steps_restore)
+                if body_comp_restore:
+                    restoreBodyComp(data, body_comp_restore)
                 data[key] = new_value
                 writeSharedStorageFile(data)
                 new_revision = storageRevision(new_value)

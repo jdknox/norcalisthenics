@@ -145,6 +145,20 @@ def main(chrome):
     connection.request('GET', daily_path)
     assert json.loads(json.load(connection.getresponse())['value']) == daily_totals
     connection.close()
+    # A backup's desktop estimates fill what the Pi lacks; newer copies on the Pi stay.
+    server_code = runpy.run_path('shared-server.py')
+    older_totals = dict(daily_totals, updated_at=first_date + 'T00:00:00Z', maintenance_kcal=[1]*30)
+    restored = {'body-comp-model-snapshots:v1':{date.isoformat():estimates}, 'body-comp-estimates-history:v1':daily_totals,
+                'body-comp-estimates:v1':estimates}
+    server_code['restoreBodyComp'](restored, {'daily_totals':older_totals,
+                                              'model_snapshots':{first_date:first_estimates, date.isoformat():stale_estimates}})
+    assert restored == {'body-comp-model-snapshots:v1':{first_date:first_estimates, date.isoformat():estimates},
+                        'body-comp-estimates-history:v1':daily_totals, 'body-comp-estimates:v1':estimates}, restored
+    empty = {}
+    server_code['restoreBodyComp'](empty, {'daily_totals':daily_totals,
+                                           'model_snapshots':{first_date:first_estimates, date.isoformat():estimates}})
+    assert empty == restored, empty
+    assert not server_code['validBodyCompRestore']({'model_snapshots':{first_date:{'version':1, 'updated_at':'bad'}}})
     open(fixture.name + '/legacy-estimates', 'w', encoding='utf-8').close()
     browser = subprocess.Popen([
         'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome,
@@ -269,7 +283,8 @@ def main(chrome):
       backup_payload.daily_activity[todayISO()].training_minutes == 7.5 &&
       backup_payload.desktop_estimates.daily_totals.maintenance_kcal[1] == 2100 &&
       backup_payload.desktop_estimates.model_date == todayISO() &&
-      backup_payload.desktop_estimates.model_snapshot.maintenance_kcal.value == 2400;''')
+      backup_payload.desktop_estimates.model_snapshot.maintenance_kcal.value == 2400 &&
+      backup_payload.desktop_estimates.model_snapshots[todayISO()].maintenance_kcal.value == 2400;''')
     assert evaluate(browser, session, '''g_body_comp_history = {};
       g_body_comp_daily_totals = null;
       saveLocalText(BODY_COMP_HISTORY_KEY, null);
@@ -286,6 +301,7 @@ def main(chrome):
       if (readLocalJson(BODY_COMP_DAILY_CACHE_KEY).maintenance_kcal[1] != 2100) throw Error('missing restored maintenance');
       if (historicalBurnKcalText(shiftDateISO(todayISO(), -1)) != '2207') throw Error('missing restored historical burn');
       if (readLocalJson(BODY_COMP_HISTORY_KEY)[todayISO()].maintenance_kcal.value != 2400) throw Error('missing restored model');
+      if (!g_body_comp_restore?.model_snapshots[todayISO()]) throw Error('desktop estimates not queued for the Pi');
       document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2500');''')
     assert evaluate(browser, session, '''g_import_pending = {daily_activity:{[todayISO()]:{ebike_minutes:20}}};
       let legacy_preview = renderImportPreview('merge');
@@ -354,6 +370,11 @@ def main(chrome):
     data = json.load(handle)
     handle.close()
     assert any(item['name'] == 'Offline test tea' for item in data['protein-loadout:v1']['scoop_items'])
+    # The desktop estimates restored while offline reach the Pi after the reload; its copies were as new.
+    assert evaluate(browser, session, 'g_body_comp_restore == null')
+    assert 'body_comp_restore' not in data['protein-loadout:v1']
+    assert data['body-comp-model-snapshots:v1'] == {first_date:first_estimates, date.isoformat():estimates}
+    assert data['body-comp-estimates-history:v1'] == daily_totals
     date = evaluate(browser, session, 'todayISO()')
     assert data['protein-loadout:v1']['daily_activity'][date]['training_minutes'] == None
     assert data['protein-loadout:v1']['daily_activity'][date]['ebike_minutes_entered']
