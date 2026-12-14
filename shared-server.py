@@ -429,6 +429,14 @@ def proteinMassEventSortKey(event, date):
     return date + 'T' + timestamp[:5]
 
 
+def restoreWatchSteps(data, restored_steps):
+    # A backup only fills dates Gadgetbridge no longer has; imported totals and the import status stay.
+    steps = dict(data.get(WATCH_STEPS_KEY) or {})
+    for date, count in restored_steps.items():
+        steps.setdefault(date, count)
+    data[WATCH_STEPS_KEY] = steps
+
+
 def validWatchSteps(value):
     if not isinstance(value, dict):
         return False
@@ -1087,6 +1095,7 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             result = {'value': value, 'revision': revision}
             if key == 'protein-loadout:v1':
                 result['scale_restore_supported'] = True
+                result['watch_steps_restore_supported'] = True
             if key == WATCH_STEPS_KEY:
                 result['watch_status'] = snapshot.get(WATCH_STEPS_STATUS_KEY)
             return writeJsonText(self, 200, result)
@@ -1124,10 +1133,14 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
 
             new_value = parseStorageValue(text)
             scale_restores = []
+            watch_steps_restore = {}
             if key == 'protein-loadout:v1' and isinstance(new_value, dict):
                 scale_restores = new_value.pop('scale_restores', [])
                 if not validScaleRestores(scale_restores):
                     return writeJsonText(self, 400, {'error': 'invalid scale backup'})
+                watch_steps_restore = new_value.pop('watch_steps_restore', {})
+                if not validWatchSteps(watch_steps_restore):
+                    return writeJsonText(self, 400, {'error': 'invalid watch steps backup'})
             if key == BODY_COMP_HISTORY_KEY and not validBodyCompDailyHistory(new_value):
                 return writeJsonText(self, 400, {'error': 'invalid daily estimates'})
             if key == WATCH_STEPS_KEY and not validWatchSteps(new_value):
@@ -1168,6 +1181,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
                         }
                 if scale_restores:
                     saveRestoredScale(data, scale_restores)
+                if watch_steps_restore:
+                    restoreWatchSteps(data, watch_steps_restore)
                 data[key] = new_value
                 writeSharedStorageFile(data)
                 new_revision = storageRevision(new_value)

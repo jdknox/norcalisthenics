@@ -209,6 +209,24 @@ def main(chrome):
     expected = expected.replace(',,,124,9,2.13', ',,,9000,9,2.13')
     expected = expected.replace('2026-10-08,,0,,,0,,', '2026-10-08,,0,,,200,,')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
+    # A backup's watch steps only fill days the Pi lacks; Gadgetbridge's totals and import time stay.
+    assert evaluate(browser, session, r'''let backup = buildBackupTSV().text;
+      if (!backup.includes('[watch_steps]\ndate\tsteps\n2026-10-01\t8780\n')) throw Error('watch steps missing from backup');
+      backup = backup.replace('2026-10-04\t9000', '2026-10-04\t1').replace('[watch_steps]\ndate\tsteps\n', '[watch_steps]\ndate\tsteps\n2026-09-30\t500\n');
+      document.querySelector('[data-tab="pantry"]').click();
+      document.querySelector('[data-a="import-toggle"]').click();
+      g_import_text = backup;
+      parseImportText();
+      if (!document.querySelector('.import-preview').textContent.includes('Watch steps · 5 days')) throw Error('watch steps missing from preview');
+      applyMergeImport();
+      true;''')
+    waitFor(browser, session, 'g_input_save_timer == null && !readUnsyncedFlag() && !g_sync_in_flight && g_watch_steps["2026-09-30"] == 500')
+    saved = json.loads(storage['readTextFile'](fixture.name + '/storage.json'))
+    assert saved['watch-steps:v1'] == dict(watch_steps, **{'2026-09-30': 500}), saved['watch-steps:v1']
+    assert saved['watch-steps-status:v1'] == watch_status
+    assert 'watch_steps_restore' not in saved['protein-loadout:v1']
+    expected = expected.replace('ebike_km\n', 'ebike_km\n2026-09-30,,0,,,500,,\n', 1)
+    assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
     harness['stopProcess'](server)
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')

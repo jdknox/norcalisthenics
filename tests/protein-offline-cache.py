@@ -209,6 +209,11 @@ def main(chrome):
       document.querySelector('.mass-daily-table [data-mass-burn-date="' + g_view_date + '"]').textContent == '2207 (-84 g; W:-0.09 kg; M:-0.2 kg)';''')
     evaluate(browser, session, '''document.querySelector('[data-a="date-next"]').click();''')
     waitFor(browser, session, 'dailyActivityForDate(todayISO()).training_minutes == 7.5 && !readUnsyncedFlag() && g_input_save_timer == null')
+    assert evaluate(browser, session, '''g_scoop_items.push({key:'backup-recipe', name:'Backup recipe', yield_g:100,
+        ingredients:[{item_key:'optional', grams:0}, {item_key:'used', grams:40}]});
+      let recipe = parseBackupTSV(buildBackupTSV().text).payload.scoop_items.find(item => item.key == 'backup-recipe');
+      g_scoop_items.pop();
+      JSON.stringify(recipe.ingredients) == '[{"item_key":"optional","grams":0},{"item_key":"used","grams":40}]';''')
     assert evaluate(browser, session, '''let activity = parseBackupTSV(buildBackupTSV().text).payload.daily_activity[todayISO()];
       activity.training_minutes == 7.5 && activity.training_area == 'lower_body' &&
       document.querySelector('[data-dailyactivity-summary="training_minutes"]').textContent == '7.5 min · lower body';''')
