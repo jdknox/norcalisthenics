@@ -2907,13 +2907,15 @@ function pantryNutritionFromDraft(kind, draft)
 
 function renderPantryNutritionFields(kind, draft)
 {
+  let readonly = kind == 'add' && draft.log_mode == 'item' && findPantryBarcode(draft.resolved_barcode);
   let h = `<details class="pantry-extra-nutrition" data-pantry-nutrition="${kind}">
     <summary>Additional nutrition per 100 g</summary>
     <div class="pantry-extra-nutrition-fields">`;
   for (let nutrient of PANTRY_NUTRIENTS)
   {
+    let value = kind == 'add' ? pantryEditorNumberText(draft[nutrient.key]) : draft[nutrient.key];
     h += `<label>${nutrient.label} (${nutrient.unit})
-      <input type="text" inputmode="decimal" data-${kind}draft="${nutrient.key}" value="${esc(draft[nutrient.key])}">
+      <input type="text" inputmode="decimal" data-${kind}draft="${nutrient.key}" value="${esc(value)}"${readonly ? ' readonly' : ''}>
     </label>`;
   }
   return h + '</div><div class="hint" role="status"></div></details>';
@@ -3051,7 +3053,7 @@ function refreshPantryLinkDuplicate()
   notice.hidden = !notice.innerHTML;
 }
 
-function saveAddItemDraft(log_drink = false)
+function saveAddItemDraft()
 {
   let d = g_scoop_add_draft;
   let fields;
@@ -3059,7 +3061,8 @@ function saveAddItemDraft(log_drink = false)
   if (!d) return;
   if (!d.name.trim()) return;
   if (waterContentError(d.water_content)) return;
-  let extra_nutrition = log_drink ? {} : pantryNutritionFromDraft('add', d);
+  let existing = d.log_mode ? findPantryBarcode(d.barcode) : null;
+  let extra_nutrition = d.log_mode == 'drink' || existing ? {} : pantryNutritionFromDraft('add', d);
   if (!extra_nutrition) return;
   if (d.pantry_link)
   {
@@ -3071,7 +3074,7 @@ function saveAddItemDraft(log_drink = false)
       return;
     }
   }
-  if (log_drink && (!d.barcode.trim() || d.resolved_barcode != d.barcode.trim()))
+  if (d.log_mode && (!d.barcode.trim() || d.resolved_barcode != d.barcode.trim()))
   {
     g_add_item_status = 'Look up this barcode before confirming.';
     refreshAddItemStatus();
@@ -3079,7 +3082,7 @@ function saveAddItemDraft(log_drink = false)
   }
 
   fields = macroFieldsFromDraft(d);
-  if (log_drink && (!viewDateIsEditable() || !(fields.scoop_g > 0)))
+  if (d.log_mode && (!viewDateIsEditable() || !(fields.scoop_g > 0)))
   {
     g_add_item_status = 'Enter a positive amount in grams.';
     refreshAddItemStatus();
@@ -3087,7 +3090,6 @@ function saveAddItemDraft(log_drink = false)
   }
   let volume = parseVolumeDraft(d.volume || '');
 
-  let existing = log_drink ? findPantryBarcode(d.barcode) : null;
   let item = existing || {
     key: uid(),
     barcode: d.barcode.trim() ? d.barcode.trim() : null,
@@ -3117,16 +3119,27 @@ function saveAddItemDraft(log_drink = false)
     }
     g_scoop_items.push(item);
   }
-  if (log_drink)
+  if (d.log_mode)
   {
+    let entries_before = g_log[g_view_date]?.length || 0;
     let recipe_draft = g_recipe_draft;
     g_recipe_draft = null;
-    pushLogEntry(item.key, fields.scoop_g, fields.protein_g, fields.kcal, item.scoop_g > 0 ? fields.scoop_g/item.scoop_g : null);
+    let message = pushLogEntry(item.key, fields.scoop_g, fields.protein_g, fields.kcal, item.scoop_g > 0 ? fields.scoop_g/item.scoop_g : null);
     g_recipe_draft = recipe_draft;
-    let entry = g_log[g_view_date].at(-1);
-    entry.water_sources = [];
-    appendSnapshotWater({name:d.name.trim(), grams:fields.scoop_g, water_content:waterContentValue(d.water_content)}, massTimestampForNewEvent(currentTimeText()), entry.water_sources);
-    g_active_tab = 'mass';
+    let day = g_log[g_view_date];
+    if (!day || day.length == entries_before)
+    {
+      g_add_item_status = message;
+      refreshAddItemStatus();
+      return;
+    }
+    let entry = day.at(-1);
+    if (d.log_mode == 'drink' || !entry.recipe_snapshot)
+    {
+      entry.water_sources = [];
+      appendSnapshotWater({name:d.name.trim(), grams:fields.scoop_g, water_content:waterContentValue(d.water_content)}, massTimestampForNewEvent(currentTimeText()), entry.water_sources);
+    }
+    if (d.log_mode == 'drink') g_active_tab = 'mass';
   }
   closePantryLink(d);
   g_scoop_add_draft = null;
@@ -3143,6 +3156,19 @@ function findPantryBarcode(barcode)
     if (String(item.barcode || '').trim() == code) return item;
   }
   return null;
+}
+
+function setMatchedAddItemNutrition(draft, item)
+{
+  if (draft.log_mode != 'item') return;
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    let field = nutrient.key;
+    let input = document.querySelector('[data-adddraft="' + field + '"]');
+    draft[field] = String(item?.[field] ?? '');
+    input.value = pantryEditorNumberText(draft[field]);
+    input.readOnly = !!item;
+  }
 }
 
 function addItemMacroPreviewText(d, colored = false)
@@ -3260,7 +3286,7 @@ function lookupOFFForAddItem()
     return;
   }
 
-  let existing = d.drink_mode ? findPantryBarcode(barcode) : null;
+  let existing = d.log_mode ? findPantryBarcode(barcode) : null;
   if (existing)
   {
     ++g_add_item_lookup_id;
@@ -3283,6 +3309,7 @@ function lookupOFFForAddItem()
       input.value = d[field];
       fitDraftTextarea(input);
     }
+    setMatchedAddItemNutrition(d, existing);
     refreshDraftMacroFields('add', d);
     refreshWaterPreview('add', d);
     g_add_item_status = 'matched pantry item: ' + existing.name;
@@ -3323,7 +3350,7 @@ function lookupOFFForAddItem()
         fitDraftTextarea(input);
       }
     }
-    if (d.drink_mode && !d.scoop_g.trim() && Number(result.volume) > 0 && g_add_item_edit_versions.scoop_g == edit_versions.scoop_g && document.activeElement != document.querySelector('[data-adddraft="scoop_g"]'))
+    if (d.log_mode == 'drink' && !d.scoop_g.trim() && Number(result.volume) > 0 && g_add_item_edit_versions.scoop_g == edit_versions.scoop_g && document.activeElement != document.querySelector('[data-adddraft="scoop_g"]'))
     {
       d.scoop_g = String(result.volume);
       document.querySelector('[data-adddraft="scoop_g"]').value = d.scoop_g;
@@ -3341,9 +3368,21 @@ function lookupOFFForAddItem()
       setDraftMacrosFromDensity(d, result.protein_100g, result.kcal_100g);
       refreshDraftMacroFields('add', d);
     }
+    if (d.log_mode != 'drink')
+    {
+      for (let nutrient of PANTRY_NUTRIENTS)
+      {
+        let field = nutrient.key;
+        let input = document.querySelector('[data-adddraft="' + field + '"]');
+        if (result[field] == null || String(d[field] ?? '').trim() ||
+            g_add_item_edit_versions[field] != edit_versions[field] || input == active) continue;
+        d[field] = String(result[field]);
+        input.value = pantryEditorNumberText(d[field]);
+      }
+    }
 
     refreshWaterPreview('add', d);
-    let estimate = d.drink_mode && !result.scoop_g && Number(result.volume) > 0 && Number(d.scoop_g) == Number(result.volume) ? ' · Amount estimated from mL (1 mL ≈ 1 g).' : '';
+    let estimate = d.log_mode == 'drink' && !result.scoop_g && Number(result.volume) > 0 && Number(d.scoop_g) == Number(result.volume) ? ' · Amount estimated from mL (1 mL ≈ 1 g).' : '';
     g_add_item_status = formatOFFMatchStatus(result) + estimate;
     refreshAddItemStatus();
     if (d.pantry_link) refreshPantryLinkDuplicate();
@@ -4531,6 +4570,26 @@ function offProductAmounts(product)
   return result;
 }
 
+function offProductResult(product)
+{
+  let nutriments = product.nutriments || {};
+  let amounts = offProductAmounts(product);
+  let sodium_g = nonnegativePantryNumber(nutriments.sodium_100g);
+  return {
+    found:true,
+    source:'off',
+    name:product.product_name || null,
+    brand:product.brands || null,
+    scoop_g:amounts.scoop_g,
+    volume:amounts.volume,
+    protein_100g:nutriments.proteins_100g ?? null,
+    kcal_100g:nutriments['energy-kcal_100g'] ?? null,
+    carbohydrate_100g:nonnegativePantryNumber(nutriments.carbohydrates_100g),
+    fat_100g:nonnegativePantryNumber(nutriments.fat_100g),
+    sodium_mg_100g:sodium_g == null ? null : sodium_g*1000
+  };
+}
+
 /* low-level OFF lookup, callback-style to match the rest of this file's .then()
    chains. calls onResult with either { found:true, name, brand, protein_100g,
    kcal_100g } or { found:false, reason }. never throws — network/parse errors
@@ -4546,8 +4605,6 @@ function fetchOFFProduct(barcode, onResult)
       return resp.json();
     }).then(function(data)
     {
-      let nutriments;
-
       if (!data || data.status == 0 || !data.product)
       {
         /* genuinely not on O.F.F. — try the broader web-search fallback rather
@@ -4556,18 +4613,7 @@ function fetchOFFProduct(barcode, onResult)
         return;
       }
 
-      nutriments = data.product.nutriments || {};
-      let amounts = offProductAmounts(data.product);
-      onResult({
-        found: true,
-        source: 'off',
-        name: data.product.product_name || null,
-        brand: data.product.brands || null,
-        scoop_g:amounts.scoop_g,
-        volume:amounts.volume,
-        protein_100g: nutriments.proteins_100g != null ? nutriments.proteins_100g : null,
-        kcal_100g: nutriments['energy-kcal_100g'] != null ? nutriments['energy-kcal_100g'] : null
-      });
+      onResult(offProductResult(data.product));
     }).catch(function()
     {
       /* direct fetch blocked (e.g. artifact sandbox CSP) — fall back */
@@ -8875,7 +8921,7 @@ function renderMassQuickActions()
   </div>`;
 
   h += `<div class="mass-water-slider">
-    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open"${disabled}>Scan drink</button>
+    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open" data-log-mode="drink"${disabled}>Scan drink</button>
     <input id="mass-water-slider" type="range" aria-label="Water amount"
       min="${g_water_slider_min_ml}" max="${g_water_slider_max_ml}"
       step="${g_water_slider_step_ml}" value="${g_water_slider_ml}"
@@ -12065,6 +12111,7 @@ function renderScoopSection()
   h+= `<div class="btnrow2">
     <button class="smallbtn" data-a="scoop-add-item-open">+ add pantry item</button>
     ${g_recipe_draft ? '' : '<button class="smallbtn" data-a="recipe-new">+ new recipe</button>'}
+    <button class="smallbtn" data-a="item-scan-open" data-log-mode="item"${is_editable ? '' : ' disabled'}>Scan item</button>
   </div>`;
 
   if (g_scoop_add_draft)
@@ -12115,9 +12162,9 @@ function renderScoopSection()
       <span class="hint" id="addex-macro-preview" style="width:100%">${addItemMacroPreviewText(d, true)}</span>
       <span class="hint kcal-protein-ratio" data-macro-ratio="add" style="width:100%">${draftMacroRatioText(d)}</span>`;
 
-    if (!d.drink_mode) h += renderPantryNutritionFields('add', d);
+    if (d.log_mode != 'drink') h += renderPantryNutritionFields('add', d);
 
-    h += `<button class="smallbtn" data-a="${d.drink_mode ? 'drink-confirm' : 'scoop-add-item-save'}">${d.drink_mode ? 'Confirm &amp; log' : 'save'}</button>
+    h += `<button class="smallbtn" data-a="scoop-add-item-save">${d.log_mode ? 'Confirm &amp; log' : 'save'}</button>
       <button class="smallbtn" data-a="scoop-add-item-cancel">cancel</button>`;
 
     h += `<div class="hint pantry-macro-help">Use 100g when copying label or O.F.F. values per 100g; use serving when the label values are for the scoop/serving mass you entered.</div>
@@ -12607,7 +12654,7 @@ document.addEventListener('input', function(ev)
     if (adddraft_field == 'barcode')
     {
       ++g_add_item_lookup_id;
-      if (g_scoop_add_draft.drink_mode && g_scoop_add_draft.resolved_barcode && g_scoop_add_draft.resolved_barcode != target.value.trim())
+      if (g_scoop_add_draft.log_mode && g_scoop_add_draft.resolved_barcode && g_scoop_add_draft.resolved_barcode != target.value.trim())
       {
         for (let field of ['name', 'brand', 'volume', 'scoop_g', 'macro_protein', 'macro_kcal'])
         {
@@ -12615,8 +12662,9 @@ document.addEventListener('input', function(ev)
           let input = document.querySelector('[data-adddraft="' + field + '"]');
           input.value = '';
         }
-        g_scoop_add_draft.water_content = '100';
-        document.querySelector('[data-adddraft="water_content"]').value = '100';
+        g_scoop_add_draft.water_content = g_scoop_add_draft.log_mode == 'drink' ? '100' : '';
+        document.querySelector('[data-adddraft="water_content"]').value = g_scoop_add_draft.water_content;
+        setMatchedAddItemNutrition(g_scoop_add_draft, null);
         g_scoop_add_draft.resolved_barcode = '';
         refreshWaterPreview('add', g_scoop_add_draft);
         refreshDraftMacroRatio('add', g_scoop_add_draft);
@@ -13083,8 +13131,20 @@ document.addEventListener('click', function(ev)
       return;
 
     case 'scoop-add-item-open':
-      openAddItemDraft({barcode:'', barcode_keyboard:false, name:'', brand:'', volume:'', tags:'', scoop_g:'', macro_mode:'100g', macro_protein:'', macro_kcal:'', water_content:''});
-      return;
+    case 'drink-scan-open':
+    case 'item-scan-open':
+      {
+        let log_mode = target.dataset.logMode;
+        if (log_mode && !viewDateIsEditable()) return;
+        g_active_tab = 'pantry';
+        openAddItemDraft({
+          barcode:'', barcode_keyboard:false, name:'', brand:'', volume:'', tags:'',
+          scoop_g:'', macro_mode:'100g', macro_protein:'', macro_kcal:'',
+          water_content:log_mode == 'drink' ? '100' : '', log_mode:log_mode, resolved_barcode:''
+        });
+        if (log_mode) startBarcodeScan('add');
+        return;
+      }
 
     case 'pantry-link-open':
       openPendingPantryLink();
@@ -13113,22 +13173,6 @@ document.addEventListener('click', function(ev)
         return;
       }
 
-    case 'drink-scan-open':
-      if (!viewDateIsEditable()) return;
-      g_active_tab = 'pantry';
-      g_scoop_add_draft = {barcode:'', barcode_keyboard:false, name:'', brand:'', volume:'', tags:'', scoop_g:'', macro_mode:'100g', macro_protein:'', macro_kcal:'', water_content:'100', drink_mode:true, resolved_barcode:''};
-      g_add_item_edit_versions = {};
-      g_add_item_status = '';
-      g_barcode_add_status = '';
-      render();
-      scrollBelowTabs(document.getElementById('pantry-add-editor'));
-      startBarcodeScan('add');
-      return;
-
-    case 'drink-confirm':
-      saveAddItemDraft(true);
-      return;
-
     case 'addex-barcode-scan':
       startBarcodeScan('add');
       return;
@@ -13147,7 +13191,7 @@ document.addEventListener('click', function(ev)
       return;
 
     case 'scoop-add-item-cancel':
-      if (g_scoop_add_draft && g_scoop_add_draft.drink_mode) g_active_tab = 'mass';
+      if (g_scoop_add_draft?.log_mode == 'drink') g_active_tab = 'mass';
       if (g_scoop_add_draft) closePantryLink(g_scoop_add_draft);
       g_scoop_add_draft = null;
       render();

@@ -76,6 +76,8 @@ function runChecks()
     let drink = offProductAmounts({serving_size:'250 ml', quantity:'1 L'});
     if (drink.scoop_g != null || drink.volume != 250) throw Error('volume does not imply grams');
     if (offProductAmounts({product_quantity:750, product_quantity_unit:'ml'}).volume != 750) throw Error('structured package volume');
+    let missing = offProductResult({nutriments:{carbohydrates_100g:'', fat_100g:-1}});
+    if (missing.carbohydrate_100g != null || missing.fat_100g != null || missing.sodium_mg_100g != null) throw Error('missing or invalid nutrients stay blank');
     render();
   `);
   click('scoop-add-item-open');
@@ -90,13 +92,21 @@ function runChecks()
   check(barcode.value == '1234567890123', 'scan fills existing barcode field');
   check(app.eval('g_scoop_add_draft.barcode') == barcode.value, 'draft receives barcode');
   check(app.eval('test_lookups == 1 && lookup_barcode == g_scoop_add_draft.barcode'), 'scan automatically looks up captured barcode once');
-  app.eval("lookup_done({found:true, name:'Product', brand:'Brand', scoop_g:240, volume:240, protein_100g:1, kcal_100g:571.4285714285714});");
+  app.eval(`
+    lookup_done(offProductResult({
+      product_name:'Product', brands:'Brand', serving_size:'240 g', quantity:'240 ml',
+      nutriments:{proteins_100g:1, 'energy-kcal_100g':571.4285714285714, carbohydrates_100g:12.3, fat_100g:0, sodium_100g:0.1234}
+    }));
+  `);
   check(name.isConnected && name.value == 'Keep my draft', 'scan preserves other draft fields');
   check(doc.querySelector('[data-adddraft="brand"]').value == 'Brand', 'lookup fills empty fields');
   check(doc.querySelector('[data-adddraft="scoop_g"]').value == '240', 'lookup fills serving grams');
   check(doc.querySelector('[data-adddraft="volume"]').value == '240', 'lookup fills volume');
   check(doc.querySelector('[data-adddraft="macro_kcal"]').value == '571.4', 'lookup-generated input has one decimal');
   check(app.eval('g_scoop_add_draft.macro_kcal') == '571.4285714285714', 'display formatting retains calculation precision');
+  check(doc.querySelector('[data-adddraft="carbohydrate_100g"]').value == '12.3', 'scan fills carbs per 100 g');
+  check(doc.querySelector('[data-adddraft="fat_100g"]').value == '0', 'scan preserves zero fat');
+  check(doc.querySelector('[data-adddraft="sodium_mg_100g"]').value == '123.4', 'scan converts sodium from grams to milligrams');
   app.eval(`
     let protein_input = document.querySelector('[data-adddraft="macro_protein"]');
     let kcal_input = document.querySelector('[data-adddraft="macro_kcal"]');
@@ -136,6 +146,25 @@ function checkPreviewFinished()
   click('addex-barcode-scan');
   check(doc.getElementById('barcode-add-status').textContent.includes('does not support'), 'unsupported browser feedback');
   check(doc.querySelector('[data-adddraft="barcode"]'), 'manual barcode entry remains available');
+  let barcode = doc.querySelector('[data-adddraft="barcode"]');
+  barcode.value = '9876543210123';
+  barcode.dispatchEvent(new app.Event('input', {bubbles:true}));
+  let fat = doc.querySelector('[data-adddraft="fat_100g"]');
+  fat.value = '2.5';
+  fat.dispatchEvent(new app.Event('input', {bubbles:true}));
+  let carbs = doc.querySelector('[data-adddraft="carbohydrate_100g"]');
+  carbs.value = '3';
+  carbs.dispatchEvent(new app.Event('input', {bubbles:true}));
+  click('addex-lookup-off');
+  check(app.eval("test_lookups == 2 && lookup_barcode == '9876543210123'"), 'lookup button uses the typed barcode');
+  carbs.value = '';
+  carbs.dispatchEvent(new app.Event('input', {bubbles:true}));
+  app.eval("lookup_done(offProductResult({product_name:'Manual lookup', serving_size:'100 g', nutriments:{proteins_100g:1, carbohydrates_100g:5, fat_100g:2, sodium_100g:0}}));");
+  check(carbs.value == '', 'lookup preserves a field cleared during the request');
+  check(fat.value == '2.5', 'lookup preserves a manually entered value');
+  check(doc.querySelector('[data-adddraft="sodium_mg_100g"]').value == '0', 'lookup button fills zero sodium');
+  click('scoop-add-item-save');
+  check(app.eval("g_scoop_items.at(-1).name == 'Manual lookup' && g_scoop_items.at(-1).sodium_mg_100g == 0 && g_scoop_items.at(-1).fat_100g == 2.5"), 'saving stores the fetched and manually entered nutrients');
   app.eval(`
     g_scoop_add_draft = null;
     g_flatten_view = true;
@@ -146,6 +175,6 @@ function checkPreviewFinished()
   check(doc.querySelector('[data-editdraft="macro_kcal"]').value == '392.9', 'edit kcal field is formatted');
   click('edit-macro-mode');
   check(doc.querySelector('[data-editdraft="macro_kcal"]').value == '392.9', 'edit mode conversion remains formatted');
-  document.getElementById('result').textContent = 'PASS: regular pantry capture, draft preservation, camera cleanup, stale callbacks, permissions, unsupported browsers, and no data writes';
+  document.getElementById('result').textContent = 'PASS: pantry capture, nutrition lookup, draft preservation, camera cleanup, stale callbacks, permissions, and unsupported browsers';
 }
 </script>

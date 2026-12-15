@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Scan and log drinks</title>
+<title>Scan and log pantry items and drinks</title>
 <output id="result">Running</output><iframe id="app"></iframe>
 <script>
 'use strict';
@@ -55,14 +55,14 @@ function runChecks()
     render();
   `);
   doc.querySelector('[data-a="drink-scan-open"]').click();
-  check(app.eval("g_scoop_add_draft.drink_mode && g_scoop_add_draft.water_content == '100'"), 'new drink defaults to 100%');
+  check(app.eval("g_scoop_add_draft.log_mode == 'drink' && g_scoop_add_draft.water_content == '100'"), 'new drink defaults to 100%');
   let barcode = doc.querySelector('[data-adddraft="barcode"]');
   simulateScan(app, '123');
   check(app.eval('test_lookups == 1'), 'new barcode automatically starts external lookup');
   app.eval("test_callback({found:true, source:'off', name:'Apple juice', brand:'Brand', volume:240, protein_100g:0, kcal_100g:40});");
   check(doc.querySelector('[data-adddraft="scoop_g"]').value == '240', 'volume estimates mass');
   check(doc.querySelector('#addex-lookup-status').textContent.includes('1 mL ≈ 1 g'), 'estimate is disclosed');
-  doc.querySelector('[data-a="drink-confirm"]').click();
+  doc.querySelector('[data-a="scoop-add-item-save"]').click();
   check(app.eval("g_active_tab == 'mass' && g_scoop_items.length == 1 && g_log[g_view_date].length == 1 && test_saves == 1"), 'new drink saves and logs once');
   check(app.eval('computeMassLedger(g_view_date).totals.water_in_ml == 240'), 'water logged');
   doc.querySelector('[data-a="drink-scan-open"]').click();
@@ -72,7 +72,7 @@ function runChecks()
   check(doc.querySelector('[data-adddraft="name"]').value == 'Apple juice', 'existing item shown for review');
   let amount = doc.querySelector('[data-adddraft="scoop_g"]');
   amount.value = '120'; amount.dispatchEvent(new app.Event('input', {bubbles:true}));
-  doc.querySelector('[data-a="drink-confirm"]').click();
+  doc.querySelector('[data-a="scoop-add-item-save"]').click();
   check(app.eval('g_scoop_items.length == 1 && g_log[g_view_date].length == 2 && computeMassLedger(g_view_date).totals.water_in_ml == 360'), 'existing drink reused and logged once');
   check(app.eval('g_log[g_view_date][1].kcal == 48'), 'existing drink nutrition scales with amount');
   doc.querySelector('[data-a="drink-scan-open"]').click();
@@ -81,10 +81,72 @@ function runChecks()
   check(doc.querySelector('[data-adddraft="name"]').value == 'Apple juice', 'pasted barcode automatically matches pantry item');
   barcode.value = '456'; barcode.dispatchEvent(new app.Event('input', {bubbles:true}));
   check(!doc.querySelector('[data-adddraft="name"]').value, 'rescan clears prior product');
-  doc.querySelector('[data-a="drink-confirm"]').click();
+  doc.querySelector('[data-a="scoop-add-item-save"]').click();
   check(app.eval('g_log[g_view_date].length == 2'), 'cannot confirm stale barcode');
   doc.querySelector('[data-a="scoop-add-item-cancel"]').click();
   check(app.eval("g_active_tab == 'mass' && g_scoop_items.length == 1 && g_log[g_view_date].length == 2"), 'cancel returns to hydration without changes');
-  document.getElementById('result').textContent = 'PASS: drink defaults, lookup, estimate, pantry reuse, hydration, rescan, and cancel';
+
+  app.eval("g_active_tab = 'pantry'; render();");
+  checkItemScan(app, doc);
+  document.getElementById('result').textContent = 'PASS: drink and food scanning, lookup, pantry reuse, hydration, nutrition, rescan, and cancel';
+}
+
+function checkItemScan(app, doc)
+{
+  let scan = '[data-a="item-scan-open"]';
+  let confirm = '[data-a="scoop-add-item-save"]';
+  let button = doc.querySelector(scan);
+  check(button.parentElement.querySelector('[data-a="scoop-add-item-open"]'), 'Scan item is next to Add pantry item');
+  check(button.parentElement.querySelector('[data-a="recipe-new"]'), 'Scan item is next to New recipe');
+  button.click();
+  check(doc.querySelector('#barcode-add-status').textContent.includes('does not support'), 'Scan item starts the camera');
+  check(doc.querySelector(confirm).textContent == 'Confirm & log', 'Scan item requires confirmation');
+  check(doc.querySelector('[data-adddraft="water_content"]').value == '', 'food has no default water percentage');
+  simulateScan(app, '00456');
+  check(app.eval("test_lookups == 2 && g_scoop_add_draft.barcode == '00456'"), 'unknown barcode is looked up with leading zeros');
+  app.eval(`
+    test_callback(offProductResult({
+      product_name:'Crackers', quantity:'200 ml',
+      nutriments:{proteins_100g:10, 'energy-kcal_100g':400, carbohydrates_100g:70, fat_100g:8, sodium_100g:0.4}
+    }));
+  `);
+  let grams = doc.querySelector('[data-adddraft="scoop_g"]');
+  check(grams.value == '', 'food mass is not guessed from volume');
+  doc.querySelector(confirm).click();
+  check(app.eval('g_scoop_items.length == 1 && g_log[g_view_date].length == 2 && test_saves == 2'), 'neither pantry nor log is changed before a valid confirmation');
+  grams.value = '30';
+  grams.dispatchEvent(new app.Event('input', {bubbles:true}));
+  doc.querySelector(confirm).click();
+  check(app.eval(`
+    let item = g_scoop_items.at(-1);
+    let entry = g_log[g_view_date].at(-1);
+    g_active_tab == 'pantry' && g_scoop_items.length == 2 && g_log[g_view_date].length == 3 && test_saves == 3 &&
+      item.barcode == '00456' && item.carbohydrate_100g == 70 && item.fat_100g == 8 && item.sodium_mg_100g == 400 &&
+      entry.item_key == item.key && entry.grams == 30 && entry.protein_g == 3 && entry.kcal == 120 && !entry.water_sources.length;
+  `), 'new food is added and logged once with its nutrition');
+  doc.querySelector(scan).click();
+  simulateScan(app, '00456');
+  check(app.eval('test_lookups == 2'), 'known food barcode skips external lookup');
+  check(doc.querySelector('[data-adddraft="name"]').value == 'Crackers', 'matched food is shown in the editor');
+  let carbs = doc.querySelector('[data-adddraft="carbohydrate_100g"]');
+  check(carbs.value == '70' && carbs.readOnly, 'matched food shows its saved nutrition');
+  grams = doc.querySelector('[data-adddraft="scoop_g"]');
+  grams.value = '15';
+  grams.dispatchEvent(new app.Event('input', {bubbles:true}));
+  doc.querySelector(confirm).click();
+  check(app.eval(`
+    let entry = g_log[g_view_date].at(-1);
+    g_scoop_items.length == 2 && g_log[g_view_date].length == 4 && test_saves == 4 &&
+      entry.item_key == g_scoop_items.at(-1).key && entry.grams == 15 && entry.protein_g == 1.5 && entry.kcal == 60;
+  `), 'known food is logged at the reviewed amount without a duplicate');
+  doc.querySelector(scan).click();
+  simulateScan(app, '00456');
+  let barcode = doc.querySelector('[data-adddraft="barcode"]');
+  barcode.value = '00789';
+  barcode.dispatchEvent(new app.Event('input', {bubbles:true}));
+  carbs = doc.querySelector('[data-adddraft="carbohydrate_100g"]');
+  check(carbs.value == '' && !carbs.readOnly, 'changing barcodes clears the old nutrition');
+  doc.querySelector('[data-a="scoop-add-item-cancel"]').click();
+  check(app.eval("g_active_tab == 'pantry' && g_scoop_items.length == 2 && g_log[g_view_date].length == 4 && test_saves == 4"), 'cancel stays on pantry without changes');
 }
 </script>
