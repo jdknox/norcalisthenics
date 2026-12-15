@@ -10,6 +10,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 
 
 def exportRows(connection, path):
@@ -34,6 +35,11 @@ def main(chrome):
                  for index, kilograms in enumerate((77.85, 78.25, 77.85, 78.25, 78.00))]
         server_code['markBluetoothGroup'](batch)
         assert all((reading.get('group_id') == batch[0]['id'] and not reading['suspected_reset']) == grouped for reading in batch)
+    uneven_batch = [{'id': f'older:{index}', 'scale': 'etekcity', 'raw_weight_kg': kilograms}
+                    for index, kilograms in enumerate((78.00, 78.01, 78.02, 78.03, 78.08, 78.20, 78.42))]
+    server_code['markBluetoothGroup'](uneven_batch)
+    assert all(reading.get('group_id') == 'older:0' and not reading['suspected_reset'] for reading in uneven_batch[:6])
+    assert 'group_id' not in uneven_batch[-1]
     harness = runpy.run_path('tests/protein-offline-cache.py')
     cdp = harness['cdp']
     evaluate = harness['evaluate']
@@ -316,6 +322,45 @@ def main(chrome):
     with open(fixture.name + '/impedance_data.csv', 'a', encoding='utf-8') as handle:
         handle.write('1796700600,2026-12-07T21:30:00-06:00,78.400,515\n')
     waitFor(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row[data-reading^=\\"bluetooth:\\"]").length == 1')
+    bedtime = ['2026-12-08T00:24:00-06:00', '2026-12-08T00:24:30-06:00']
+    ids = ['cs10e:' + str(int(datetime.fromisoformat(timestamp).timestamp())) + ':77.900:' for timestamp in bedtime]
+    evaluate(browser, session, f'''let ids = {json.dumps(ids)};
+      for (let id of ids) appendScaleRecord('2026-12-08', 'group:' + id, 'legacy-bedtime-group');
+      appendScaleRecord('2026-12-08', 'context:' + ids[1], 'night_reference');
+      appendScaleRecord('2026-12-08', 'clothing:' + ids[1], 250);
+      save();''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    with open(fixture.name + '/cs10e_step_ons.csv', 'a', encoding='utf-8') as handle:
+        for timestamp, context in zip(bedtime, ('night_reference', '')):
+            seconds = int(datetime.fromisoformat(timestamp).timestamp())
+            handle.write(f'{seconds},{timestamp},77.900,,B1,{ohms},{context},,b1\n')
+    evaluate(browser, session, 'refreshBluetoothWeighIns()')
+    waitFor(browser, session, '''document.querySelector('.scale-group-row[data-reading="mean:legacy-bedtime-group"]')''')
+    assert evaluate(browser, session, f'''(() => {{
+      let rows = document.querySelectorAll('.scale-log-row');
+      let bedtime = rows[1];
+      let earlier_day = rows.length == 2 && bedtime.querySelector('.scale-context-badge').textContent == 'Before bed' &&
+        bedtime.querySelector('.mass-event-time').textContent.includes('00:24 · next morning') &&
+        scaleRecordsForDate('2026-12-07')['clothing:' + {json.dumps(ids[1])}] == 250;
+      g_view_date = '2026-12-08';
+      render();
+      let next_day_empty = !document.querySelector('.scale-log-row');
+      let actualToday = todayISO;
+      let actualTimestamp = localLoggingTimestamp;
+      todayISO = function testToday() {{ return '2026-12-08'; }};
+      localLoggingTimestamp = function testTimestamp() {{ return '2026-12-08T14:00:00.000'; }};
+      let opened = startLoggingDay();
+      todayISO = actualToday;
+      localLoggingTimestamp = actualTimestamp;
+      save();
+      return earlier_day && next_day_empty && opened && !massScaleForDate('2026-12-08').grouping.visible.length;
+    }})()''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    rows = exportRows(connection, '/api/cs10e-impedance.csv')
+    assert [(row['date'], row['timestamp'], row['context']) for row in rows[-2:]] == [
+        ('2026-12-07', timestamp, 'night_reference') for timestamp in bedtime]
+    weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-07']
+    assert weigh_ins[-1]['reading_count'] == '2' and weigh_ins[-1]['context'] == 'night_reference'
     connection.request('GET', '/api/protein-weigh-ins')
     readings = json.loads(connection.getresponse().read())
 
@@ -349,7 +394,7 @@ def main(chrome):
         restored_step_ons = list(csv.reader(handle))
     with open(fixture.name + '/cs10e_step_ons.csv', newline='') as handle:
         assert restored_step_ons == list(csv.reader(handle))
-    print('PASS: separate CS10E impedance reference, readings joining reference groups and single readings, context labels, body water, segments and contact flags, CS10E weights kept out of the weight reference, evacuation and mass ledger')
+    print('PASS: CS10E grouping, references, body water, context labels, legacy bedtime dates, and CSV and TSV round trips')
 
 
 if __name__ == '__main__':

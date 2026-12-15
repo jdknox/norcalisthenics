@@ -159,10 +159,10 @@ function runChecks()
     addMassWater(100);
     let after_drink = computeMassLedger(g_view_date).totals;
     if (after_drink.water_in_ml - before_drink.water_in_ml != 100 || Math.abs(after_drink.total_mass_in_kg - before_drink.total_mass_in_kg - 0.1) > 0.000001) throw Error('manual drinks still add water and mass');
-    g_mass_events[g_view_date][0].timestamp = g_view_date + 'T09:01';
+    g_mass_events[g_view_date].find(event => event.event_type == 'water').timestamp = g_view_date + 'T09:01';
     render();
   `);
-  let manual_id = app.eval('g_mass_events[g_view_date][0].id');
+  let manual_id = app.eval("g_mass_events[g_view_date].find(event => event.event_type == 'water').id");
   let manual_edit = '[data-a="mass-event-edit"][data-event="' + manual_id + '"]';
   let edit_button = doc.querySelector(manual_edit);
   check(edit_button && !edit_button.disabled && !edit_button.closest('details'), 'manual drink has a visible edit button after recipe water');
@@ -170,7 +170,7 @@ function runChecks()
   inputField('[data-massedit="timestamp"]', '08:59');
   doc.querySelector('[data-a="mass-event-save"]').click();
   check(!doc.querySelector(manual_edit).closest('details'), 'manual drink stays separate before recipe water');
-  check(app.eval(`g_mass_events[g_view_date][0].timestamp == g_view_date + 'T08:59' &&
+  check(app.eval(`g_mass_events[g_view_date].find(event => event.event_type == 'water').timestamp == g_view_date + 'T08:59' &&
     foodWaterEvents(g_view_date)[0].timestamp == g_view_date + 'T09:00' &&
     computeMassLedger(g_view_date).totals.water_in_ml == 225`), 'manual time saves independently of recipe water and hydration totals');
   app.eval("g_active_tab = 'pantry'; g_recipe_draft = null; g_scoop_add_draft = {name:'Drink', brand:'', barcode:'', tags:'', scoop_g:'200', macro_mode:'100g', macro_protein:'0', macro_kcal:'0', water_content:''}; render(); window.writes_before = test_writes;");

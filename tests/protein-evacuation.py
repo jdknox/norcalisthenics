@@ -9,6 +9,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 
 
 def exportRows(connection, path='/api/protein-weigh-ins.csv'):
@@ -16,6 +17,96 @@ def exportRows(connection, path='/api/protein-weigh-ins.csv'):
     response = connection.getresponse()
     assert response.status == 200
     return list(csv.DictReader(io.StringIO(response.read().decode())))
+
+
+def checkLoggingDay(browser, session, connection, directory, evaluate, waitFor):
+    path = directory + '/cs10e_step_ons.csv'
+    header = 'unix_timestamp,iso8601_timestamp,weight_kg,impedance_ohms,source,LH20,LH100,RH20,RH100,LF20,LF100,RF20,RF100,T20,T100,context,notes,raw\n'
+    handle = open(path, 'w', encoding='utf-8')
+    handle.write(header)
+    for timestamp in ['2026-12-07T23:59:45-06:00', '2026-12-08T00:00:15-06:00',
+                      '2026-12-08T01:59:35-06:00', '2026-12-08T02:00:00-06:00']:
+        seconds = int(datetime.fromisoformat(timestamp).timestamp())
+        handle.write(f'{seconds},{timestamp},79.000,,B1,295,262,297,262,270,235,269,234,26.5,22.3,,,b1\n')
+    handle.close()
+    assert evaluate(browser, session, '''(() => {
+      let realToday = todayISO;
+      let realCalendar = currentCalendarISO;
+      let realTimestamp = localLoggingTimestamp;
+      let now = new Date('2026-12-07T23:55:00');
+      todayISO = function testToday(date = now) { return realToday(date); };
+      currentCalendarISO = function testCalendar(date = now) { return realCalendar(date); };
+      localLoggingTimestamp = function testTimestamp(date = now) { return realTimestamp(date); };
+      window.setLoggingTestTime = function setLoggingTestTime(value) { now = new Date(value); };
+      g_view_date = todayISO();
+      addMassWater(100);
+      setLoggingTestTime('2026-12-08T00:20:00');
+      g_scoop_items.push({key:'overnight-water', name:'Test water', scoop_g:100, protein_g:0, kcal:0, water_content:100});
+      g_scoop_items.push({key:'overnight-recipe', name:'Test recipe', yield_g:100, scoop_g:100, protein_g:0, kcal:0,
+        ingredients:[{item_key:'overnight-water', grams:100}]});
+      pushLogEntry('overnight-recipe', 100, 0, 0, 1);
+      setLoggingTestTime('2026-12-08T01:40:00');
+      addMassWater(200);
+      let water = massEventsForDate(g_view_date).find(event => event.water_volume_ml == 200);
+      document.querySelector('[data-a="mass-event-edit"][data-event="' + water.id + '"]').click();
+      let time = document.querySelector('[data-massedit="timestamp"]');
+      time.value = '01:42';
+      time.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('[data-a="mass-event-save"]').click();
+      let dates = [todayISO(new Date('2026-12-08T00:59:59.999')), todayISO(new Date('2026-12-08T01:00:00')), todayISO()];
+      let rejected_early_close = !closeLoggingDay('2026-12-08T01:41:00');
+      let shown = document.getElementById('mass-event-log').textContent;
+      let evening = shown.indexOf('23:55');
+      let recipe = shown.indexOf('00:20 · next morning');
+      let drink = shown.indexOf('01:42 · next morning');
+      return rejected_early_close && dates.every(date => date == '2026-12-07') && water.timestamp == '2026-12-08T01:42' &&
+        evening >= 0 && evening < recipe && recipe < drink &&
+        sortedMassEvents(g_view_date).map(event => massEventTimeText(event)).join() == '23:55,00:20,01:42' &&
+        foodWaterEvents(g_view_date)[0].timestamp.startsWith('2026-12-08T00:20') &&
+        computeMassLedger(g_view_date).totals.water_in_ml == 400;
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    evaluate(browser, session, '''setLoggingTestTime('2026-12-08T02:00:15'); refreshBluetoothWeighIns();''')
+    waitFor(browser, session, 'document.querySelectorAll(".scale-group-row").length == 2')
+    assert evaluate(browser, session, '''(() => {
+      let groups = document.querySelectorAll('.scale-group-row');
+      groups[1].querySelector('[data-a="scale-context-open"]').click();
+      let select = document.querySelector('[data-scale-context]');
+      select.value = 'night_reference';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+      let button = document.querySelector('[data-a="scale-context-save"]');
+      if (button.textContent != 'Save & close day') return false;
+      button.click();
+      let backup = parseBackupTSV(buildBackupTSV().text);
+      return g_view_date == '2026-12-07' && todayISO() == '2026-12-08' &&
+        loggingDays().at(-1).closed_at == '2026-12-08T02:00:00.000' &&
+        document.querySelector('.scale-group-row:last-child .scale-context-badge')?.textContent == 'Before bed' &&
+        backup.ok && backup.payload.log[g_view_date].at(-1).timestamp.startsWith('2026-12-08T00:20') &&
+        backup.payload.mass_events[g_view_date].some(event => event.scale_data?.key == 'logging_day' && event.scale_data.value.closed_at);
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    rows = exportRows(connection, '/api/cs10e-impedance.csv')
+    assert [(row['date'], row['context']) for row in rows] == [
+        ('2026-12-07', ''), ('2026-12-07', ''), ('2026-12-07', 'night_reference'), ('2026-12-07', 'night_reference')
+    ], rows
+    rows = [row for row in exportRows(connection) if row['date'] == '2026-12-07']
+    assert len(rows) == 2 and all(row['reading_count'] == '2' for row in rows)
+    rows = [row for row in exportRows(connection, '/api/protein-water-mass.csv') if row['date'] == '2026-12-07']
+    assert [row['timestamp'][:16] for row in rows] == ['2026-12-07T23:55', '2026-12-08T00:20', '2026-12-08T01:42']
+    assert evaluate(browser, session, '''(() => {
+      document.querySelector('[data-a="logging-day-reopen"]').click();
+      setLoggingTestTime('2026-12-08T02:05:00');
+      addMassWater(50);
+      if (todayISO() != '2026-12-07' || computeMassLedger(g_view_date).totals.water_in_ml != 450) return false;
+      setLoggingTestTime('2026-12-08T02:06:00');
+      document.querySelector('[data-a="logging-day-end"]').click();
+      document.querySelector('.logging-day-controls [data-a="date-today"]').click();
+      setLoggingTestTime('2026-12-08T02:07:00');
+      addMassWater(60);
+      return g_view_date == '2026-12-08' && computeMassLedger(g_view_date).totals.water_in_ml == 60 &&
+        !document.querySelector('[data-a="logging-day-reopen"]');
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
 
 
 def main(chrome):
@@ -54,6 +145,17 @@ def main(chrome):
     evaluate(browser, session, '''g_view_date = '2026-12-04';
       document.querySelector('[data-tab="mass"]').click();''')
     waitFor(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row").length == 3 && !g_load_in_flight && !g_sync_in_flight')
+    assert evaluate(browser, session, '''(() => {
+      let row = document.querySelector('.scale-log-row');
+      let id = row.dataset.reading;
+      row.querySelector('[data-a="scale-context-open"]').click();
+      document.querySelector('.scale-log-editor [data-a="scale-reading-include"]').click();
+      let ignored = document.querySelector('#scale-ignored-readings [data-a="scale-reading-include"][data-reading="' + id + '"]');
+      if (!ignored || document.querySelector('.scale-log-row[data-reading="' + id + '"]')) return false;
+      ignored.click();
+      return Boolean(document.querySelector('.scale-log-row[data-reading="' + id + '"]'));
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
     assert evaluate(browser, session, '''let summary = document.getElementById('mass-summary-details');
       if (summary.open) throw Error('mass summary should start collapsed');
       summary.querySelector('summary').click();
@@ -372,27 +474,47 @@ def main(chrome):
     )
     handle.close()
     evaluate(browser, session, 'refreshBluetoothWeighIns()')
-    waitFor(browser, session, 'document.querySelectorAll("[data-scale-group-pick]").length == 4')
+    afternoon_picks = '[data-scale-group-pick][value^="bluetooth:1796563"]'
+    waitFor(browser, session, f'''document.querySelectorAll('{afternoon_picks}').length == 4''')
     for remaining in (2, 0):
         assert evaluate(browser, session, f'''(() =>
         {{
           let selector = document.getElementById('scale-group-selection');
           selector.querySelector('summary').click();
-          let picks = selector.querySelectorAll('input');
+          let picks = selector.querySelectorAll('{afternoon_picks}');
           let button = selector.querySelector('button');
           picks[0].click();
           if (!button.disabled) return false;
           picks[1].click();
           button.click();
-          return document.querySelectorAll('[data-scale-group-pick]').length == {remaining};
+          return document.querySelectorAll('{afternoon_picks}').length == {remaining};
         }})()''')
         waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
     afternoon = [row for row in exportRows(connection)
                  if row['date'] == '2026-12-06' and row['timestamp'][11:13] == '13']
     assert len(afternoon) == 2
     assert all(row['source'] == 'bluetooth_average' and row['reading_count'] == '2' for row in afternoon)
+    assert evaluate(browser, session, '''(() => {
+      let means = massScaleForDate(g_view_date).grouping.visible.filter(reading =>
+        reading.source == 'bluetooth_average' && reading.timestamp.slice(11, 13) == '13');
+      document.querySelector('[data-a="scale-reference-set"][data-reading="' + means[0].id + '"]').click();
+      let panel = document.getElementById('scale-group-selection');
+      panel.open = true;
+      for (let mean of means)
+        panel.querySelector('[data-scale-group-pick][value="' + mean.id + '"]').click();
+      panel.querySelector('[data-a="scale-group-create"]').click();
+      let records = scaleRecordsForDate(g_view_date);
+      let reference = scaleReference(records);
+      return reference.reading_count == 4 && reference.readings.every(reading => reading.timestamp.slice(11, 13) == '13');
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    afternoon = [row for row in exportRows(connection)
+                 if row['date'] == '2026-12-06' and row['timestamp'][11:13] == '13']
+    assert [row['reading_count'] for row in afternoon] == ['4']
+    assert afternoon[0]['daily_reference'] == '1'
+    checkLoggingDay(browser, session, connection, local.name, evaluate, waitFor)
     connection.close()
-    print('PASS: rolling water and weigh-in groups, checkpoint links, offline backup, and TSV restore')
+    print('PASS: rolling water and weigh-in groups, checkpoint links, offline backup, TSV restore, and logging days across midnight')
 
 
 if __name__ == '__main__':

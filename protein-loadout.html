@@ -64,9 +64,52 @@ function uid()
 
 function todayISO(now = new Date())
 {
+  let days = loggingDays();
+  let latest = days.at(-1);
+  if (latest && latest.started_at <= localLoggingTimestamp(now))
+  {
+    if (!latest.closed_at) return latest.date;
+    return loggingDateAfter(latest.date, currentCalendarISO(now));
+  }
+  // Backups without a logging-day record retain their original day labels.
   let d = new Date(now);
   d.setHours(d.getHours() - 1);
   return currentCalendarISO(d);
+}
+
+function localLoggingTimestamp(now = new Date())
+{
+  let time = pad2(now.getHours()) + ':' + pad2(now.getMinutes()) + ':' + pad2(now.getSeconds());
+  return currentCalendarISO(now) + 'T' + time + '.' + String(now.getMilliseconds()).padStart(3, '0');
+}
+
+function loggingDateAfter(date, calendar_date)
+{
+  let next = shiftDateISO(date, 1);
+  return next > calendar_date ? next : calendar_date;
+}
+
+function loggingTimestampValue(timestamp)
+{
+  // The scale reports local wall time with an offset. Day boundaries use that same wall time.
+  let match = String(timestamp || '').match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?/);
+  if (!match) return '';
+  return match[1] + ':' + (match[2] || '00') + '.' + (match[3] || '').padEnd(3, '0').slice(0, 3);
+}
+
+function loggingDateForTimestamp(timestamp, days)
+{
+  let time = loggingTimestampValue(timestamp);
+  let calendar_date = timestamp.slice(0, 10);
+  let date = calendar_date;
+  let previous_close = '';
+  for (let day of days)
+  {
+    if (time < day.started_at || (time == day.started_at && time == previous_close)) break;
+    date = !day.closed_at || time <= day.closed_at ? day.date : loggingDateAfter(day.date, calendar_date);
+    previous_close = day.closed_at;
+  }
+  return date;
 }
 
 function currentCalendarISO(d = new Date())
@@ -829,6 +872,9 @@ function migrateLogFormat()
 
 let g_log = {};                 /* isoDate -> [entry, ...] */
 let g_mass_events = {};         /* isoDate -> [whole-body mass accounting events, ...] */
+let g_logging_days = null;
+let g_logging_days_source = null;
+let g_logging_day_status = '';
 let g_daily_activity = {};      /* isoDate -> { steps, ebike_minutes, ebike_km, optional training_minutes, training_area } */
 let g_view_date = todayISO();   /* editing allowed for today, or viewed date in admin mode */
 let g_admin_mode = false;       /* session-only: lets the viewed day behave as editable */
@@ -1302,7 +1348,9 @@ function pushLogEntry(key, grams, protein_g, kcal, scale, recipe_snapshot = null
     grams:grams,
     water_content:item ? item.water_content : null
   };
-  appendSnapshotWater(water_snapshot, massTimestampForNewEvent(currentTimeText()), entry.water_sources);
+  startLoggingDay();
+  entry.timestamp = massTimestampForNewEvent();
+  appendSnapshotWater(water_snapshot, entry.timestamp, entry.water_sources);
   // Ingredient snapshots describe this meal; only the outer log entry counts toward totals.
   if (recipe_snapshot) entry.recipe_snapshot = recipe_snapshot;
   let day = g_log[g_view_date];
@@ -1463,25 +1511,19 @@ function currentTimeText()
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
-function massTimestampForView(time_text)
-{
-  let t = String(time_text || '').trim();
-  if (!/^[0-9][0-9]:[0-9][0-9]$/.test(t)) t = currentTimeText();
-  return g_view_date + 'T' + t;
-}
-
 function massDateForNewEvent()
 {
   if (g_view_date == todayISO()) return currentCalendarISO();
   return g_view_date;
 }
 
-function massTimestampForNewEvent(time_text, date_text)
+function massTimestampForNewEvent(time_text = '', date_text = '')
 {
-  let t = String(time_text || '').trim();
+  let t = String(time_text).trim();
   let date = date_text || massDateForNewEvent();
-
-  if (!/^[0-9][0-9]:[0-9][0-9]$/.test(t)) t = currentTimeText();
+  let current = localLoggingTimestamp();
+  if (!/^[0-9][0-9]:[0-9][0-9]$/.test(t) || t == current.slice(11, 16))
+    return date + current.slice(10);
   return date + 'T' + t;
 }
 
@@ -1492,18 +1534,22 @@ function massEventTimeText(event)
   return String(event.timestamp).slice(0, 5);
 }
 
-function massEventTimestampValue(event)
+function massEventDisplayTime(event)
 {
-  if (!event || !event.timestamp) return g_view_date + 'T00:00';
-  if (event.timestamp.indexOf('T') >= 0) return event.timestamp.slice(0, 16);
-  return g_view_date + 'T' + massEventTimeText(event);
+  let time = massEventTimeText(event);
+  if (event.timestamp?.slice(0, 10) > g_view_date && event.timestamp.includes('T')) time += ' · next morning';
+  return time;
 }
 
-function massEventMillis(event)
+function massEventTimestampValue(event, date = g_view_date)
 {
-  let d = new Date(massEventTimestampValue(event));
-  let t = d.getTime();
-  return isNaN(t) ? 0 : t;
+  if (event?.timestamp?.includes('T')) return loggingTimestampValue(event.timestamp);
+  return loggingTimestampValue(date + 'T' + (massEventTimeText(event) || '00:00'));
+}
+
+function massEventMillis(event, date = g_view_date)
+{
+  return Date.parse(massEventTimestampValue(event, date)) || 0;
 }
 
 function massEventDeleteCount(event)
@@ -1571,8 +1617,8 @@ function sortedMassEvents(date, scale_events = [])
 
   day.sort(function(a, b)
   {
-    let at = massEventTimestampValue(a.event);
-    let bt = massEventTimestampValue(b.event);
+    let at = massEventTimestampValue(a.event, date);
+    let bt = massEventTimestampValue(b.event, date);
     if (at < bt) return -1;
     if (at > bt) return 1;
     return a.index - b.index;
@@ -1599,8 +1645,8 @@ function sortedVisibleMassEvents(date)
 
   day.sort(function(a, b)
   {
-    let at = massEventTimestampValue(a.event);
-    let bt = massEventTimestampValue(b.event);
+    let at = massEventTimestampValue(a.event, date);
+    let bt = massEventTimestampValue(b.event, date);
     if (at < bt) return -1;
     if (at > bt) return 1;
     return a.index - b.index;
@@ -1990,6 +2036,7 @@ function addMassWater(volume_ml)
 
   if (!viewDateIsEditable() || ml <= 0) return;
 
+  startLoggingDay();
   day = g_mass_events[g_view_date];
   if (!day)
   {
@@ -1999,7 +2046,7 @@ function addMassWater(volume_ml)
 
   day.push({
     id:uid(),
-    timestamp:massTimestampForNewEvent(currentTimeText()),
+    timestamp:massTimestampForNewEvent(),
     event_type:'water',
     water_volume_ml:ml,
     mass_in_kg:ml/1000
@@ -2074,6 +2121,7 @@ function saveMassEntryDraft()
     grams = Math.round(parseFloat(d.mass_in_raw));
     if (isNaN(grams) || grams <= 0) return;
 
+    startLoggingDay();
     day = g_mass_events[g_view_date];
     if (!day)
     {
@@ -2097,6 +2145,7 @@ function saveMassEntryDraft()
   mass = parseFloat(d.body_mass_raw);
   if (isNaN(mass) || mass <= 0) return;
 
+  startLoggingDay();
   day = g_mass_events[g_view_date];
   if (!day)
   {
@@ -2172,8 +2221,6 @@ function saveMassEventEdit()
   if (g_scale_edit_draft && !validScaleEdit()) return;
   if ((event.event_type == 'water' || isMassCheckpoint(event)) && !document.querySelector('[data-massedit="timestamp"]').reportValidity()) return;
 
-  event.timestamp = massTimestampForView(d.timestamp);
-
   if (event.event_type == 'water')
   {
     num = Math.round(parseFloat(d.water_volume_raw));
@@ -2199,6 +2246,12 @@ function saveMassEventEdit()
     if (event.event_type == 'checkpoint_weight') event.anchor_reset = !!d.anchor_reset;
   }
 
+  if (d.timestamp && d.timestamp != massEventTimeText(event))
+  {
+    let date = event.timestamp?.includes('T') ? event.timestamp.slice(0, 10) : g_view_date;
+    event.timestamp = date + 'T' + d.timestamp;
+  }
+  event.edited_at = new Date(Math.max(Date.now(), timestampMillis(event.edited_at) + 1)).toISOString();
   g_mass_edit_id = null;
   g_mass_edit_draft = null;
   if (g_scale_edit_draft)
@@ -2242,16 +2295,16 @@ function restoreMassEvent(event_id)
   save();
 }
 
-function loggedWaterMassBetween(events, start_event, end_event)
+function loggedWaterMassBetween(events, start_event, end_event, date = g_view_date)
 {
-  let start_time = massEventTimestampValue(start_event);
-  let end_time = massEventTimestampValue(end_event);
+  let start_time = massEventTimestampValue(start_event, date);
+  let end_time = massEventTimestampValue(end_event, date);
   let total = 0;
 
   for (let i = 0; i < events.length; ++i)
   {
     let event = events[i];
-    let t = massEventTimestampValue(event);
+    let t = massEventTimestampValue(event, date);
 
     if (t <= start_time || t > end_time) continue;
     if (event.event_type == 'water' && !event.food_water) total += waterEventMassKg(event);
@@ -2319,7 +2372,7 @@ function computeMassLedger(date, scale_events = [])
         {
           let pre = unmatched_pres[j];
           let pre_mass = massEventBodyMass(pre);
-          let gap_minutes = (massEventMillis(event) - massEventMillis(pre))/60000;
+          let gap_minutes = (massEventMillis(event, date) - massEventMillis(pre, date))/60000;
 
           if (gap_minutes < 0) continue;
           if (gap_minutes > g_meal_pair_max_minutes) continue;
@@ -2331,7 +2384,7 @@ function computeMassLedger(date, scale_events = [])
         if (best_index >= 0)
         {
           let pre = unmatched_pres[best_index];
-          let logged_water_mass = loggedWaterMassBetween(events, pre, event);
+          let logged_water_mass = loggedWaterMassBetween(events, pre, event, date);
           let net_bracket_mass = body_mass - massEventBodyMass(pre) - logged_water_mass;
 
           unmatched_pres.splice(best_index, 1);
@@ -2369,8 +2422,8 @@ function computeMassLedger(date, scale_events = [])
     let prev = checkpoints[i - 1];
     let cur = checkpoints[i];
     let mass_in = 0;
-    let prev_time = massEventTimestampValue(prev.event);
-    let cur_time = massEventTimestampValue(cur.event);
+    let prev_time = massEventTimestampValue(prev.event, date);
+    let cur_time = massEventTimestampValue(cur.event, date);
     let cur_info = event_info[cur.event.id];
 
     if (cur_info && (cur_info.anchor_reset || (cur.event.event_type == 'post_meal_weight' && cur_info.unpaired)))
@@ -2382,7 +2435,7 @@ function computeMassLedger(date, scale_events = [])
     for (let j = 0; j < events.length; ++j)
     {
       let event = events[j];
-      let t = massEventTimestampValue(event);
+      let t = massEventTimestampValue(event, date);
 
       if (t <= prev_time || t > cur_time) continue;
       if (event_info[event.id]) mass_in += event_info[event.id].mass_in_kg;
@@ -3141,7 +3194,7 @@ function saveAddItemDraft()
     if (d.log_mode == 'drink' || !entry.recipe_snapshot)
     {
       entry.water_sources = [];
-      appendSnapshotWater({name:d.name.trim(), grams:fields.scoop_g, water_content:waterContentValue(d.water_content)}, massTimestampForNewEvent(currentTimeText()), entry.water_sources);
+      appendSnapshotWater({name:d.name.trim(), grams:fields.scoop_g, water_content:waterContentValue(d.water_content)}, entry.timestamp, entry.water_sources);
     }
     if (d.log_mode == 'drink') g_active_tab = 'mass';
   }
@@ -5087,7 +5140,7 @@ function buildBackupTSV()
     }
   }
 
-  pushBackupTsvSection(lines, 'log_entries', ['date', 'id', 'item_key', 'grams', 'protein_g', 'kcal', 'scale', 'note', 'deleted_at', 'delete_count', 'buried_at', 'restored_at', 'recipe_snapshot', 'water_sources'], state);
+  pushBackupTsvSection(lines, 'log_entries', ['date', 'id', 'item_key', 'grams', 'protein_g', 'kcal', 'scale', 'note', 'deleted_at', 'delete_count', 'buried_at', 'restored_at', 'recipe_snapshot', 'water_sources', 'timestamp'], state);
   for (let date in g_log)
   {
     let day = g_log[date];
@@ -5097,11 +5150,11 @@ function buildBackupTSV()
     {
       let entry = day[i];
       let recipe_snapshot = entry.recipe_snapshot ? JSON.stringify(entry.recipe_snapshot) : '';
-      pushBackupTsvRow(lines, [date, entry.id, entry.item_key, entry.grams, entry.protein_g, entry.kcal, entry.scale, entry.note, entry.deleted_at, entry.delete_count, entry.buried_at, entry.restored_at, recipe_snapshot, entry.water_sources ? JSON.stringify(entry.water_sources) : ''], state);
+      pushBackupTsvRow(lines, [date, entry.id, entry.item_key, entry.grams, entry.protein_g, entry.kcal, entry.scale, entry.note, entry.deleted_at, entry.delete_count, entry.buried_at, entry.restored_at, recipe_snapshot, entry.water_sources ? JSON.stringify(entry.water_sources) : '', entry.timestamp], state);
     }
   }
 
-  pushBackupTsvSection(lines, 'mass_events', ['date', 'id', 'timestamp', 'event_type', 'body_mass_kg', 'water_volume_ml', 'mass_in_kg', 'water_loss', 'anchor_reset', 'deleted_at', 'delete_count', 'buried_at', 'scale_data', 'restored_at'], state);
+  pushBackupTsvSection(lines, 'mass_events', ['date', 'id', 'timestamp', 'event_type', 'body_mass_kg', 'water_volume_ml', 'mass_in_kg', 'water_loss', 'anchor_reset', 'deleted_at', 'delete_count', 'buried_at', 'scale_data', 'restored_at', 'edited_at'], state);
   for (let date in g_mass_events)
   {
     let day = g_mass_events[date];
@@ -5111,7 +5164,7 @@ function buildBackupTSV()
     {
       let event = day[i];
       let scale_data = event.scale_data ? JSON.stringify(event.scale_data) : '';
-      pushBackupTsvRow(lines, [date, event.id, event.timestamp, event.event_type, event.body_mass_kg, event.water_volume_ml, event.mass_in_kg, backupTsvBool(event.water_loss), backupTsvBool(event.anchor_reset), event.deleted_at, event.delete_count, event.buried_at, scale_data, event.restored_at], state);
+      pushBackupTsvRow(lines, [date, event.id, event.timestamp, event.event_type, event.body_mass_kg, event.water_volume_ml, event.mass_in_kg, backupTsvBool(event.water_loss), backupTsvBool(event.anchor_reset), event.deleted_at, event.delete_count, event.buried_at, scale_data, event.restored_at, event.edited_at], state);
     }
   }
 
@@ -5164,14 +5217,14 @@ function buildMassEventsExportJSON()
 
 function massEventExportTimestamp(date, event)
 {
-  if (event && event.timestamp && String(event.timestamp).indexOf('T') >= 0) return String(event.timestamp).slice(0, 16);
+  if (event?.timestamp?.includes('T')) return event.timestamp;
   return date + 'T' + massEventTimeText(event);
 }
 
 function buildMassEventsCSV()
 {
   let dates = [];
-  let lines = ['timestamp,body_mass_kg,water_delta_kg,event,note'];
+  let lines = ['timestamp,body_mass_kg,water_delta_kg,event,note,date'];
 
   for (let date in g_mass_events)
   {
@@ -5213,7 +5266,7 @@ function buildMassEventsCSV()
         + ',' + csvCell(body_mass != null ? fmt2(body_mass) : '')
         + ',' + csvCell(water_delta)
         + ',' + csvCell(massEventLabel(event.event_type))
-        + ',' + csvCell(event.note || ''));
+        + ',' + csvCell(event.note || '') + ',' + csvCell(date));
     }
   }
 
@@ -5961,6 +6014,7 @@ function parseBackupTSV(text)
       setIfNumber(entry, 'delete_count', row.delete_count);
       setIfText(entry, 'buried_at', row.buried_at);
       setIfText(entry, 'restored_at', row.restored_at);
+      setIfText(entry, 'timestamp', row.timestamp);
       if (row.recipe_snapshot) entry.recipe_snapshot = JSON.parse(row.recipe_snapshot);
       if (row.water_sources) entry.water_sources = JSON.parse(row.water_sources);
 
@@ -5990,6 +6044,7 @@ function parseBackupTSV(text)
       setIfNumber(event, 'delete_count', row.delete_count);
       setIfText(event, 'buried_at', row.buried_at);
       setIfText(event, 'restored_at', row.restored_at);
+      setIfText(event, 'edited_at', row.edited_at);
       if (row.scale_data) event.scale_data = JSON.parse(row.scale_data);
 
       if (date && event.id && event.event_type)
@@ -7725,6 +7780,7 @@ function mergeMassEventState(local_event, remote_event)
 function mergeMassEvents(remote_events)
 {
   if (!remote_events || typeof remote_events != 'object') return;
+  g_logging_days = null;
 
   for (let date in remote_events)
   {
@@ -7752,7 +7808,15 @@ function mergeMassEvents(remote_events)
 
       if (local_events[event.id])
       {
-        mergeMassEventState(local_events[event.id], event);
+        let local = local_events[event.id];
+        if (timestampMillis(event.edited_at) > timestampMillis(local.edited_at))
+        {
+          for (let field of ['timestamp', 'body_mass_kg', 'mass_in_kg', 'water_volume_ml', 'water_loss', 'anchor_reset', 'edited_at'])
+          {
+            if (Object.hasOwn(event, field)) local[field] = event[field];
+          }
+        }
+        mergeMassEventState(local, event);
         continue;
       }
 
@@ -7794,6 +7858,14 @@ function migrateMassEvents()
 function mergeLoadedPayload(payload, fill_missing_nutrition = true)
 {
   if (!payload || typeof payload != 'object') return;
+  let active_date = todayISO();
+  mergeMassEvents(payload.mass_events);
+  applyLegacyDeletedMassEvents(payload.deleted_mass_event_ids);
+  if (g_view_date == active_date && active_date != todayISO())
+  {
+    g_view_date = todayISO();
+    g_tab_sync_pending = true;
+  }
 
   if (payload.bodyweight_kg != null && !g_bodyweight_dirty_dates[todayISO()])
   {
@@ -7808,9 +7880,7 @@ function mergeLoadedPayload(payload, fill_missing_nutrition = true)
   if (mergeFavorites(payload.favorites)) refreshFavoriteRows();
   mergeLogEntries(payload.log);
   applyLegacyDeletedLogEntries(payload.deleted_log_entry_ids, payload.deleted_log_entries);
-  mergeMassEvents(payload.mass_events);
   mergeDailyActivityFromSync(payload.daily_activity);
-  applyLegacyDeletedMassEvents(payload.deleted_mass_event_ids);
   refreshProteinTarget();
 }
 
@@ -8066,6 +8136,14 @@ function load()
   {
 
     if (!payload) return;
+    let viewing_today = g_view_date == todayISO();
+    if (payload.mass_events && typeof payload.mass_events == 'object')
+    {
+      g_mass_events = payload.mass_events;
+      migrateMassEvents();
+      applyLegacyDeletedMassEvents(payload.deleted_mass_event_ids);
+    }
+    if (viewing_today) g_view_date = todayISO();
     g_lean_mass_by_date = payload.lean_mass_by_date || {};
     g_height = payload.height || {cm:null, updated_at:0};
     if (payload.target != null)
@@ -8125,12 +8203,6 @@ function load()
       g_log = payload.log;
       migrateLogFormat();
       applyLegacyDeletedLogEntries(payload.deleted_log_entry_ids, payload.deleted_log_entries);
-    }
-    if (payload.mass_events && typeof payload.mass_events == 'object')
-    {
-      g_mass_events = payload.mass_events;
-      migrateMassEvents();
-      applyLegacyDeletedMassEvents(payload.deleted_mass_event_ids);
     }
     if (payload.daily_activity && typeof payload.daily_activity == 'object')
     {
@@ -9040,6 +9112,22 @@ function renderMassEntryDraft()
   return h;
 }
 
+function renderLoggingDayControls()
+{
+  let latest = loggingDays().at(-1);
+  let status = g_logging_day_status ? `<span class="hint" role="status">${esc(g_logging_day_status)}</span>` : '';
+  let h = '';
+  if (g_view_date == todayISO()) h += '<button type="button" class="smallbtn" data-a="logging-day-end">End day</button>';
+  if (latest?.closed_at && (g_view_date == latest.date || g_view_date == todayISO()))
+  {
+    if (g_view_date == latest.date)
+      h += `<span class="hint">Closed at ${latest.closed_at.slice(11, 16)}${latest.closed_at.slice(0, 10) > latest.date ? ' · next morning' : ''}</span>
+      <button type="button" class="smallbtn" data-a="date-today">Go to next logging day</button>`;
+    h += `<button type="button" class="smallbtn" data-a="logging-day-reopen">Reopen ${g_view_date == latest.date ? 'day' : esc(latest.date)}</button>`;
+  }
+  return h || status ? `<div class="logging-day-controls">${h}${status}</div>` : '';
+}
+
 function massBurnKcalText(date)
 {
   if (date != todayISO()) return historicalBurnKcalText(date);
@@ -9214,7 +9302,7 @@ function renderMassEventRow(event, info)
   }
 
   return `<div class="mass-event${deleted_class}" data-mass-event-type="${esc(event.event_type)}">
-    <div class="mass-event-time">${esc(massEventTimeText(event))}
+    <div class="mass-event-time">${esc(massEventDisplayTime(event))}
       <button class="editbtn mass-event-editbtn" data-a="mass-event-edit"
       data-event="${esc(event.id)}" title="edit mass event"${disabled}>✎
       </button>
@@ -9248,7 +9336,7 @@ function renderWaterGroup(events, event_info)
   }
   return `<details class="mass-water-group" id="${esc(id)}"${open ? ' open' : ''}>
     <summary class="mass-event" data-mass-event-type="water">
-      <span class="mass-event-time">${esc(massEventTimeText(first))}</span>
+      <span class="mass-event-time">${esc(massEventDisplayTime(first))}</span>
       <span class="mass-event-main">
         <span class="mass-event-title">Water</span>
         <span class="mass-event-detail"><span class="mass-event-amount">+${Math.round(volume_ml)} mL</span> · <span class="mass-water-group-count">${events.length} entries</span></span>
@@ -9359,6 +9447,8 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
   let dates = {};
   let list = [];
   let h = '';
+  let days = loggingDays();
+  let stored = {};
 
   for (let date in g_mass_events)
   {
@@ -9379,7 +9469,12 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
   for (let date in g_watch_steps) dates[date] = true;
   for (let reading of g_bluetooth_weigh_ins || [])
   {
-    if (reading.group_id) dates[reading.date] = true;
+    if (!reading.group_id) continue;
+    let calendar_date = reading.timestamp.slice(0, 10);
+    stored[calendar_date] ??= storedScaleRecordsForDate(calendar_date);
+    let date = legacyBedtimeReading(reading, stored[calendar_date], days) ?
+      shiftDateISO(calendar_date, -1) : loggingDateForTimestamp(reading.timestamp, days);
+    dates[date] = true;
   }
   dates[g_view_date] = true;
 
@@ -9560,6 +9655,12 @@ function refreshBluetoothWeighIns()
     if (text == JSON.stringify(g_bluetooth_weigh_ins)) return;
     g_bluetooth_weigh_ins = request.response;
     saveLocalText(BLUETOOTH_WEIGH_INS_KEY, text);
+    let date = todayISO();
+    let days = loggingDays();
+    if (g_view_date == date &&
+        g_bluetooth_weigh_ins.some(reading => (days.length ? loggingDateForTimestamp(reading.timestamp, days) :
+          todayISO(new Date(loggingTimestampValue(reading.timestamp)))) == date) &&
+        startLoggingDay(date)) save();
     let panel = document.getElementById('mass-event-log');
     if (panel && !g_mass_edit_draft && g_scale_edit_draft?.date != g_view_date && g_scale_label_edit?.date != g_view_date && g_evacuation_draft?.date != g_view_date)
     {
@@ -9574,7 +9675,7 @@ function refreshBluetoothWeighIns()
   request.send();
 }
 
-function scaleRecordsForDate(date)
+function storedScaleRecordsForDate(date)
 {
   let latest = {};
   let records = {};
@@ -9590,8 +9691,46 @@ function scaleRecordsForDate(date)
   return records;
 }
 
+function legacyBedtimeReading(reading, records, days)
+{
+  // Older data has a context label but no closing time. AM bedtime readings belong to the previous evening.
+  let cutoff = days[0]?.legacy_bedtime_before || days[0]?.started_at;
+  if (reading.timestamp.slice(11, 13) >= '12' || (cutoff && loggingTimestampValue(reading.timestamp) >= cutoff))
+    return false;
+  if (scaleReadingLabels(reading, records).context != 'night_reference' || records['reading:' + reading.id]) return false;
+  let saved = [scaleReference(records), records.impedance_reference, records.evacuation?.before, records.evacuation?.after];
+  for (let key in records)
+  {
+    if (key.startsWith('link:')) saved.push(records[key]);
+  }
+  return !saved.some(snapshot => snapshot?.id == reading.id || snapshot?.readings?.some(member => member.id == reading.id));
+}
+
+function scaleRecordsForDate(date)
+{
+  let records = storedScaleRecordsForDate(date);
+  let next_date = shiftDateISO(date, 1);
+  let days = loggingDays();
+  let cutoff = days[0]?.legacy_bedtime_before || days[0]?.started_at;
+  if (cutoff && next_date + 'T00:00:00.000' >= cutoff) return records;
+  let source = storedScaleRecordsForDate(next_date);
+  for (let reading of g_bluetooth_weigh_ins || [])
+  {
+    if (reading.timestamp.slice(0, 10) != next_date || !legacyBedtimeReading(reading, source, days)) continue;
+    for (let prefix of ['context:', 'group:', 'include:', 'clothing:'])
+    {
+      let key = prefix + reading.id;
+      if (!Object.hasOwn(records, key) && Object.hasOwn(source, key)) records[key] = source[key];
+    }
+    let group = 'split:' + (source['group:' + reading.id] || reading.group_id);
+    if (!Object.hasOwn(records, group) && Object.hasOwn(source, group)) records[group] = source[group];
+  }
+  return records;
+}
+
 function appendScaleRecord(date, key, value)
 {
+  if (key == 'logging_day') g_logging_days = null;
   if (!Array.isArray(g_mass_events[date])) g_mass_events[date] = [];
   let day = g_mass_events[date];
   let updated_at = Date.now();
@@ -9608,13 +9747,92 @@ function appendScaleRecord(date, key, value)
   });
 }
 
+function loggingDays()
+{
+  if (g_logging_days && g_logging_days_source == g_mass_events) return g_logging_days;
+  let days = [];
+  for (let date of Object.keys(g_mass_events).sort())
+  {
+    let latest = '';
+    let day = null;
+    for (let event of rawMassEventsForDate(date))
+    {
+      if (event.event_type != 'scale_record' || event.scale_data?.key != 'logging_day' || massEventIsDeleted(event)) continue;
+      let version = event.timestamp + ':' + event.id;
+      if (version < latest) continue;
+      latest = version;
+      day = event.scale_data.value;
+    }
+    if (day?.started_at) days.push({date, ...day});
+  }
+  g_logging_days_source = g_mass_events;
+  g_logging_days = days;
+  return days;
+}
+
+function startLoggingDay(date = g_view_date)
+{
+  if (date != todayISO()) return false;
+  let latest = loggingDays().at(-1);
+  if (latest?.date == date) return false;
+  let started_at = loggingTimestampValue(date + 'T00:00');
+  if (latest?.closed_at && shiftDateISO(latest.date, 1) == date) started_at = latest.closed_at;
+  let value = {started_at, closed_at:''};
+  if (!latest) value.legacy_bedtime_before = localLoggingTimestamp();
+  appendScaleRecord(date, 'logging_day', value);
+  return true;
+}
+
+function closeLoggingDay(timestamp = localLoggingTimestamp())
+{
+  if (g_view_date != todayISO()) return false;
+  let closed_at = loggingTimestampValue(timestamp);
+  let entries = massEventsForDate(g_view_date);
+  for (let entry of g_log[g_view_date] || [])
+  {
+    if (!logEntryIsDeleted(entry) && entry.timestamp) entries.push(entry);
+  }
+  if (entries.some(entry => entry.timestamp && massEventTimestampValue(entry) > closed_at))
+  {
+    g_logging_day_status = 'There are entries after that time. Choose a later weigh-in or use End day.';
+    return false;
+  }
+  startLoggingDay();
+  let day = loggingDays().at(-1);
+  if (!day || closed_at < day.started_at) return false;
+  let {date, ...value} = day;
+  appendScaleRecord(date, 'logging_day', {...value, closed_at});
+  g_logging_day_status = '';
+  return true;
+}
+
+function reopenLoggingDay()
+{
+  let day = loggingDays().at(-1);
+  if (!day?.closed_at) return;
+  let {date, ...value} = day;
+  appendScaleRecord(date, 'logging_day', {...value, closed_at:''});
+  g_view_date = date;
+  g_logging_day_status = '';
+  render();
+  save();
+}
+
 function scaleReadingsForDate(date, records)
 {
   let readings = {};
   let saved = records.evacuation;
+  let days = loggingDays();
+  let next_date = shiftDateISO(date, 1);
+  let stored_today = storedScaleRecordsForDate(date);
+  let stored_next = storedScaleRecordsForDate(next_date);
   for (let reading of g_bluetooth_weigh_ins || [])
   {
-    if (reading.date == date) readings[reading.id] = reading;
+    let reading_date = loggingDateForTimestamp(reading.timestamp, days);
+    let calendar_date = reading.timestamp.slice(0, 10);
+    if (calendar_date == date && legacyBedtimeReading(reading, stored_today, days)) continue;
+    if (calendar_date == next_date && legacyBedtimeReading(reading, stored_next, days)) reading_date = date;
+    if (reading_date == date) readings[reading.id] = {...reading, date:reading_date};
   }
   for (let event of rawMassEventsForDate(date))
   {
@@ -9830,16 +10048,17 @@ function addScaleReadingToGroup(reading, group, records)
   replaceScaleReadingUses(scaleRecordsForDate(g_view_date), reading.id, mean);
 }
 
-// Two single readings form a new group, also when they were split from an old one. A reference or
-// link on either moves to the new group's mean.
-function groupScaleReadingPair(reading, other)
+// References and links to selected readings or means move to the new mean.
+function createScaleGroup(selection)
 {
+  let accepted = [];
+  for (let reading of selection) accepted.push(...(reading.readings || [reading]));
+  accepted.sort(compareScaleReadingTimes);
   let group_id = 'manual-group:' + uid();
-  for (let member of [reading, other]) appendScaleRecord(g_view_date, 'group:' + member.id, group_id);
+  for (let member of accepted) appendScaleRecord(g_view_date, 'group:' + member.id, group_id);
   let records = scaleRecordsForDate(g_view_date);
-  let accepted = [reading, other].sort(compareScaleReadingTimes);
   let mean = scaleMean(group_id, accepted, accepted.map(member => ({reading:member, included:true})), records);
-  for (let member of accepted) replaceScaleReadingUses(scaleRecordsForDate(g_view_date), member.id, mean);
+  for (let reading of selection) replaceScaleReadingUses(scaleRecordsForDate(g_view_date), reading.id, mean);
 }
 
 function groupScaleReadings(readings, records, links)
@@ -10014,7 +10233,7 @@ function writeScaleEdit()
   let groups = selectableScaleReadings(records);
   let target = groups.find(group => group.id == draft.add_to_group);
   if (target?.source == 'bluetooth_average') addScaleReadingToGroup(reading, target, scaleRecordsForDate(g_view_date));
-  else if (target) groupScaleReadingPair(reading, target);
+  else if (target) createScaleGroup([reading, target]);
   let group = groups.find(group => group.id == draft.group_id);
   if (group && clothing != scaleClothingGrams(reading, records)) rebuildScaleGroup(group, group.readings.slice(), scaleRecordsForDate(g_view_date));
 }
@@ -10161,19 +10380,27 @@ function openScaleLabelEdit(id)
   render();
 }
 
-function renderScaleLabelEditor(reading)
+function renderScaleLabelEditor(reading, records)
 {
   let edit = g_scale_label_edit;
   if (edit?.date != g_view_date || edit.reading.id != reading.id) return '';
   let edit_reading = reading.source != 'bluetooth_average' ?
     `<button class="smallbtn" data-a="scale-reading-edit" data-reading="${esc(reading.id)}">Edit weigh-in</button>` : '';
+  let ignore = reading.source == 'bluetooth' && !scaleReadingInUse(reading, records) ?
+    `<button class="smallbtn" data-a="scale-reading-include" data-reading="${esc(reading.id)}">Ignore reading</button>` : '';
   return `<div class="scale-log-editor"><div class="scale-edit-card"><div class="scale-row-edit">${renderScaleContextSelect(edit)}</div>
     <div class="mass-event-edit">
-      <button class="smallbtn" data-a="scale-context-save">Save context</button>
+      <button class="smallbtn" data-a="scale-context-save">${scaleContextSaveText(edit)}</button>
       <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
       ${edit_reading}
+      ${ignore}
     </div>
     </div></div>`;
+}
+
+function scaleContextSaveText(edit)
+{
+  return edit.labels.context == 'night_reference' && edit.date == todayISO() ? 'Save & close day' : 'Save context';
 }
 
 function renderScaleContextMenu(reading)
@@ -10193,6 +10420,13 @@ function saveScaleLabelEdit()
 {
   let edit = g_scale_label_edit;
   if (edit?.date != g_view_date) return;
+  if (edit.labels.context == 'night_reference' && edit.date == todayISO() &&
+      !closeLoggingDay(edit.reading.end_timestamp || edit.reading.timestamp))
+  {
+    render();
+    return;
+  }
+  startLoggingDay();
   saveScaleLabels(edit.readings, scaleRecordsForDate(g_view_date), edit);
   g_scale_label_edit = null;
   render();
@@ -10262,8 +10496,7 @@ function renderScaleReadingEdit(show_raw = true)
 function scaleClockSeconds(reading, end = false)
 {
   let timestamp = end && reading.end_timestamp ? reading.end_timestamp : reading.timestamp;
-  if (!timestamp) return NaN;
-  return Number(timestamp.slice(11, 13))*3600 + Number(timestamp.slice(14, 16))*60 + (Number(timestamp.slice(17, 19)) || 0);
+  return Date.parse(loggingTimestampValue(timestamp))/1000;
 }
 
 function evacuationPairRoles(readings, records)
@@ -10593,7 +10826,7 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   let mass_out = massOutText(info);
   if (mass_out) details += (details ? ' · ' : '') + mass_out;
   let h = `<div class="mass-event scale-log-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(reading.id)}">
-    <div class="mass-event-time">${esc(massEventTimeText(event) || '—')}
+    <div class="mass-event-time">${esc(massEventDisplayTime(event) || '—')}
       ${renderScaleContextMenu(reading)}
     </div>
     <div class="mass-event-main">
@@ -10622,12 +10855,10 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
       <div class="mass-event-edit">
         <button class="smallbtn" data-a="scale-reading-save">Save</button>
         <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
-        ${reading.source == 'bluetooth' && !scaleReadingInUse(reading, records) ?
-          `<button class="smallbtn" data-a="scale-reading-include" data-reading="${esc(reading.id)}">Ignore reading</button>` : ''}
       </div>
     </div></div>`;
   }
-  return h + renderScaleLabelEditor(reading) + '</div>';
+  return h + renderScaleLabelEditor(reading, records) + '</div>';
 }
 
 function renderRawScaleReading(reading, records = null)
@@ -10652,21 +10883,39 @@ function renderEvacuationPicks(reading, roles)
   return h;
 }
 
-function standaloneScaleReadings(readings, records, links)
+function manualScaleGroupChoices(scale)
 {
   let candidates = [];
-  for (let reading of readings)
+  for (let reading of scale.grouping.visible)
   {
-    if (reading.source == 'bluetooth' && !links[reading.id] && !scaleReadingInUse(reading, records))
+    if ((reading.source == 'bluetooth' || reading.source == 'bluetooth_average') && !scale.links[reading.id])
       candidates.push(reading);
   }
   return candidates.sort(compareScaleReadingTimes);
 }
 
+function manualScaleGroupError(selection, records)
+{
+  if (selection.length < 2) return 'Select at least two readings or means.';
+  let key = scaleReferenceKey(selection[0]);
+  if (selection.some(reading => scaleReferenceKey(reading) != key)) return 'Select readings from the same scale.';
+  let adjustment = records.evacuation;
+  if (adjustment && selection.some(reading => reading.id == adjustment.before.id) &&
+      selection.some(reading => reading.id == adjustment.after.id))
+    return 'Keep the evacuation before and after readings in separate groups.';
+  return '';
+}
+
+function selectedManualScaleGroup(panel, scale)
+{
+  let checked = new Set();
+  for (let input of panel.querySelectorAll('input:checked')) checked.add(input.value);
+  return manualScaleGroupChoices(scale).filter(reading => checked.has(reading.id));
+}
+
 function renderScaleGroupSelection(scale)
 {
-  let {grouping, records, links} = scale;
-  let candidates = standaloneScaleReadings(grouping.visible, records, links);
+  let candidates = manualScaleGroupChoices(scale);
   if (candidates.length < 2) return '';
   let previous = document.getElementById('scale-group-selection');
   let open = previous?.dataset.date == g_view_date && previous.open;
@@ -10676,18 +10925,22 @@ function renderScaleGroupSelection(scale)
     for (let input of previous.querySelectorAll('input:checked')) checked.add(input.value);
   }
   let h = `<details id="scale-group-selection" class="scale-group-details scale-group-selection" data-date="${esc(g_view_date)}"${open ? ' open' : ''}>
-    <summary class="mass-event-detail">Select readings to group</summary>`;
-  let selected = 0;
+    <summary class="mass-event-detail">Group readings manually</summary>`;
+  let selected = [];
   for (let reading of candidates)
   {
     let is_checked = checked.has(reading.id);
-    if (is_checked) ++selected;
+    if (is_checked) selected.push(reading);
     let time = esc(reading.timestamp.slice(11, 19));
-    let weight = fmt2(correctedScaleGrams(reading, records)/1000);
+    let weight = fmt2(correctedScaleGrams(reading, scale.records)/1000);
+    let label = reading.scale == 'cs10e' ? 'CS10E' : 'Etekcity';
+    if (reading.source == 'bluetooth_average') label += ' mean of ' + reading.reading_count;
     h += `<label><input type="checkbox" data-scale-group-pick value="${esc(reading.id)}"${is_checked ? ' checked' : ''}>
-      <span>${time} · ${weight} kg${renderScaleImpedance(reading.impedance_ohms)}</span></label>`;
+      <span>${time} · ${label} · ${weight} kg${renderScaleImpedance(reading.impedance_ohms)}</span></label>`;
   }
-  return h + `<button type="button" class="smallbtn" data-a="scale-group-create"${selected < 2 ? ' disabled' : ''}>Group selected readings</button></details>`;
+  let error = manualScaleGroupError(selected, scale.records);
+  return h + `<button type="button" class="smallbtn" data-a="scale-group-create"${error ? ' disabled' : ''}>Group selected readings</button>
+    <span class="hint" role="status">${esc(error)}</span></details>`;
 }
 
 function renderScaleGroupRow(event, group, records, roles, info)
@@ -10713,7 +10966,7 @@ function renderScaleGroupRow(event, group, records, roles, info)
   let flagged = compared.filter(reading => cs10eContactProblems(reading, compared).length).length;
   if (flagged) details.push(`<span class="scale-contact-warning">⚠ ${flagged} ${flagged == 1 ? 'reading' : 'readings'} to check</span>`);
   let h = `<div class="mass-event scale-log-row scale-group-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(group.id)}">
-    <div class="mass-event-time">${esc(massEventTimeText(event))}
+    <div class="mass-event-time">${esc(massEventDisplayTime(event))}
       ${renderScaleContextMenu(group)}
     </div>
     <div class="mass-event-main">
@@ -10755,7 +11008,7 @@ function renderScaleGroupRow(event, group, records, roles, info)
       </details>
       ${water ? renderCs10eSegments(group) : ''}
     </div>
-    ${renderScaleLabelEditor(group)}
+    ${renderScaleLabelEditor(group, records)}
   </div>`;
 }
 
@@ -10813,6 +11066,7 @@ function renderMassSection()
 
   h += renderMassSummaryTop(ledger.totals);
   h += renderMassQuickActions();
+  h += renderLoggingDayControls();
   h += renderDailyActivityControls();
   h += renderMassEntryDraft();
   h += `<details id="mass-summary-details"${summary_open}>
@@ -11645,6 +11899,7 @@ function finishMealSelection()
     });
     let combined = g_log[g_view_date].at(-1);
     combined.note = name;
+    combined.timestamp = selected.map(entry => entry.timestamp || '').sort().at(-1) || '';
     combined.water_sources = [];
     for (let entry of selected)
     {
@@ -11979,8 +12234,14 @@ const KCAL_INTAKE_SHARE_BY_HOUR = [
 function todayKcalIntakeWeight(now)
 {
   let hour = now.getHours();
-  // The pantry day rolls over at 01:00.
-  if (hour == 0) hour = 24;
+  let date = todayISO(now);
+  let calendar = currentCalendarISO(now);
+  if (date > calendar) return 0;
+  if (date < calendar)
+  {
+    if (hour > 0) return 1;
+    hour = 24;
+  }
   let fraction = now.getMinutes()/60 + now.getSeconds()/3600;
   let start = KCAL_INTAKE_SHARE_BY_HOUR[hour];
   let end = KCAL_INTAKE_SHARE_BY_HOUR[hour + 1];
@@ -12907,8 +13168,11 @@ document.addEventListener('change', function(ev)
 
   if (target.hasAttribute('data-scale-group-pick'))
   {
-    let selection = target.closest('#scale-group-selection');
-    selection.querySelector('[data-a="scale-group-create"]').disabled = selection.querySelectorAll('input:checked').length < 2;
+    let panel = target.closest('#scale-group-selection');
+    let scale = massScaleForDate(g_view_date);
+    let error = manualScaleGroupError(selectedManualScaleGroup(panel, scale), scale.records);
+    panel.querySelector('[data-a="scale-group-create"]').disabled = !!error;
+    panel.querySelector('[role="status"]').textContent = error;
     return;
   }
 
@@ -12938,6 +13202,7 @@ document.addEventListener('change', function(ev)
   {
     let edit = g_scale_label_edit;
     edit.labels.context = target.value;
+    target.closest('.scale-edit-card').querySelector('[data-a="scale-context-save"]').textContent = scaleContextSaveText(edit);
     let movements = target.closest('.scale-row-edit').querySelector('[data-workout-movements]');
     movements.hidden = !workoutScaleContext(target.value);
     if (target.value == 'post_workout' && !edit.labels.workout_movements)
@@ -13121,7 +13386,22 @@ document.addEventListener('click', function(ev)
 
     case 'date-today':
       g_view_date = todayISO();
+      g_logging_day_status = '';
       render();
+      return;
+
+    case 'logging-day-end':
+      if (!closeLoggingDay())
+      {
+        render();
+        return;
+      }
+      render();
+      save();
+      return;
+
+    case 'logging-day-reopen':
+      reopenLoggingDay();
       return;
 
     case 'date-jump':
@@ -13562,6 +13842,7 @@ document.addEventListener('click', function(ev)
       appendScaleRecord(g_view_date, 'include:' + id, target.dataset.include == 'yes');
       if (group) rebuildScaleGroup(group, group.readings.filter(reading => reading.id != id), scaleRecordsForDate(g_view_date));
       g_scale_edit_draft = null;
+      g_scale_label_edit = null;
       render();
       save();
       return;
@@ -13589,16 +13870,12 @@ document.addEventListener('click', function(ev)
 
     case 'scale-group-create':
     {
-      let selection = target.closest('#scale-group-selection');
-      let checked = new Set();
-      for (let input of selection.querySelectorAll('input:checked')) checked.add(input.value);
-      let {grouping, records, links} = massScaleForDate(g_view_date);
-      let readings = standaloneScaleReadings(grouping.visible, records, links);
-      let selected = readings.filter(reading => checked.has(reading.id));
-      if (selected.length < 2) return;
-      let group_id = 'manual-group:' + uid();
-      for (let reading of selected) appendScaleRecord(g_view_date, 'group:' + reading.id, group_id);
-      selection.open = false;
+      let panel = target.closest('#scale-group-selection');
+      let scale = massScaleForDate(g_view_date);
+      let selected = selectedManualScaleGroup(panel, scale);
+      if (manualScaleGroupError(selected, scale.records)) return;
+      createScaleGroup(selected);
+      panel.open = false;
       render();
       save();
       return;

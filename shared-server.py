@@ -482,11 +482,83 @@ def buildProteinPantryNutritionCSV(payload):
     return output.getvalue()
 
 
-def proteinMassEventSortKey(event, date):
+def proteinMassEventTimestamp(event, date):
     timestamp = event.get('timestamp') or '00:00'
     if 'T' in timestamp:
-        return timestamp[:16]
+        return timestamp
     return date + 'T' + timestamp[:5]
+
+
+def proteinLoggingTimestamp(timestamp):
+    match = re.match(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d)(?::(\d\d)(?:\.(\d+))?)?', timestamp)
+    if not match:
+        return ''
+    minutes, seconds, fraction = match.groups()
+    return minutes + ':' + (seconds or '00') + '.' + (fraction or '').ljust(3, '0')[:3]
+
+
+def proteinMassEventSortKey(event, date):
+    return proteinLoggingTimestamp(proteinMassEventTimestamp(event, date))
+
+
+def proteinLoggingDays(payload):
+    days = []
+    deleted_ids = payload.get('deleted_mass_event_ids') or {}
+    for date, events in sorted((payload.get('mass_events') or {}).items()):
+        changes = [event for event in events or [] if (event.get('scale_data') or {}).get('key') == 'logging_day']
+        day = proteinScaleRecords(activeProteinMassEvents(changes, deleted_ids)).get('logging_day')
+        if isinstance(day, dict) and day.get('started_at'):
+            days.append((date, day['started_at'], day.get('closed_at') or '', day.get('legacy_bedtime_before') or day['started_at']))
+    return days
+
+
+def proteinLoggingDateAfter(date, calendar_date):
+    return max((datetime.fromisoformat(date) + timedelta(days=1)).date().isoformat(), calendar_date)
+
+
+def proteinLoggingDate(timestamp, days):
+    time = proteinLoggingTimestamp(timestamp)
+    calendar_date = timestamp[:10]
+    date = calendar_date
+    previous_close = ''
+    for day, started_at, closed_at, _ in days:
+        if time < started_at or (time == started_at and time == previous_close):
+            break
+        date = day if not closed_at or time <= closed_at else proteinLoggingDateAfter(day, calendar_date)
+        previous_close = closed_at
+    return date
+
+
+def proteinScaleRecordsByDate(payload):
+    records = {}
+    deleted_ids = payload.get('deleted_mass_event_ids') or {}
+    for date, events in (payload.get('mass_events') or {}).items():
+        records[date] = proteinScaleRecords(activeProteinMassEvents(events or [], deleted_ids))
+    return records
+
+
+def legacyBedtimeDate(reading_id, timestamp, logged_context, records, days):
+    if timestamp[11:13] >= '12' or (days and proteinLoggingTimestamp(timestamp) >= days[0][3]):
+        return ''
+    if scaleReadingLabels(reading_id, logged_context, records)[0] != 'night_reference' or records.get('reading:' + reading_id):
+        return ''
+    adjustment = records.get('evacuation') or {}
+    protected = [scaleWeightReference(records), records.get('impedance_reference'), adjustment.get('before'), adjustment.get('after')]
+    for key, snapshot in records.items():
+        if key.startswith('link:'):
+            protected.append(snapshot)
+    for snapshot in protected:
+        if snapshot and (snapshot['id'] == reading_id or any(member['id'] == reading_id for member in snapshot.get('readings') or [])):
+            return ''
+    return (datetime.fromisoformat(timestamp[:10]) - timedelta(days=1)).date().isoformat()
+
+
+def carryLegacyBedtimeRecords(reading_id, group_id, source, records):
+    keys = [prefix + reading_id for prefix in ('context:', 'group:', 'include:', 'clothing:')]
+    keys.append('split:' + (source.get('group:' + reading_id) or group_id or ''))
+    for key in keys:
+        if key in source:
+            records.setdefault(key, source[key])
 
 
 def restoreWatchSteps(data, restored_steps):
@@ -583,7 +655,7 @@ def writeProteinWaterMassDay(writer, date, events):
         elif event.get('anchor_reset') and kind in ('checkpoint_weight', 'post_meal_weight'):
             pre_meals.clear()
         elif kind == 'post_meal_weight':
-            cutoff = (datetime.fromisoformat(time) - timedelta(hours=4)).isoformat(timespec='minutes')
+            cutoff = (datetime.fromisoformat(time) - timedelta(hours=4)).isoformat(timespec='milliseconds')
             for index in range(len(pre_meals) - 1, -1, -1):
                 pre_time, pre_mass = pre_meals[index]
                 if pre_time < cutoff:
@@ -604,9 +676,9 @@ def writeProteinWaterMassDay(writer, date, events):
                 intake = sum((kg for t, _, kg in intakes if prev_time < t <= time), 0.0)
                 water = -(prev_mass + intake - mass)
             previous = (time, mass)
-        writer.writerow([time, formatProteinExportNumber(mass, 2) if mass != None else '',
+        writer.writerow([proteinMassEventTimestamp(event, date), formatProteinExportNumber(mass, 2) if mass != None else '',
                          formatProteinExportNumber(water, 3) if water != None else '',
-                         labels[kind], event.get('note') or ''])
+                         labels[kind], event.get('note') or '', date])
 
 
 def buildProteinWaterMassCSV(payload):
@@ -616,7 +688,7 @@ def buildProteinWaterMassCSV(payload):
     deleted_mass_ids = payload.get('deleted_mass_event_ids') or {}
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
-    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note'])
+    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note', 'date'])
     for date in sorted(log.keys() | mass_events.keys()):
         events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
         entries = log.get(date)
@@ -627,8 +699,12 @@ def buildProteinWaterMassCSV(payload):
 
 
 def buildProteinBodyweightKcalCSV(payload, watch_steps):
-    # Match the app's 01:00 rollover for logging.
-    today = (datetime.now(BODY_COMP_TIME_ZONE) - timedelta(hours=1)).date().isoformat()
+    now = datetime.now(BODY_COMP_TIME_ZONE)
+    today = (now - timedelta(hours=1)).date().isoformat()
+    days = proteinLoggingDays(payload)
+    if days and days[-1][1] <= now.isoformat(timespec='milliseconds')[:23]:
+        date, _, closed_at, _ = days[-1]
+        today = proteinLoggingDateAfter(date, now.date().isoformat()) if closed_at else date
     bodyweights = payload.get('bodyweight_by_date') or {}
     log = payload.get('log') or {}
     mass_events = payload.get('mass_events') or {}
@@ -872,6 +948,11 @@ def saveRestoredScale(snapshot, restores):
 
 def readBluetoothWeighIns(snapshot):
     by_id = {}
+    payload = snapshot.get('protein-loadout:v1')
+    if isinstance(payload, str):
+        payload = parseStorageValue(payload)
+    days = proteinLoggingDays(payload or {})
+    day_records = proteinScaleRecordsByDate(payload or {})
     for filename, seconds, timestamp, weight, impedance, *details in scaleBackupRows(snapshot, SCALE_OWN_CSV_FILES, full=True):
         raw_weight_kg = float(weight)
         if raw_weight_kg < 71:
@@ -879,9 +960,11 @@ def readBluetoothWeighIns(snapshot):
         scale = SCALE_OWN_CSV_FILES[filename]
         # Saved records refer to Etekcity readings by these ids, which predate the CS10E.
         reading_id = ('bluetooth' if scale == 'etekcity' else scale) + ':' + seconds + ':' + weight + ':' + impedance
+        context = details[-3] if details else ''
+        legacy_date = legacyBedtimeDate(reading_id, timestamp, context, day_records.get(timestamp[:10], {}), days)
         reading = {
             'id': reading_id,
-            'date': timestamp[:10], 'timestamp': timestamp, 'source': 'bluetooth', 'scale': scale,
+            'date': legacy_date or proteinLoggingDate(timestamp, days), 'timestamp': timestamp, 'source': 'bluetooth', 'scale': scale,
             'raw_weight_kg': raw_weight_kg, 'impedance_ohms': int(impedance) if impedance else None
         }
         if details:
@@ -925,12 +1008,16 @@ def markBluetoothGroup(batch):
         accepted.append(reading)
     if len(accepted)*2 <= len(batch):
         return
+    grouped = by_weight
     if len(accepted) < len(batch):
         heaviest_accepted = roundProteinExportNumber(accepted[-1]['raw_weight_kg']*1000)
         lightest_excluded = roundProteinExportNumber(by_weight[len(accepted)]['raw_weight_kg']*1000)
         if lightest_excluded - heaviest_accepted <= SCALE_GROUP_GRAMS:
-            return
-    for reading in by_weight:
+            # A tight majority can form a mean even when the other readings do not look like resets.
+            if len(accepted)*3 < len(batch)*2:
+                return
+            grouped = accepted
+    for reading in grouped:
         reading['group_id'] = batch[0]['id']
         reading['suspected_reset'] = reading not in accepted
 
@@ -1064,11 +1151,19 @@ def buildCs10eImpedanceCSV(payload, snapshot):
     # group) is flagged; the artifact averages them like the site does.
     reference_ids = set()
     records_by_date = {}
-    events_by_date = payload.get('mass_events') or {}
-    deleted_ids = payload.get('deleted_mass_event_ids') or {}
-    for date in sorted({row[1][:10] for row in step_ons}):
-        records = proteinScaleRecords(activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids))
-        records_by_date[date] = records
+    stored_records = proteinScaleRecordsByDate(payload)
+    days = proteinLoggingDays(payload)
+    reading_dates = {}
+    for seconds, timestamp, weight, impedance, source, *details in step_ons:
+        reading_id = 'cs10e:' + seconds + ':' + weight + ':' + impedance
+        original = stored_records.get(timestamp[:10], {})
+        legacy_date = legacyBedtimeDate(reading_id, timestamp, details[-3], original, days)
+        date = legacy_date or proteinLoggingDate(timestamp, days)
+        reading_dates[reading_id] = date
+        records = records_by_date.setdefault(date, stored_records.get(date, {}).copy())
+        if legacy_date:
+            carryLegacyBedtimeRecords(reading_id, '', original, records)
+    for records in records_by_date.values():
         reference = records.get('impedance_reference')
         for reading in (reference.get('readings') or [reference]) if reference else []:
             reference_ids.add(reading['id'])
@@ -1079,9 +1174,10 @@ def buildCs10eImpedanceCSV(payload, snapshot):
     for row in step_ons:
         seconds, timestamp, weight, impedance, source, *details = row
         reading_id = 'cs10e:' + seconds + ':' + weight + ':' + impedance
+        date = reading_dates[reading_id]
         ohms = [formatProteinExportNumber(value, 1) for value in details[:-3]]
-        context, area, movements = scaleReadingLabels(reading_id, details[-3], records_by_date[timestamp[:10]])
-        writer.writerow([timestamp[:10], timestamp, source,
+        context, area, movements = scaleReadingLabels(reading_id, details[-3], records_by_date[date])
+        writer.writerow([date, timestamp, source,
                          formatProteinExportNumber(weight, 2), int(reading_id in reference_ids)]
                         + ohms + [context, details[-2], area, movements])
     return output.getvalue()
@@ -1089,8 +1185,19 @@ def buildCs10eImpedanceCSV(payload, snapshot):
 
 def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
     readings_by_date = {}
+    stored_records = proteinScaleRecordsByDate(payload)
+    moved_records = {}
+    days = proteinLoggingDays(payload)
     for reading in bluetooth:
-        readings_by_date.setdefault(reading['date'], {})[reading['id']] = reading
+        timestamp = reading['timestamp']
+        original = stored_records.get(timestamp[:10], {})
+        reading_id = reading['id']
+        legacy_date = legacyBedtimeDate(reading_id, timestamp, reading.get('context', ''), original, days)
+        date = legacy_date or proteinLoggingDate(timestamp, days)
+        readings_by_date.setdefault(date, {})[reading_id] = reading
+        if legacy_date:
+            records = moved_records.setdefault(date, stored_records.get(date, {}).copy())
+            carryLegacyBedtimeRecords(reading_id, reading.get('group_id'), original, records)
     events_by_date = payload.get('mass_events') or {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
     output = io.StringIO()
@@ -1102,12 +1209,12 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
     for date in sorted(readings_by_date.keys() | events_by_date.keys()):
         readings = readings_by_date.get(date, {})
         events = activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids)
-        records = proteinScaleRecords(events)
+        records = moved_records.get(date, stored_records.get(date, {}))
         for event in events:
             if event.get('event_type') in ('checkpoint_weight', 'pre_meal_weight', 'post_meal_weight', 'post_restroom_weight') and event.get('body_mass_kg'):
                 reading_id = 'checkpoint:' + event['id']
                 readings[reading_id] = {
-                    'id': reading_id, 'date': date, 'timestamp': proteinMassEventSortKey(event, date),
+                    'id': reading_id, 'date': date, 'timestamp': proteinMassEventTimestamp(event, date),
                     'source': 'checkpoint', 'raw_weight_kg': float(event['body_mass_kg']), 'impedance_ohms': None
                 }
         for key, reading in records.items():
