@@ -157,8 +157,8 @@ let g_bluetooth_weigh_ins_pending = false;
 let g_bluetooth_weigh_ins_etag = '';
 let g_evacuation_draft = null;
 let g_scale_edit_draft = null;
-// The group row being edited: {date, group_id, labels, original_labels}.
-let g_scale_group_edit = null;
+let g_scale_label_edit = null;
+let g_scale_reference_picker = null;
 let g_watch_steps = null;
 let g_watch_steps_status = null;
 let g_watch_steps_request_pending = false;
@@ -2158,7 +2158,7 @@ function cancelMassEventEdit()
   g_mass_edit_id = null;
   g_mass_edit_draft = null;
   g_scale_edit_draft = null;
-  g_scale_group_edit = null;
+  g_scale_label_edit = null;
   render();
 }
 
@@ -9287,6 +9287,12 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
 
   h += `<div class="mass-log" id="mass-event-log">
     <div class="mass-section-head">event log</div>`;
+  for (let key of ['reference', 'impedance_reference'])
+  {
+    let reference = scaleReference(records, key);
+    if (reference && !scale_rows[reference.id] && !scale_rows[links[reference.id]])
+      h += renderScaleReferenceBadge(key) + renderScaleClearReference(key);
+  }
   h += renderEvacuationControls(grouping.visible, records, selecting);
   if (!selecting) h += renderScaleGroupSelection(scale);
   h += `<div class="mass-event">
@@ -9555,7 +9561,7 @@ function refreshBluetoothWeighIns()
     g_bluetooth_weigh_ins = request.response;
     saveLocalText(BLUETOOTH_WEIGH_INS_KEY, text);
     let panel = document.getElementById('mass-event-log');
-    if (panel && !g_mass_edit_draft && g_scale_edit_draft?.date != g_view_date && g_scale_group_edit?.date != g_view_date && g_evacuation_draft?.date != g_view_date)
+    if (panel && !g_mass_edit_draft && g_scale_edit_draft?.date != g_view_date && g_scale_label_edit?.date != g_view_date && g_evacuation_draft?.date != g_view_date)
     {
       let scale = massScaleForDate(g_view_date);
       let ledger = hydrationMassLedger(g_view_date, scale);
@@ -9670,13 +9676,37 @@ function scaleReferenceKey(reading)
 
 function scaleReferenceText(key)
 {
-  return key == 'reference' ? 'reference' : 'impedance reference';
+  return key == 'reference' ? 'Weight reference' : 'Impedance reference';
 }
 
 function scaleReference(records, key = 'reference')
 {
   if (Object.hasOwn(records, key) || key != 'reference') return records[key];
   return records.evacuation?.reference;
+}
+
+function scaleReferencePickerIsOpen(key)
+{
+  return g_scale_reference_picker?.date == g_view_date && g_scale_reference_picker.key == key;
+}
+
+function renderScaleReferenceBadge(key)
+{
+  return `<button class="scale-row-chip scale-reference-marker" data-a="scale-reference-options" data-reference="${key}" aria-expanded="${scaleReferencePickerIsOpen(key)}">${scaleReferenceText(key)}</button>`;
+}
+
+function renderScaleClearReference(key)
+{
+  if (!scaleReferencePickerIsOpen(key)) return '';
+  return `<button class="scale-row-chip" data-a="scale-reference-set" data-reference="${key}">Clear ${scaleReferenceText(key).toLowerCase()}</button>`;
+}
+
+function renderScaleReferenceActions(reading, reference, is_reference)
+{
+  let key = scaleReferenceKey(reading);
+  if (is_reference) return renderScaleReferenceBadge(key) + renderScaleClearReference(key);
+  if (reference && !scaleReferencePickerIsOpen(key)) return '';
+  return `<button class="scale-row-chip" data-a="scale-reference-set" data-reference="${key}" data-reading="${esc(reading.id)}">Set ${scaleReferenceText(key).toLowerCase()}</button>`;
 }
 
 function linkedScaleReadings(readings, records)
@@ -9915,25 +9945,18 @@ function scaleReadingForEdit()
 
 function openScaleReadingEdit(id)
 {
-  g_scale_group_edit = null;
+  g_scale_label_edit = null;
   let records = scaleRecordsForDate(g_view_date);
   let reading = scaleReadingsForDate(g_view_date, records).find(reading => reading.id == id);
   if (!reading) return;
   let clothing = scaleClothingGrams(reading, records);
-  let reference = scaleReference(records, scaleReferenceKey(reading));
   let linked = records['link:' + id] || null;
   g_scale_edit_draft =
   {
     date:g_view_date, reading_id:id, clothing_enabled:clothing > 0,
     clothing_raw:String(clothing || SCALE_CLOTHING_GRAMS),
-    reference:!!reference && (reference.id == id || reference.id == linked?.id),
     linked, group_id:scaleReadingGroup(id, selectableScaleReadings(records))?.id || '', add_to_group:''
   };
-  // A grouped reading's card labels the whole group.
-  let group = selectableScaleReadings(records).find(group => group.id == g_scale_edit_draft.group_id);
-  let labels = group ? scaleGroupLabels(group.readings, records) : scaleReadingLabels(reading, records);
-  g_scale_edit_draft.labels = labels;
-  g_scale_edit_draft.original_labels = {...labels};
   g_mass_edit_id = null;
   g_mass_edit_draft = null;
   if (reading.source == 'checkpoint' && viewDateIsEditable())
@@ -9984,17 +10007,7 @@ function writeScaleEdit()
   let clothing = draft.clothing_enabled ? Number(draft.clothing_raw) : 0;
   if (clothing != scaleClothingGrams(reading, records))
     appendScaleRecord(g_view_date, 'clothing:' + reading.id, clothing);
-  let key = scaleReferenceKey(reading);
-  let reference = scaleReference(records, key);
   let prior_link = records['link:' + reading.id];
-  if (draft.reference)
-  {
-    if (!reference || reference.id != prior_link?.id) appendScaleRecord(g_view_date, key, reading);
-  }
-  else if (reference && (reference.id == reading.id || reference.id == prior_link?.id))
-  {
-    appendScaleRecord(g_view_date, key, null);
-  }
   if (draft.linked?.id != prior_link?.id)
     appendScaleRecord(g_view_date, 'link:' + reading.id, draft.linked ? scaleReadingSnapshot(draft.linked) : null);
   // Group changes come last, so the group's mean uses this edit's clothing and takes over its reference.
@@ -10004,14 +10017,15 @@ function writeScaleEdit()
   else if (target) groupScaleReadingPair(reading, target);
   let group = groups.find(group => group.id == draft.group_id);
   if (group && clothing != scaleClothingGrams(reading, records)) rebuildScaleGroup(group, group.readings.slice(), scaleRecordsForDate(g_view_date));
-  saveScaleLabels(group ? group.readings : [reading], records, draft);
 }
 
 // Context labels say when a weigh-in was taken (night reference: the last weigh-in before bed);
 // the CS10E logger may have written one already. A label picked on the site, even none, replaces
 // the logged one.
-const SCALE_CONTEXTS = [['pre_workout', 'Pre-workout'], ['post_workout', 'Post-workout'], ['night_reference', 'Night reference'], ['test', 'Test']];
+const SCALE_CONTEXTS = [['pre_workout', 'Pre-workout'], ['post_workout', 'Post-workout'], ['night_reference', 'Before bed'], ['test', 'Test']];
 const WORKOUT_AREAS = [['upper_body', 'Upper body'], ['lower_body', 'Lower body']];
+const WORKOUT_MOVEMENTS = [['ppu', 'PPU'], ['flr', 'FLR'], ['hspu', 'HSPU'], ['oac', 'OAC'], ['legs', 'Legs']];
+const WORKOUT_PRESETS = [['ppu|flr', 'PPU + FLR'], ['hspu|oac', 'HSPU + OAC'], ['legs', 'Legs']];
 
 function workoutScaleContext(context)
 {
@@ -10021,8 +10035,14 @@ function workoutScaleContext(context)
 function scaleReadingLabels(reading, records)
 {
   let context = records['context:' + reading.id] ?? reading.context ?? '';
-  let workout_area = workoutScaleContext(context) ? records['workout_area:' + reading.id] || '' : '';
-  return {context, workout_area};
+  let workout_area = '';
+  let workout_movements = '';
+  if (workoutScaleContext(context))
+  {
+    workout_area = records['workout_area:' + reading.id] || '';
+    workout_movements = records['workout_movements:' + reading.id] || '';
+  }
+  return {context, workout_area, workout_movements};
 }
 
 function scaleGroupLabels(readings, records)
@@ -10033,25 +10053,34 @@ function scaleGroupLabels(readings, records)
     let member = scaleReadingLabels(reading, records);
     if (labels.context != member.context) labels.context = 'mixed';
     if (labels.workout_area != member.workout_area) labels.workout_area = 'mixed';
+    if (labels.workout_movements != member.workout_movements) labels.workout_movements = 'mixed';
   }
   return labels;
 }
 
 function saveScaleLabels(readings, records, edit)
 {
-  let {context, workout_area} = edit.labels;
+  let {context, workout_movements} = edit.labels;
   let context_changed = context != edit.original_labels.context;
-  let area_changed = workout_area != edit.original_labels.workout_area;
-  if (!context_changed && !area_changed) return;
+  let movements_changed = workout_movements != edit.original_labels.workout_movements;
+  if (!context_changed && !movements_changed) return;
 
   for (let reading of readings)
   {
     let before = scaleReadingLabels(reading, records);
     let next_context = context_changed ? context : before.context;
+    let next_movements = '';
     let next_area = '';
-    if (workoutScaleContext(next_context)) next_area = area_changed ? workout_area : before.workout_area;
+    if (workoutScaleContext(next_context))
+    {
+      next_movements = movements_changed ? workout_movements : before.workout_movements;
+      if (!movements_changed) next_area = before.workout_area;
+      else if (next_movements == 'legs') next_area = 'lower_body';
+      else if (next_movements && !next_movements.split('|').includes('legs')) next_area = 'upper_body';
+    }
     if (next_context != before.context) appendScaleRecord(g_view_date, 'context:' + reading.id, next_context);
     if (next_area != before.workout_area) appendScaleRecord(g_view_date, 'workout_area:' + reading.id, next_area);
+    if (next_movements != before.workout_movements) appendScaleRecord(g_view_date, 'workout_movements:' + reading.id, next_movements);
   }
 }
 
@@ -10060,6 +10089,14 @@ function scaleLabelsText(labels)
   if (labels.context == 'mixed') return 'Mixed';
   let context = SCALE_CONTEXTS.find(([value]) => value == labels.context)?.[1] || labels.context;
   if (!workoutScaleContext(labels.context)) return context;
+  if (labels.workout_movements == 'mixed') return context + ' · Mixed';
+  let movements = labels.workout_movements.split('|');
+  let names = [];
+  for (let [key, label] of WORKOUT_MOVEMENTS)
+  {
+    if (movements.includes(key)) names.push(label);
+  }
+  if (names.length) return context + ' · ' + names.join(' + ');
   let area = labels.workout_area == 'mixed' ? 'Mixed' : WORKOUT_AREAS.find(([value]) => value == labels.workout_area)?.[1];
   return area ? context + ' · ' + area : context;
 }
@@ -10073,52 +10110,91 @@ function renderScaleLabelOptions(value, choices, empty_label)
   return options;
 }
 
-function renderScaleContextSelect(labels, reading_count, edit_attribute = 'data-scale-edit')
+function renderScaleContextSelect(edit)
 {
+  let {labels, readings} = edit;
+  let reading_count = readings.length > 1 ? readings.length : 0;
   let label = reading_count ? `Context of all ${reading_count} readings` : 'Context';
   return `<label class="scale-edit-link">${label}
-    <select ${edit_attribute}="context">${renderScaleLabelOptions(labels.context, SCALE_CONTEXTS, 'None')}</select></label>
-    <div data-workout-area${workoutScaleContext(labels.context) ? '' : ' hidden'}>
-      <label class="scale-edit-link">Workout area
-        <select ${edit_attribute}="workout_area">${renderScaleLabelOptions(labels.workout_area, WORKOUT_AREAS, 'Unspecified')}</select>
-      </label>
-    </div>`;
+    <select data-scale-context>${renderScaleLabelOptions(labels.context, SCALE_CONTEXTS, 'None')}</select></label>
+    <div data-workout-movements${workoutScaleContext(labels.context) ? '' : ' hidden'}>${renderWorkoutMovements(labels)}</div>`;
 }
 
-function changeScaleLabelEdit(target, edit, field)
+function renderWorkoutMovements(labels)
 {
-  edit.labels[field] = target.value;
-  if (field == 'context')
-    target.closest('.scale-row-edit').querySelector('[data-workout-area]').hidden = !workoutScaleContext(target.value);
+  let selected = labels.workout_movements.split('|');
+  let h = '<div class="scale-workout-choices">';
+  for (let [value, label] of WORKOUT_PRESETS)
+    h += `<button type="button" class="smallbtn" data-a="scale-workout-preset" data-movements="${value}">${label}</button>`;
+  if (labels.workout_movements == 'mixed')
+    h += '<button type="button" class="smallbtn" data-a="scale-workout-preset" data-movements="">Clear movements</button>';
+  h += '</div><div class="scale-workout-choices">';
+  for (let [value, label] of WORKOUT_MOVEMENTS)
+    h += `<label class="scale-edit-toggle"><input type="checkbox" data-workout-movement value="${value}"${selected.includes(value) ? ' checked' : ''}>${label}</label>`;
+  return h + '</div>';
 }
 
-function scaleGroupForEdit(records)
+function priorWorkoutMovements(reading, records)
 {
-  let edit = g_scale_group_edit;
-  if (edit?.date != g_view_date) return null;
-  return selectableScaleReadings(records).find(group => group.source == 'bluetooth_average' && group.group_id == edit.group_id) || null;
+  let movements = '';
+  for (let earlier of scaleReadingsForDate(g_view_date, records))
+  {
+    if (!earlier.timestamp || compareScaleReadingTimes(earlier, reading) >= 0) break;
+    if (!scaleReadingIncluded(earlier, records)) continue;
+    let labels = scaleReadingLabels(earlier, records);
+    if (labels.context == 'pre_workout') movements = labels.workout_movements;
+  }
+  return movements;
 }
 
-function openScaleGroupEdit(group_id)
+function openScaleLabelEdit(id)
 {
-  g_scale_edit_draft = null;
-  g_scale_group_edit = {date:g_view_date, group_id};
   let records = scaleRecordsForDate(g_view_date);
-  let group = scaleGroupForEdit(records);
-  if (!group) return;
-  let labels = scaleGroupLabels(group.readings, records);
-  g_scale_group_edit.labels = labels;
-  g_scale_group_edit.original_labels = {...labels};
+  let reading = selectableScaleReadings(records).find(reading => reading.id == id);
+  if (!reading) return;
+  let readings = reading.source == 'bluetooth_average' ? reading.readings : [reading];
+  let labels = scaleGroupLabels(readings, records);
+  g_scale_edit_draft = null;
+  g_mass_edit_id = null;
+  g_mass_edit_draft = null;
+  g_scale_label_edit = {date:g_view_date, reading, readings, labels, original_labels:{...labels}};
   render();
 }
 
-function saveScaleGroupEdit()
+function renderScaleLabelEditor(reading)
 {
-  let edit = g_scale_group_edit;
-  let records = scaleRecordsForDate(g_view_date);
-  let group = scaleGroupForEdit(records);
-  g_scale_group_edit = null;
-  if (group) saveScaleLabels(group.readings, records, edit);
+  let edit = g_scale_label_edit;
+  if (edit?.date != g_view_date || edit.reading.id != reading.id) return '';
+  let edit_reading = reading.source != 'bluetooth_average' ?
+    `<button class="smallbtn" data-a="scale-reading-edit" data-reading="${esc(reading.id)}">Edit weigh-in</button>` : '';
+  return `<div class="scale-log-editor"><div class="scale-edit-card"><div class="scale-row-edit">${renderScaleContextSelect(edit)}</div>
+    <div class="mass-event-edit">
+      <button class="smallbtn" data-a="scale-context-save">Save context</button>
+      <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
+      ${edit_reading}
+    </div>
+    </div></div>`;
+}
+
+function renderScaleContextMenu(reading)
+{
+  let expanded = g_scale_label_edit?.date == g_view_date && g_scale_label_edit.reading.id == reading.id;
+  return `<button class="editbtn mass-event-editbtn" data-a="scale-context-open" data-reading="${esc(reading.id)}" aria-label="Weigh-in options" aria-expanded="${expanded}">⋯</button>`;
+}
+
+function renderScaleContextBadge(reading, labels)
+{
+  let text = scaleLabelsText(labels);
+  if (!text) return '';
+  return `<button class="scale-row-chip scale-context-badge" data-a="scale-context-open" data-reading="${esc(reading.id)}">${esc(text)}</button>`;
+}
+
+function saveScaleLabelEdit()
+{
+  let edit = g_scale_label_edit;
+  if (edit?.date != g_view_date) return;
+  saveScaleLabels(edit.readings, scaleRecordsForDate(g_view_date), edit);
+  g_scale_label_edit = null;
   render();
   save();
 }
@@ -10133,16 +10209,10 @@ function renderScaleReadingEdit(show_raw = true)
       ${show_raw ? `<span>Raw <span class="body-weight-muted">${fmt2(reading.raw_weight_kg)} kg</span></span>` : ''}
       <output id="scale-edit-preview" class="body-weight">${esc(scaleEditPreviewText(reading))}</output>
     </div>
-    ${draft.group_id ? '' : `<label class="scale-edit-toggle"><input type="checkbox" data-scale-edit="reference"${draft.reference ? ' checked' : ''}> ${scaleReferenceKey(reading) == 'reference' ? 'Reference' : 'Impedance reference'}</label>`}
     <div class="scale-edit-clothing">
       <label class="scale-edit-toggle"><input type="checkbox" data-scale-edit="clothing"${draft.clothing_enabled ? ' checked' : ''}> Clothing correction</label>
       <span class="unitinput"><input type="text" inputmode="numeric" class="body-weight" aria-label="Clothing correction in grams" data-scale-edit="grams" value="${esc(draft.clothing_raw)}"${draft.clothing_enabled ? '' : ' disabled'}><span class="unitghost body-weight-muted">g</span></span>
     </div>`;
-  if (reading.source == 'bluetooth')
-  {
-    let group = draft.group_id && selectableScaleReadings(scaleRecordsForDate(g_view_date)).find(group => group.id == draft.group_id);
-    h += renderScaleContextSelect(draft.labels, group ? group.reading_count : 0);
-  }
   if (reading.source == 'bluetooth' && !draft.group_id)
   {
     // Groups first, then the other single readings of the same scale, which form a new group with this one.
@@ -10273,7 +10343,7 @@ function evacuationDraftValues(readings, records)
   let reference = scaleReference(records);
   let before = evacuationReading('before', readings);
   let after = evacuationReading('after', readings);
-  if (!reference) return {error:'Flag the morning reference in a weigh-in’s Edit controls.'};
+  if (!reference) return {error:'Choose Set weight reference on the morning weigh-in.'};
   if (!before || !after) return {error:'Choose Before and After in the event log.'};
   let gap = scaleClockSeconds(after) - scaleClockSeconds(before, true);
   if (gap < 0 || gap > 900) return {error:'Choose a Before and After pair within 15 minutes.'};
@@ -10516,8 +10586,6 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   let weight = renderScaleWeight(correctedScaleGrams(reading, records), is_reference && key == 'reference', records);
   let water = cs10eBodyWater(reading, records);
   let label = reading.source == 'checkpoint' ? massEventLabel(event.event_type) : reading.source == 'bluetooth' ? (reading.scale == 'cs10e' ? 'CS10E' : 'Bluetooth') : 'Manual weigh-in';
-  let context = reading.source == 'bluetooth' ? scaleLabelsText(scaleReadingLabels(reading, records)) : '';
-  if (context) label += ' · ' + context;
   let details = '';
   if (info?.net_bracket_mass_kg != null) details = 'Net bracket ' + formatMassKg(info.net_bracket_mass_kg, true);
   else if (info?.anchor_reset) details = 'new anchor';
@@ -10526,15 +10594,15 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   if (mass_out) details += (details ? ' · ' : '') + mass_out;
   let h = `<div class="mass-event scale-log-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(reading.id)}">
     <div class="mass-event-time">${esc(massEventTimeText(event) || '—')}
-      <button class="editbtn mass-event-editbtn" data-a="scale-reading-edit" data-reading="${esc(reading.id)}" aria-label="Edit weigh-in">✎</button>
+      ${renderScaleContextMenu(reading)}
     </div>
     <div class="mass-event-main">
       <div class="mass-event-title">${water ? renderCs10eWater(water) : weight + renderScaleImpedance(impedance)}</div>
       <div class="mass-event-detail">${esc(label)}
-        ${is_reference ? ` · <span class="scale-reference-marker">${scaleReferenceText(key)}</span>` : ''}
         ${clothing && !water ? ` · <span class="body-weight-muted">−${esc(clothing)} g</span>` : ''}${details ? ' · ' + esc(details) : ''}
         ${linked?.source == 'bluetooth_average' ? ' · linked mean of ' + esc(linked.reading_count) : ''}${water ? ' · ' + cs10eOutsideCellsText(water) : ''}${renderCs10eContactProblems(cs10eContactProblems(reading))}
       </div>
+      <div class="scale-row-actions">${renderScaleContextBadge(reading, scaleReadingLabels(reading, records))}${renderScaleReferenceActions(reading, reference, is_reference)}</div>
       ${event.note ? `<div class="mass-event-detail">${esc(event.note)}</div>` : ''}${water ? renderCs10eSegments(reading) : ''}`;
   if (regroup_id)
     h += `<button class="smallbtn" data-a="scale-group-join" data-group="${esc(regroup_id)}">Group readings</button>`;
@@ -10559,7 +10627,7 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
       </div>
     </div></div>`;
   }
-  return h + '</div>';
+  return h + renderScaleLabelEditor(reading) + '</div>';
 }
 
 function renderRawScaleReading(reading, records = null)
@@ -10629,29 +10697,29 @@ function renderScaleGroupRow(event, group, records, roles, info)
   let open = previous?.open || group.members.some(member => member.reading.id == edit_id);
   let mean_impedance = group.impedance_ohms != null ? fmt1(group.impedance_ohms) : null;
   let key = scaleReferenceKey(group);
-  let reference_text = scaleReferenceText(key);
-  let is_reference = scaleReference(records, key)?.id == group.id;
+  let reference = scaleReference(records, key);
+  let is_reference = reference?.id == group.id;
   let weight = renderScaleWeight(group.corrected_grams, is_reference && key == 'reference', records);
   let water = cs10eBodyWater(group, records);
   let split = records['split:' + group.group_id];
   let impedance_count = group.impedance_count && group.impedance_count != group.reading_count ?
     ' · ' + group.impedance_count + ' with impedance' : '';
   let compared = group.members.filter(member => member.included).map(member => member.reading);
-  let context = scaleLabelsText(scaleGroupLabels(compared, records));
+  let labels = scaleGroupLabels(compared, records);
+  let context = scaleLabelsText(labels);
   let details = [];
-  if (context) details.push(esc(context));
-  if (is_reference) details.push(`<span class="scale-reference-marker">${reference_text}</span>`);
   if (massOutText(info)) details.push(esc(massOutText(info)));
   if (water) details.push(cs10eOutsideCellsText(water));
   let flagged = compared.filter(reading => cs10eContactProblems(reading, compared).length).length;
   if (flagged) details.push(`<span class="scale-contact-warning">⚠ ${flagged} ${flagged == 1 ? 'reading' : 'readings'} to check</span>`);
   let h = `<div class="mass-event scale-log-row scale-group-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(group.id)}">
     <div class="mass-event-time">${esc(massEventTimeText(event))}
-      <button class="editbtn mass-event-editbtn" data-a="scale-group-edit" data-group="${esc(group.group_id)}" aria-label="Edit group">✎</button>
+      ${renderScaleContextMenu(group)}
     </div>
     <div class="mass-event-main">
       <div class="mass-event-title">${water ? renderCs10eWater(water, cs10eWaterError(group.readings, records)) : weight + renderScaleImpedance(mean_impedance)}</div>
       ${details.length ? `<div class="mass-event-detail">${details.join(' · ')}</div>` : ''}
+      <div class="scale-row-actions">${renderScaleContextBadge(group, labels)}${renderScaleReferenceActions(group, reference, is_reference)}</div>
       ${renderEvacuationPicks(group, roles)}
       <details class="scale-group-details" id="scale-group:${esc(group.group_id)}"${open ? ' open' : ''}>
         <summary class="mass-event-detail">Mean of ${group.reading_count} ${group.scale == 'cs10e' ? 'CS10E ' : ''}readings${impedance_count}</summary>`;
@@ -10683,18 +10751,11 @@ function renderScaleGroupRow(event, group, records, roles, info)
       </div>`;
     }
   }
-  return h + `<button class="smallbtn" data-a="scale-mean-reference" data-reading="${esc(group.id)}">${(is_reference ? 'Clear ' : 'Set as ') + reference_text}</button>
-      <button class="smallbtn" data-a="${split ? 'scale-group-join' : 'scale-group-split'}" data-group="${esc(group.group_id)}">${split ? 'Group readings' : 'Split group'}</button>
+  return h + `<button class="smallbtn" data-a="${split ? 'scale-group-join' : 'scale-group-split'}" data-group="${esc(group.group_id)}">${split ? 'Group readings' : 'Split group'}</button>
       </details>
       ${water ? renderCs10eSegments(group) : ''}
     </div>
-    ${g_scale_group_edit?.date == g_view_date && g_scale_group_edit.group_id == group.group_id ?
-      `<div class="scale-log-editor"><div class="scale-edit-card"><div class="scale-row-edit">${renderScaleContextSelect(g_scale_group_edit.labels, compared.length, 'data-scale-group-edit')}</div>
-        <div class="mass-event-edit">
-          <button class="smallbtn" data-a="scale-group-save">Save</button>
-          <button class="smallbtn" data-a="mass-event-cancel">Cancel</button>
-        </div>
-      </div></div>` : ''}
+    ${renderScaleLabelEditor(group)}
   </div>`;
 }
 
@@ -12856,9 +12917,6 @@ document.addEventListener('change', function(ev)
     let draft = g_scale_edit_draft;
     switch (target.dataset.scaleEdit)
     {
-      case 'reference':
-        draft.reference = target.checked;
-        break;
       case 'clothing':
         draft.clothing_enabled = target.checked;
         document.querySelector('[data-scale-edit="grams"]').disabled = !target.checked;
@@ -12866,10 +12924,6 @@ document.addEventListener('change', function(ev)
         break;
       case 'group':
         draft.add_to_group = target.value;
-        break;
-      case 'context':
-      case 'workout_area':
-        changeScaleLabelEdit(target, draft, target.dataset.scaleEdit);
         break;
       case 'link':
         let records = scaleRecordsForDate(g_view_date);
@@ -12880,9 +12934,24 @@ document.addEventListener('change', function(ev)
     return;
   }
 
-  if (target.dataset.scaleGroupEdit && g_scale_group_edit?.date == g_view_date)
+  if (target.hasAttribute('data-scale-context') && g_scale_label_edit?.date == g_view_date)
   {
-    changeScaleLabelEdit(target, g_scale_group_edit, target.dataset.scaleGroupEdit);
+    let edit = g_scale_label_edit;
+    edit.labels.context = target.value;
+    let movements = target.closest('.scale-row-edit').querySelector('[data-workout-movements]');
+    movements.hidden = !workoutScaleContext(target.value);
+    if (target.value == 'post_workout' && !edit.labels.workout_movements)
+    {
+      edit.labels.workout_movements = priorWorkoutMovements(edit.reading, scaleRecordsForDate(g_view_date));
+      movements.innerHTML = renderWorkoutMovements(edit.labels);
+    }
+    return;
+  }
+
+  if (target.hasAttribute('data-workout-movement') && g_scale_label_edit?.date == g_view_date)
+  {
+    let checked = target.closest('[data-workout-movements]').querySelectorAll('input:checked');
+    g_scale_label_edit.labels.workout_movements = Array.from(checked, input => input.value).join('|');
     return;
   }
 
@@ -13457,13 +13526,25 @@ document.addEventListener('click', function(ev)
       openScaleReadingEdit(target.dataset.reading);
       return;
 
-    case 'scale-group-edit':
-      openScaleGroupEdit(target.dataset.group);
+    case 'scale-context-open':
+      if (g_scale_label_edit?.date == g_view_date && g_scale_label_edit.reading.id == target.dataset.reading)
+        cancelMassEventEdit();
+      else openScaleLabelEdit(target.dataset.reading);
       return;
 
-    case 'scale-group-save':
-      saveScaleGroupEdit();
+    case 'scale-context-save':
+      saveScaleLabelEdit();
       return;
+
+    case 'scale-workout-preset':
+    {
+      if (g_scale_label_edit?.date != g_view_date) return;
+      g_scale_label_edit.labels.workout_movements = target.dataset.movements;
+      let selected = target.dataset.movements.split('|');
+      for (let input of target.closest('[data-workout-movements]').querySelectorAll('[data-workout-movement]'))
+        input.checked = selected.includes(input.value);
+      return;
+    }
 
     case 'scale-reading-save':
       if (!validScaleEdit()) return;
@@ -13486,16 +13567,25 @@ document.addEventListener('click', function(ev)
       return;
     }
 
-    case 'scale-mean-reference':
-      let scale_records = scaleRecordsForDate(g_view_date);
-      let mean = selectableScaleReadings(scale_records).find(reading => reading.id == target.dataset.reading);
-      if (!mean) return;
-      let reference_key = scaleReferenceKey(mean);
-      let reference = scaleReference(scale_records, reference_key)?.id == mean.id ? null : scaleReadingSnapshot(mean);
-      appendScaleRecord(g_view_date, reference_key, reference);
+    case 'scale-reference-options':
+      g_scale_reference_picker = scaleReferencePickerIsOpen(target.dataset.reference) ? null : {date:g_view_date, key:target.dataset.reference};
+      render();
+      return;
+
+    case 'scale-reference-set':
+    {
+      let key = target.dataset.reference;
+      let id = target.dataset.reading;
+      let records = scaleRecordsForDate(g_view_date);
+      if (scaleReference(records, key) && !scaleReferencePickerIsOpen(key)) return;
+      let reading = id ? selectableScaleReadings(records).find(reading => reading.id == id) : null;
+      if (id && (!reading || scaleReferenceKey(reading) != key)) return;
+      appendScaleRecord(g_view_date, key, reading ? scaleReadingSnapshot(reading) : null);
+      g_scale_reference_picker = null;
       render();
       save();
       return;
+    }
 
     case 'scale-group-create':
     {

@@ -59,10 +59,12 @@ def main(chrome):
       summary.querySelector('summary').click();
       render();
       document.getElementById('mass-summary-details').open;''')
-    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
-      let reference = document.querySelector('[data-scale-edit="reference"]');
-      reference.click();
-      document.querySelector('[data-a="scale-reading-save"]').click();
+    assert evaluate(browser, session, '''window.editScaleRow = function editScaleRow(selector)
+      {
+        document.querySelector(selector + ' [data-a="scale-context-open"]').click();
+        document.querySelector(selector + ' > .scale-log-editor [data-a="scale-reading-edit"]').click();
+      };
+      document.querySelector('[data-a="scale-reference-set"]').click();
       let marked = document.querySelector('.scale-reference');
       document.querySelectorAll('.scale-reference-marker').length == 1 &&
       getComputedStyle(marked.querySelector('.mass-event-title .body-weight')).color ==
@@ -71,7 +73,7 @@ def main(chrome):
         id:'linked-checkpoint', timestamp:g_view_date + 'T14:01', event_type:'checkpoint_weight', body_mass_kg:79
       });
       render();
-      document.querySelector('[data-a="scale-reading-edit"][data-reading="checkpoint:linked-checkpoint"]').click();
+      editScaleRow('.scale-log-row[data-reading="checkpoint:linked-checkpoint"]');
       let link = document.querySelector('[data-scale-edit="link"]');
       link.selectedIndex = 1;
       link.dispatchEvent(new Event('change', {bubbles:true}));
@@ -92,7 +94,7 @@ def main(chrome):
     assert rows[1]['checkpoint_id'] == ''
     assert rows[2]['checkpoint_id'] == rows[1]['linked_checkpoint_id']
     assert rows[2]['impedance_ohms'] == '' and rows[3]['impedance_ohms'] == ''
-    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
+    assert evaluate(browser, session, '''editScaleRow('.scale-reference');
       let grams = document.querySelector('[data-scale-edit="grams"]');
       grams.value = '225';
       grams.dispatchEvent(new Event('input', {bubbles:true}));
@@ -100,7 +102,7 @@ def main(chrome):
           || !document.querySelector('.scale-adjusted-reference').textContent.includes('77.75 kg')) throw Error('unsaved clothing preview');
       document.querySelector('[data-a="scale-reading-save"]').click();
       document.querySelector('.scale-adjusted-reference').textContent.includes(fmt2(77.675) + ' kg');''')
-    assert evaluate(browser, session, '''document.querySelector('[data-a="scale-reading-edit"]').click();
+    assert evaluate(browser, session, '''editScaleRow('.scale-reference');
       document.querySelector('[data-scale-edit="clothing"]').click();
       if (document.getElementById('scale-edit-preview').textContent != 'Corrected 78.25 kg') throw Error('toggle preview');
       document.querySelector('[data-a="scale-reading-save"]').click();
@@ -192,8 +194,7 @@ def main(chrome):
       !groups[0].textContent.includes('Mass out') && groups[1].textContent.includes('Mass out 635 g') &&
         row.cells[4].textContent == '635 g' &&
         !rawMassEventsForDate(g_view_date).some(isMassCheckpoint);''')
-    assert evaluate(browser, session, '''document.querySelector('.scale-group-row summary').click();
-      document.querySelector('[data-a="scale-mean-reference"]').click();
+    assert evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reference-set"]').click();
       let ref = scaleReference(scaleRecordsForDate(g_view_date));
       ref.source == 'bluetooth_average' && ref.readings.length == 2 && ref.impedance_ohms == 525;''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();
@@ -209,7 +210,7 @@ def main(chrome):
       });
       g_admin_mode = false;
       render();
-      document.querySelector('[data-a="scale-reading-edit"][data-reading="checkpoint:mean-checkpoint"]').click();
+      editScaleRow('.scale-log-row[data-reading="checkpoint:mean-checkpoint"]');
       let mean_choice = document.querySelector('[data-scale-edit="link"] option[value^="mean:"]');
       if (!mean_choice || !mean_choice.textContent.includes('mean of 2')) throw Error('mean absent from checkpoint link choices');
       let menu = mean_choice.parentElement;
@@ -323,7 +324,9 @@ def main(chrome):
     waitFor(browser, session, 'document.querySelector(".scale-group-row") && document.querySelectorAll(".scale-log-row").length == 2')
     rows = [row for row in exportRows(connection) if row['date'] == '2026-12-06']
     assert [row['reading_count'] for row in rows] == ['3', '1']
-    assert evaluate(browser, session, '''document.querySelector('.scale-log-row:not(.scale-group-row) [data-a="scale-reading-edit"]').click();
+    assert evaluate(browser, session, '''let row = '.scale-log-row:not(.scale-group-row)';
+      document.querySelector(row + ' [data-a="scale-context-open"]').click();
+      document.querySelector(row + ' > .scale-log-editor [data-a="scale-reading-edit"]').click();
       let select = document.querySelector('[data-scale-edit="group"]');
       select.selectedIndex = 1;
       select.dispatchEvent(new Event('change', {bubbles:true}));

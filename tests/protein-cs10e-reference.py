@@ -71,25 +71,34 @@ def main(chrome):
       document.querySelector('[data-tab="mass"]').click();''')
     waitFor(browser, session, 'document.querySelector(".scale-group-row") && document.querySelectorAll("#mass-event-log .scale-log-row").length == 3')
     # The CS10E mean gets the impedance reference; the Etekcity reading keeps the weight reference.
-    assert evaluate(browser, session, '''let button = document.querySelector('.scale-group-row [data-a="scale-mean-reference"]');
-      if (button.textContent != 'Set as impedance reference') throw Error('CS10E mean offers ' + button.textContent);
+    assert evaluate(browser, session, '''window.editScaleRow = function editScaleRow(selector)
+      {
+        document.querySelector(selector + ' [data-a="scale-context-open"]').click();
+        document.querySelector(selector + ' > .scale-log-editor [data-a="scale-reading-edit"]').click();
+      };
+      window.clearScaleReference = function clearScaleReference(key)
+      {
+        document.querySelector('[data-a="scale-reference-options"][data-reference="' + key + '"]').click();
+        document.querySelector('[data-a="scale-reference-set"][data-reference="' + key + '"]:not([data-reading])').click();
+      };
+      let button = document.querySelector('.scale-group-row [data-a="scale-reference-set"]');
+      if (button.textContent != 'Set impedance reference') throw Error('CS10E mean offers ' + button.textContent);
       button.click();
-      document.querySelector('[data-a="scale-reading-edit"][data-reading^="bluetooth:"]').click();
-      let label = document.querySelector('[data-scale-edit="reference"]').parentElement.textContent.trim();
-      if (label != 'Reference') throw Error('Etekcity reading offers ' + label);
-      document.querySelector('[data-scale-edit="reference"]').click();
-      document.querySelector('[data-a="scale-reading-save"]').click();
+      document.querySelector('[data-a="scale-reference-set"][data-reference="reference"]').click();
       let records = scaleRecordsForDate(g_view_date);
       let markers = Array.from(document.querySelectorAll('.scale-reference-marker'), marker => marker.textContent).sort();
       scaleReference(records).id.startsWith('bluetooth:') && records.impedance_reference.id.startsWith('mean:cs10e:') &&
-        markers.join() == 'impedance reference,reference' &&
+        markers.join() == 'Impedance reference,Weight reference' &&
         !document.querySelector('.scale-group-row .scale-reference-adjusted');''')
-    single_edit = '.scale-log-row:not(.scale-group-row) [data-a="scale-reading-edit"][data-reading^="cs10e:"]'
-    assert evaluate(browser, session, f'''document.querySelector('{single_edit}').click();
-      let cs10e_label = document.querySelector('[data-scale-edit="reference"]').parentElement.textContent.trim();
-      g_scale_edit_draft = null;
-      render();
-      cs10e_label == 'Impedance reference';''')
+    single_row = '.scale-log-row:not(.scale-group-row)[data-reading^="cs10e:"]'
+    assert evaluate(browser, session, f'''let badge = '[data-a="scale-reference-options"][data-reference="impedance_reference"]';
+      let candidate = '{single_row} [data-a="scale-reference-set"]';
+      let hidden = !document.querySelector(candidate);
+      document.querySelector(badge).click();
+      let revealed = document.querySelector(candidate).textContent == 'Set impedance reference' &&
+        !document.querySelector('[data-a="scale-reference-set"][data-reference="reference"]');
+      document.querySelector(badge).click();
+      hidden && revealed && !document.querySelector(candidate);''')
     # CS10E rows show body water from the segments and the Etekcity weight, not the CS10E's own weight.
     weight = (78000 - evaluate(browser, session, 'SCALE_CLOTHING_GRAMS'))/1000
     whole_100 = (262 + 262)/2 + 22.3 + (235 + 234)/2
@@ -104,7 +113,8 @@ def main(chrome):
     })()'''
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-log-row:not(.scale-group-row)[data-reading^=\"cs10e:\"]'"))
     assert title == f'≈{total:.1f} L water', title
-    assert detail == f'CS10E · Pre-workout · {round(100*extracellular/total)}% outside cells', detail
+    assert detail == f'CS10E · {round(100*extracellular/total)}% outside cells', detail
+    assert evaluate(browser, session, f'''document.querySelector('{single_row} .scale-context-badge').textContent''') == 'Pre-workout'
     # A group's body water shows the standard error of its mean; for two readings that is half their gap.
     group_title, _, _ = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
     assert group_title == f'≈{total:.1f} ± 0.0 L water', group_title
@@ -127,7 +137,7 @@ def main(chrome):
                         'Trunk|26.5|22.3|–', 'L leg|270|235|–', 'R leg|269|234|–'], segments
     # A single reading joins any group, even the reference one, and the reference follows the group.
     join = f'''(() => {{
-      document.querySelector('{single_edit}').click();
+      editScaleRow('{single_row}');
       let group_select = document.querySelector('[data-scale-edit="group"]');
       group_select.selectedIndex = 1;
       group_select.dispatchEvent(new Event('change', {{bubbles:true}}));
@@ -135,7 +145,7 @@ def main(chrome):
       let joined = scaleRecordsForDate(g_view_date).impedance_reference;
       return joined.reading_count == 3 && joined.timestamp == '2026-12-06T07:05:00-06:00' &&
         document.querySelector('.scale-group-row summary').textContent == 'Mean of 3 CS10E readings' &&
-        !document.querySelector('{single_edit}');
+        !document.querySelector('{single_row}');
     }})()'''
     assert evaluate(browser, session, join)
     # Grouped readings stay grouped: their edit card has no reference or group choice.
@@ -150,8 +160,8 @@ def main(chrome):
       shrunk.reading_count == 2 && document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)';''')
     # Bringing it back as the reference, then grouping it, hands the reference to the group.
     assert evaluate(browser, session, '''document.querySelector('#scale-ignored-readings [data-a="scale-reading-include"]').click();
-      document.querySelector('.scale-log-row:not(.scale-group-row) [data-a="scale-reading-edit"]').click();
-      document.querySelector('[data-scale-edit="reference"]').click();
+      document.querySelector('[data-a="scale-reference-options"][data-reference="impedance_reference"]').click();
+      document.querySelector('.scale-log-row:not(.scale-group-row) [data-a="scale-reference-set"][data-reference="impedance_reference"]').click();
       true;''')
     assert evaluate(browser, session, join)
     # CS10E weights stay out of the evacuation adjustment and the mass ledger.
@@ -171,7 +181,7 @@ def main(chrome):
       render();
     })()''')
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
-    assert title.startswith('≈') and 'impedance reference · ' in detail
+    assert title.startswith('≈') and 'outside cells' in detail
     assert [row.split('|')[3] for row in segments[1:]] == ['+1.0%', '0.0%', '–', '−1.0%', '0.0%'], segments
     # Poor contact is flagged, not dropped: zeros, left/right pairs over 30% apart, segments over 30% off the group's median.
     assert evaluate(browser, session, '''(() => {
@@ -204,11 +214,11 @@ def main(chrome):
     assert weigh_ins[1]['reading_count'] == '3'
     # Readings split from a group can be grouped again by picking another single reading.
     assert evaluate(browser, session, '''(() => {
-      document.querySelector('.scale-group-row [data-a="scale-mean-reference"]').click();
+      clearScaleReference('impedance_reference');
       document.querySelector('.scale-group-row [data-a="scale-group-split"]').click();
       let singles = () => Array.from(document.querySelectorAll('.scale-log-row:not(.scale-group-row)[data-reading^="cs10e:"]'), row => row.dataset.reading);
       let split = singles().length == 3 && !document.querySelector('.scale-group-row');
-      document.querySelector('[data-a="scale-reading-edit"][data-reading^="cs10e:1796563800:"]').click();
+      editScaleRow('.scale-log-row[data-reading^="cs10e:1796563800:"]');
       let group_select = document.querySelector('[data-scale-edit="group"]');
       let labels = Array.from(group_select.options, option => option.textContent);
       group_select.value = 'cs10e:1796562300:77.900:';
@@ -218,69 +228,79 @@ def main(chrome):
         document.querySelector('.scale-group-row summary').textContent == 'Mean of 2 CS10E readings' &&
         singles().join() == 'cs10e:1796562340:77.900:';
     })()''')
-    # Context labels: the logger's shows until one is picked on the site; a grouped reading's card labels
-    # the whole group, and None clears a mixed group.
+    # Context badges open the same editor on single readings and automatic or manual means.
     single_row = '.scale-log-row:not(.scale-group-row)[data-reading^="cs10e:1796562340:"]'
     labels = evaluate(browser, session, f'''(() => {{
-      function selectValue(selector, value)
+      function openContext(row)
       {{
-        let select = document.querySelector(selector);
+        document.querySelector(row + ' [data-a="scale-context-open"]').click();
+      }}
+      function selectContext(value)
+      {{
+        let select = document.querySelector('[data-scale-context]');
         select.value = value;
         select.dispatchEvent(new Event('change', {{bubbles:true}}));
       }}
-      let logged = document.querySelector('{single_row} .mass-event-detail').textContent.trim().startsWith('CS10E · Test');
-      let group_edit = '.scale-group-row [data-a="scale-group-edit"]';
-      document.querySelector(group_edit).click();
-      let select = document.querySelector('[data-scale-group-edit="context"]');
-      let group_card = select.parentElement.textContent.startsWith('Context of all 2 readings') && select.value == 'mixed' &&
-        select.options[select.selectedIndex].textContent == 'Mixed' && document.querySelector('[data-workout-area]').hidden;
-      selectValue('[data-scale-group-edit="context"]', '');
-      document.querySelector('[data-a="scale-group-save"]').click();
-      document.querySelector(group_edit).click();
-      let cleared = document.querySelector('[data-scale-group-edit="context"]').value == '';
-      selectValue('[data-scale-group-edit="context"]', 'post_workout');
-      let area_visible = !document.querySelector('[data-workout-area]').hidden;
-      selectValue('[data-scale-group-edit="workout_area"]', 'lower_body');
-      document.querySelector('[data-a="scale-group-save"]').click();
-      // A member's card shows the group's label and would change it for the whole group.
-      document.querySelector('.scale-group-row [data-a="scale-reading-edit"][data-reading^="cs10e:1796562300:"]').click();
-      let member_card = document.querySelector('[data-scale-edit="context"]').value == 'post_workout' &&
-        document.querySelector('[data-scale-edit="workout_area"]').value == 'lower_body';
-      document.querySelector('[data-a="mass-event-cancel"]').click();
-      document.querySelector('{single_row} [data-a="scale-reading-edit"]').click();
-      select = document.querySelector('[data-scale-edit="context"]');
-      let single_card = select.parentElement.textContent.trim().startsWith('Context') && select.value == 'test' &&
-        document.querySelector('[data-workout-area]').hidden;
-      selectValue('[data-scale-edit="context"]', 'pre_workout');
-      selectValue('[data-scale-edit="workout_area"]', 'upper_body');
-      document.querySelector('[data-a="scale-reading-save"]').click();
-      return {{logged, group_card, cleared, area_visible, member_card, single_card,
-        group_label:document.querySelector('.scale-group-row .mass-event-detail').textContent.startsWith('Post-workout · Lower body'),
-        single_label:document.querySelector('{single_row} .mass-event-detail').textContent.startsWith('CS10E · Pre-workout · Upper body')}};
+      function saveContext()
+      {{
+        document.querySelector('[data-a="scale-context-save"]').click();
+      }}
+      let weight = '.scale-log-row[data-reading^="bluetooth:"]';
+      let quiet = !document.querySelector(weight + ' .scale-context-badge');
+      openContext(weight);
+      selectContext('pre_workout');
+      document.querySelector('[data-movements="ppu|flr"]').click();
+      saveContext();
+
+      let logged = document.querySelector('{single_row} .scale-context-badge').textContent == 'Test';
+      openContext('.scale-group-row');
+      let select = document.querySelector('[data-scale-context]');
+      let group_card = select.parentElement.textContent.startsWith('Context of all 2 readings') &&
+        select.value == 'mixed' && document.querySelector('[data-workout-movements]').hidden;
+      selectContext('');
+      saveContext();
+      openContext('.scale-group-row');
+      let cleared = document.querySelector('[data-scale-context]').value == '';
+      selectContext('post_workout');
+      let suggested = Array.from(document.querySelectorAll('[data-workout-movement]:checked'), input => input.value).join('|') == 'ppu|flr';
+      document.querySelector('[data-movements="legs"]').click();
+      saveContext();
+
+      document.querySelector('{single_row} .scale-context-badge').click();
+      let single_card = document.querySelector('[data-scale-context]').value == 'test' &&
+        document.querySelector('[data-workout-movements]').hidden;
+      selectContext('pre_workout');
+      document.querySelector('[data-movements="ppu|flr"]').click();
+      document.querySelector('[data-workout-movement][value="flr"]').click();
+      saveContext();
+      return {{quiet, logged, group_card, cleared, suggested, single_card,
+        group_label:document.querySelector('.scale-group-row .scale-context-badge').textContent == 'Post-workout · Legs',
+        single_label:document.querySelector('{single_row} .scale-context-badge').textContent == 'Pre-workout · PPU'}};
     }})()''')
     assert labels and all(labels.values()), labels
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
-    evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-mean-reference"]').click();''')
+    evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reference-set"]').click();''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
-    assert [(row['daily_reference'], row['context'], row['workout_area']) for row in rows] == [
-        ('1', 'post_workout', 'lower_body'), ('0', 'pre_workout', 'upper_body'), ('1', 'post_workout', 'lower_body')
+    assert [(row['daily_reference'], row['context'], row['workout_area'], row['workout_movements']) for row in rows] == [
+        ('1', 'post_workout', 'lower_body', 'legs'), ('0', 'pre_workout', 'upper_body', 'ppu'),
+        ('1', 'post_workout', 'lower_body', 'legs')
     ], rows
-    # Etekcity readings take the same labels; the weigh-ins export carries them, means included.
     assert evaluate(browser, session, '''(() => {
-      document.querySelector('[data-a="scale-reading-edit"][data-reading^="bluetooth:"]').click();
-      let select = document.querySelector('[data-scale-edit="context"]');
+      let row = '.scale-log-row[data-reading^="bluetooth:"]';
+      document.querySelector(row + ' .scale-context-badge').click();
+      let select = document.querySelector('[data-scale-context]');
       select.value = 'night_reference';
       select.dispatchEvent(new Event('change', {bubbles:true}));
-      let area_hidden = document.querySelector('[data-workout-area]').hidden;
-      document.querySelector('[data-a="scale-reading-save"]').click();
-      return area_hidden && document.querySelector('.scale-log-row[data-reading^="bluetooth:"] .mass-event-detail').textContent.includes('Night reference');
+      let movements_hidden = document.querySelector('[data-workout-movements]').hidden;
+      document.querySelector('[data-a="scale-context-save"]').click();
+      return movements_hidden && document.querySelector(row + ' .scale-context-badge').textContent == 'Before bed';
     })()''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
-    assert [(row['scale'], row['source'], row['context'], row['workout_area']) for row in weigh_ins] == [
-        ('etekcity', 'bluetooth', 'night_reference', ''), ('cs10e', 'bluetooth_average', 'post_workout', 'lower_body'),
-        ('cs10e', 'bluetooth', 'pre_workout', 'upper_body')], weigh_ins
+    assert [(row['scale'], row['source'], row['context'], row['workout_area'], row['workout_movements']) for row in weigh_ins] == [
+        ('etekcity', 'bluetooth', 'night_reference', '', ''), ('cs10e', 'bluetooth_average', 'post_workout', 'lower_body', 'legs'),
+        ('cs10e', 'bluetooth', 'pre_workout', 'upper_body', 'ppu')], weigh_ins
 
     # The open hydration tab picks up a new weigh-in by polling; unchanged polls answer 304.
     connection.request('GET', '/api/protein-weigh-ins')
