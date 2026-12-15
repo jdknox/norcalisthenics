@@ -839,6 +839,9 @@ let g_barcode_scan_stream = null;
 let g_barcode_scan_pending = false;
 let g_barcode_scan_timer = null;
 let g_barcode_scan_generation = 0;
+let g_nfc_test_value = '';
+let g_nfc_test_status = '';
+let g_nfc_test_scan = null;
 let g_fetch_status = {};        /* item_key -> transient status text, not persisted */
 let g_fetch_pending = {};       /* item_key -> true while awaiting in-page overwrite confirmation */
 let g_fetch_context = {};       /* item_key -> which rendered context ('standalone' or a group key) triggered the fetch */
@@ -10770,8 +10773,8 @@ function renderMassSection()
 }
 
 /*
-  The browser's camera and barcode APIs needlessly force Promise-based code.
-  This scanner is the approved exception; keep it isolated here.
+  The camera, barcode, and Web NFC scanners use approved Promise-based APIs.
+  Keep the API calls and Promise handlers isolated here.
 */
 function updateBarcodeScanButton()
 {
@@ -10902,6 +10905,66 @@ function startBarcodeScan(context)
     updateBarcodeScanButton();
   });
 }
+function setNfcTestStatus(message)
+{
+  g_nfc_test_status = message;
+  let status = document.getElementById('nfc-test-status');
+  if (!status) return;
+
+  status.textContent = message;
+  document.getElementById('nfc-test-value').value = g_nfc_test_value;
+  document.getElementById('nfc-test-toggle').textContent = g_nfc_test_scan ? 'Stop NFC scan' : 'Scan NFC tag';
+}
+
+function stopNfcTest(message)
+{
+  let scan = g_nfc_test_scan;
+  if (!scan) return;
+
+  g_nfc_test_scan = null;
+  scan.abort();
+  setNfcTestStatus(message);
+}
+
+function startNfcTest()
+{
+  if (!g_admin_mode || g_nfc_test_scan) return;
+
+  g_nfc_test_value = '';
+  if (!window.isSecureContext)
+  {
+    setNfcTestStatus('Open this site over HTTPS to scan NFC tags.');
+    return;
+  }
+  if (!window.NDEFReader)
+  {
+    setNfcTestStatus('Web NFC is unavailable here. Try Chrome on an NFC-capable Android phone.');
+    return;
+  }
+
+  let reader = new window.NDEFReader();
+  let scan = new AbortController();
+  g_nfc_test_scan = scan;
+  setNfcTestStatus('Requesting NFC access…');
+  reader.addEventListener('reading', function receiveNfcTag(event)
+  {
+    g_nfc_test_value = event.serialNumber || '';
+    stopNfcTest(g_nfc_test_value ? 'NFC tag read.' : 'Tag read, but the browser did not provide an ID.');
+  }, {signal:scan.signal});
+  reader.addEventListener('readingerror', function nfcReadFailed()
+  {
+    setNfcTestStatus('Could not read that tag. Try an NDEF-formatted tag.');
+  }, {signal:scan.signal});
+  reader.scan({signal:scan.signal}).then(function nfcScanReady()
+  {
+    if (g_nfc_test_scan != scan) return;
+    setNfcTestStatus('Hold an NFC tag near your phone.');
+  }, function nfcScanFailed(error)
+  {
+    if (g_nfc_test_scan != scan) return;
+    stopNfcTest('NFC scan unavailable: ' + error.message);
+  });
+}
 /*
   END PROMISE CRAP
 */
@@ -10910,6 +10973,7 @@ function render(preserve_pantry_position = false)
 {
   if (g_barcode_scan_stream || g_barcode_scan_pending) setBarcodeScanStatus('Camera stopped.');
   stopBarcodeScan();
+  if (!g_admin_mode) stopNfcTest('NFC scan stopped.');
   updateAutomaticProteinTarget();
   let app = document.getElementById('app');
   let pantry_top = preserve_pantry_position ? document.querySelector('.pantrytable').getBoundingClientRect().top : 0;
@@ -10942,6 +11006,12 @@ function render(preserve_pantry_position = false)
     <button type="button" class="smallbtn" data-a="barcode-test-stop">Stop camera</button>
     <span id="barcode-test-status" class="hint" role="status">${esc(g_barcode_test_status)}</span>
     <video id="barcode-test-video" hidden autoplay muted playsinline style="width:100%;max-width:360px"></video>
+  </div>
+  <div class="addform">
+    <div class="mass-section-head">NFC tag test</div>
+    <input id="nfc-test-value" type="text" aria-label="NFC tag ID" placeholder="NFC tag ID" value="${esc(g_nfc_test_value)}" readonly>
+    <button id="nfc-test-toggle" type="button" class="smallbtn" data-a="nfc-test-toggle">${g_nfc_test_scan ? 'Stop NFC scan' : 'Scan NFC tag'}</button>
+    <span id="nfc-test-status" class="hint" role="status">${esc(g_nfc_test_status)}</span>
   </div>`;
 
   if (g_active_tab != 'mass') h += renderTargetRow();
@@ -12912,6 +12982,11 @@ document.addEventListener('click', function(ev)
       setBarcodeScanStatus('Camera stopped.');
       return;
 
+    case 'nfc-test-toggle':
+      if (g_nfc_test_scan) stopNfcTest('NFC scan stopped.');
+      else startNfcTest();
+      return;
+
     case 'sync-retry':
       ev.preventDefault();
       flushPendingInputSave();
@@ -13668,6 +13743,7 @@ function saveInputWhenHidden()
   {
     if (g_barcode_scan_stream || g_barcode_scan_pending) setBarcodeScanStatus('Camera stopped.');
     stopBarcodeScan();
+    stopNfcTest('NFC scan stopped.');
     flushPendingInputSave();
   }
   else
