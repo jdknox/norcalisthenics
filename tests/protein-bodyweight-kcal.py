@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 PATH = '/api/protein-bodyweight-kcal.csv'
 HEADER = 'date,body_mass_kg,daily_kcal,water_in_kg,mass_in_kg,steps,ebike_minutes,ebike_km\n'
+WATER_MASS_PATH = '/api/protein-water-mass.csv'
+WATER_MASS_HEADER = 'timestamp,body_mass_kg,water_delta_kg,event,note\n'
 
 
 def main(chrome):
@@ -27,6 +29,8 @@ def main(chrome):
     today = (datetime.now(ZoneInfo('America/Mexico_City')) - timedelta(hours=1)).date().isoformat()
     connection.request('GET', PATH)
     assert connection.getresponse().read().decode() == HEADER + today + ',,,,,,,\n'
+    connection.request('GET', WATER_MASS_PATH)
+    assert connection.getresponse().read().decode() == WATER_MASS_HEADER
 
     payload = {
         'foods': [],
@@ -36,7 +40,8 @@ def main(chrome):
             '2026-10-01': [
                 {'id': 'recipe', 'item_key': 'recipe', 'kcal': 100.5,
                  'recipe_snapshot': {'ingredients': [{'grams': 200}, {'ingredients': [{'grams': 50}]}]},
-                 'water_sources': [{'timestamp': '2026-10-01T09:00', 'name': 'Soup', 'water_ml': 75}]},
+                 'water_sources': [{'timestamp': '2026-10-01T09:00', 'name': 'Water', 'recipe_name': 'Soup', 'water_ml': 50},
+                                   {'timestamp': '2026-10-01T09:00', 'name': 'Juice, lime', 'recipe_name': 'Soup', 'water_ml': 25}]},
                 {'id': 'deleted-log', 'item_key': 'legacy', 'kcal': 200, 'grams': 100, 'delete_count': 1,
                  'water_sources': [{'water_ml': 500}]}
             ],
@@ -48,6 +53,7 @@ def main(chrome):
                 {'id': 'first', 'event_type': 'checkpoint_weight', 'body_mass_kg': 81},
                 {'id': 'drink', 'event_type': 'water', 'water_volume_ml': 500},
                 {'id': 'extra', 'event_type': 'food_mass', 'mass_in_kg': 0.125},
+                {'id': 'missing-drink', 'event_type': 'water', 'timestamp': '2026-10-01T10:00'},
                 {'id': 'last', 'event_type': 'post_meal_weight', 'body_mass_kg': 83},
                 {'id': 'deleted-weight', 'event_type': 'post_restroom_weight', 'body_mass_kg': 70, 'deleted_at': '2026-10-01'},
                 {'id': 'legacy-deleted', 'event_type': 'checkpoint_weight', 'body_mass_kg': 60}
@@ -109,6 +115,21 @@ def main(chrome):
     assert response.getheader('Content-Disposition') == None
     assert 'no-store' in response.getheader('Cache-Control')
     assert response.read().decode() == expected
+    expected_water_mass = WATER_MASS_HEADER + (
+        '2026-10-01T00:00,81.00,,Checkpoint,\n'
+        '2026-10-01T00:00,,0.500,Water,\n'
+        '2026-10-01T00:00,83.00,,Post meal,\n'
+        '2026-10-01T09:00,,0.050,Water,Soup\n'
+        '2026-10-01T09:00,,0.025,Water,"Juice, lime (Soup)"\n'
+        '2026-10-02T08:00,82.00,,Pre meal,\n'
+        '2026-10-02T09:00,81.25,-0.750,Post latrine,\n'
+        '2026-10-03T00:00,81.00,,Checkpoint,\n'
+    )
+    connection.request('GET', WATER_MASS_PATH)
+    response = connection.getresponse()
+    assert response.status == 200 and response.getheader('Content-Type') == 'text/plain; charset=utf-8'
+    assert 'no-store' in response.getheader('Cache-Control')
+    assert response.read().decode() == expected_water_mass
     connection.request('PUT', PATH, '{}')
     response = connection.getresponse()
     assert response.status == 404
@@ -134,6 +155,7 @@ def main(chrome):
     cdp(browser, 'Page.navigate', {'url': f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
     waitFor(browser, session, 'navigator.serviceWorker.controller && !g_load_in_flight && !g_sync_in_flight && g_watch_steps["2026-10-01"] == 8780')
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
+    assert evaluate(browser, session, 'buildMassEventsCSV()') == expected_water_mass
     assert evaluate(browser, session, r'''(() => {
       let today = todayISO();
       let entries = g_log[today];
@@ -233,7 +255,7 @@ def main(chrome):
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
     assert evaluate(browser, session, r'''document.querySelector('[data-tab="trends"]').click();
       document.querySelector('#watch-steps-status dd').innerText.startsWith('2026-10-08\n16:15:00-06:00\n');''')
-    print('PASS: synced CSV GET, browser parity, and offline export')
+    print('PASS: synced daily and water/mass CSV GET, browser parity, and offline export')
 
 
 if __name__ == '__main__':

@@ -515,6 +515,117 @@ def activeProteinMassEvents(events, deleted_ids):
     return active
 
 
+def deletedProteinLogIds(payload):
+    ids = set()
+    for key, deleted in (payload.get('deleted_log_entry_ids') or {}).items():
+        if deleted:
+            ids.add(key)
+    for key, record in (payload.get('deleted_log_entries') or {}).items():
+        if record and record.get('date') and (record.get('entry') or {}).get('id'):
+            ids.add(key)
+    return ids
+
+
+def proteinFoodWaterEvents(entries, deleted_ids):
+    events = []
+    for entry in entries:
+        if entry.get('deleted_at') or float(entry.get('delete_count') or 0) > 0 or entry.get('id') in deleted_ids:
+            continue
+        snapshot = entry.get('recipe_snapshot') or {}
+        for source in entry.get('water_sources') or []:
+            ml = float(source.get('water_ml') or 0)
+            if ml <= 0:
+                continue
+            name = source.get('name') or ''
+            recipe = source.get('recipe_name')
+            if not recipe and 'water_content' in snapshot:
+                recipe = snapshot.get('name')
+            if recipe and recipe != name:
+                name = recipe if name.strip().lower() == 'water' else f'{name} ({recipe})'
+            events.append({'event_type': 'water', 'timestamp': source.get('timestamp'),
+                           'water_volume_ml': ml, 'food_water': True, 'note': name})
+    return events
+
+
+def writeProteinWaterMassDay(writer, date, events):
+    labels = {'water': 'Water', 'checkpoint_weight': 'Checkpoint', 'pre_meal_weight': 'Pre meal',
+              'post_meal_weight': 'Post meal', 'post_restroom_weight': 'Post latrine'}
+    readings = []
+    intakes = []
+    drinks = []
+    pre_meals = []
+    events.sort(key=lambda event: proteinMassEventSortKey(event, date))
+    for order, event in enumerate(events):
+        kind = event.get('event_type')
+        time = proteinMassEventSortKey(event, date)
+        if kind == 'food_mass':
+            mass = roundProteinExportNumber(float(event.get('mass_in_kg') or 0)*1000)/1000
+            intakes.append((time, order, mass))
+        elif kind == 'water':
+            raw_ml = event.get('water_volume_ml')
+            ml = float(raw_ml) if raw_ml != None and str(raw_ml).strip() else None
+            if not event.get('food_water'):
+                if ml != None:
+                    ml = roundProteinExportNumber(ml)
+                mass = float(event.get('mass_in_kg') or 0) if event.get('mass_in_kg') != None else (ml or 0)/1000
+                drinks.append((time, mass))
+                intakes.append((time, order, mass))
+            if ml != None:
+                readings.append((event, time, order, None, ml/1000))
+        elif kind in labels and event.get('body_mass_kg') != None:
+            mass = roundProteinExportNumber(float(event['body_mass_kg'] or 0)*100)/100
+            readings.append((event, time, order, mass, None))
+
+    for event, time, order, mass, _ in readings:
+        kind = event['event_type']
+        if kind == 'pre_meal_weight':
+            pre_meals.append((time, mass))
+        elif event.get('anchor_reset') and kind in ('checkpoint_weight', 'post_meal_weight'):
+            pre_meals.clear()
+        elif kind == 'post_meal_weight':
+            cutoff = (datetime.fromisoformat(time) - timedelta(hours=4)).isoformat(timespec='minutes')
+            for index in range(len(pre_meals) - 1, -1, -1):
+                pre_time, pre_mass = pre_meals[index]
+                if pre_time < cutoff:
+                    break
+                del pre_meals[index]
+                water = sum((kg for t, kg in drinks if pre_time < t <= time), 0.0)
+                intakes.append((time, order, mass - pre_mass - water))
+                break
+
+    # Use the same checkpoint interval as the browser; food water is not separate intake.
+    intakes.sort()
+    previous = None
+    for event, time, _, mass, water in readings:
+        kind = event['event_type']
+        if mass != None:
+            if previous and kind == 'post_restroom_weight' and event.get('water_loss') != False:
+                prev_time, prev_mass = previous
+                intake = sum((kg for t, _, kg in intakes if prev_time < t <= time), 0.0)
+                water = -(prev_mass + intake - mass)
+            previous = (time, mass)
+        writer.writerow([time, formatProteinExportNumber(mass, 2) if mass != None else '',
+                         formatProteinExportNumber(water, 3) if water != None else '',
+                         labels[kind], event.get('note') or ''])
+
+
+def buildProteinWaterMassCSV(payload):
+    log = payload.get('log') or {}
+    mass_events = payload.get('mass_events') or {}
+    deleted_log_ids = deletedProteinLogIds(payload)
+    deleted_mass_ids = payload.get('deleted_mass_event_ids') or {}
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator='\n')
+    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note'])
+    for date in sorted(log.keys() | mass_events.keys()):
+        events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
+        entries = log.get(date)
+        if isinstance(entries, list):
+            events.extend(proteinFoodWaterEvents(entries, deleted_log_ids))
+        writeProteinWaterMassDay(writer, date, events)
+    return output.getvalue()
+
+
 def buildProteinBodyweightKcalCSV(payload, watch_steps):
     # Match the app's 01:00 rollover for logging.
     today = (datetime.now(BODY_COMP_TIME_ZONE) - timedelta(hours=1)).date().isoformat()
@@ -526,13 +637,7 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
     for item in payload.get('scoop_items') or []:
         pantry_items.setdefault(item['key'], item)
 
-    deleted_log_ids = set()
-    for key, deleted in (payload.get('deleted_log_entry_ids') or {}).items():
-        if deleted:
-            deleted_log_ids.add(key)
-    for key, record in (payload.get('deleted_log_entries') or {}).items():
-        if record and record.get('date') and (record.get('entry') or {}).get('id'):
-            deleted_log_ids.add(key)
+    deleted_log_ids = deletedProteinLogIds(payload)
     deleted_mass_ids = payload.get('deleted_mass_event_ids') or {}
 
     output = io.StringIO()
@@ -1135,6 +1240,14 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             if not validWatchSteps(watch_steps):
                 watch_steps = {}
             text = buildProteinBodyweightKcalCSV(payload or {}, watch_steps)
+            return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
+
+        if path == '/api/protein-water-mass.csv':
+            snapshot = readSharedStorageSnapshot()
+            payload = snapshot.get('protein-loadout:v1')
+            if isinstance(payload, str):
+                payload = parseStorageValue(payload)
+            text = buildProteinWaterMassCSV(payload or {})
             return writePlainText(self, 200, text, 'text/plain; charset=utf-8')
 
         if path == '/api/body-comp-estimates/history':

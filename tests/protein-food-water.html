@@ -114,6 +114,19 @@ function runChecks()
     if (JSON.stringify(backup.payload.log[g_view_date].at(-1).water_sources) != JSON.stringify(g_log[g_view_date].at(-1).water_sources)) throw Error('log TSV roundtrip');
     if (!buildMassEventsCSV().includes('Yogurt')) throw Error('CSV includes food-only dates and source notes');
     if (!makeMassEventsExportPayload().food_water_events[g_view_date].length) throw Error('JSON hydration sources');
+    let export_date = shiftDateISO(g_view_date, -1);
+    g_mass_events[export_date] = [
+      {id:'export-weigh-in', event_type:'checkpoint_weight', timestamp:export_date + 'T08:00', body_mass_kg:80},
+      {id:'export-mass-delta', event_type:'food_mass', timestamp:export_date + 'T09:00', mass_in_kg:0.1},
+      {id:'export-missing-water', event_type:'water', timestamp:export_date + 'T10:00'},
+      {id:'export-drink', event_type:'water', timestamp:export_date + 'T11:00', water_volume_ml:250}
+    ];
+    let mass_csv = buildMassEventsCSV();
+    if (!mass_csv.includes(export_date + 'T08:00,80.00,,') || !mass_csv.includes(export_date + 'T11:00,,0.250,')) throw Error('CSV keeps weigh-ins and water readings');
+    if (mass_csv.includes(export_date + 'T09:00') || mass_csv.includes(export_date + 'T10:00')) throw Error('CSV skips rows without either exported reading');
+    if (makeMassEventsExportPayload().mass_events[export_date].length != 4) throw Error('JSON backup keeps all events');
+    let export_panel = renderMassExportPanel();
+    if (export_panel.includes('mass-json-download') || !export_panel.includes('mass-csv-download') || !export_panel.includes('mass-import-file')) throw Error('panel hides JSON export but keeps CSV export and import');
     let start = {timestamp:g_view_date + 'T00:00'};
     let end = {timestamp:g_view_date + 'T23:59'};
     if (loggedWaterMassBetween(foodWaterEvents(g_view_date), start, end) != 0) throw Error('food water excluded from separate drink subtraction');

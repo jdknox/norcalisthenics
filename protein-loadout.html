@@ -5199,12 +5199,15 @@ function buildMassEventsCSV()
 
       if (event.event_type == 'water')
       {
-        water_delta = fmt3(Number(event.water_volume_ml)/1000);
+        let water_ml = Number(event.water_volume_ml);
+        if (event.water_volume_ml != null && String(event.water_volume_ml).trim() != '' && Number.isFinite(water_ml)) water_delta = fmt3(water_ml/1000);
       }
       else if (massEventCountsAsWaterLoss(event) && info.mass_out_kg != null)
       {
         water_delta = fmt3(-info.mass_out_kg);
       }
+
+      if (body_mass == null && water_delta == '') continue;
 
       lines.push(csvCell(massEventExportTimestamp(date, event))
         + ',' + csvCell(body_mass != null ? fmt2(body_mass) : '')
@@ -9434,7 +9437,6 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
 function renderMassExportPanel()
 {
   let csv_text = esc(buildBodyweightKcalCSV());
-  let mass_json_text = esc(buildMassEventsExportJSON());
   let mass_csv_text = esc(buildMassEventsCSV());
   let copy_status = g_copy_status ? `<span class="fetchstatus" style="padding:6px 0 0">${esc(g_copy_status)}</span>` : '';
   let h = '';
@@ -9446,12 +9448,6 @@ function renderMassExportPanel()
       <button class="smallbtn" data-a="mass-export-copy">copy</button>
       <button class="smallbtn" data-a="mass-export-download">download</button>
       ${copy_status}
-    </div>
-    <div class="mass-section-head">water/mass backup</div>
-    <textarea class="exp-out mass-exp-out" readonly spellcheck="false">${mass_json_text}</textarea>
-    <div class="btnrow2">
-      <button class="smallbtn" data-a="mass-json-copy">copy</button>
-      <button class="smallbtn" data-a="mass-json-download">download</button>
     </div>
     <div class="mass-section-head">water/mass CSV</div>
     <textarea class="exp-out mass-exp-out" readonly spellcheck="false">${mass_csv_text}</textarea>

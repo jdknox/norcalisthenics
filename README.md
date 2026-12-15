@@ -94,6 +94,11 @@ This publishes committed changes across the repository. The protein and workout
 pages use the server checkout directly, so reload the browser after deployment.
 Changes to `shared-server.py` also require restarting that server process.
 
+The protein server exposes the filtered water/mass export at
+`https://protein.proovd.com/api/protein-water-mass.csv`, alongside
+`/api/protein-weigh-ins.csv` and `/api/protein-bodyweight-kcal.csv`.
+These read-only feeds use the last synced data.
+
 ## Editing notes
 
 - code style is procedural and intentionally old-school
