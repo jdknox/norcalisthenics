@@ -125,6 +125,7 @@ let g_storage_key = 'protein-loadout:v1';
 let g_unsynced_key = g_storage_key + ':unsynced';
 const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
 const MOBILE_FONT_SIZE_KEY = 'protein-loadout:mobile-font-size';
+const NFC_TEST_ENABLED_KEY = 'protein-loadout:nfc-test-enabled';
 const MOBILE_FONT_SIZE_DEFAULT = 20;
 const MOBILE_FONT_SIZE_MIN = 16;
 const MOBILE_FONT_SIZE_MAX = 26;
@@ -10949,19 +10950,22 @@ function startNfcTest()
   reader.addEventListener('reading', function receiveNfcTag(event)
   {
     g_nfc_test_value = event.serialNumber || '';
-    stopNfcTest(g_nfc_test_value ? 'NFC tag read.' : 'Tag read, but the browser did not provide an ID.');
+    setNfcTestStatus(g_nfc_test_value ? 'NFC tag read. Ready for another.' : 'Tag read, but the browser did not provide an ID.');
   }, {signal:scan.signal});
   reader.addEventListener('readingerror', function nfcReadFailed()
   {
     setNfcTestStatus('Could not read that tag. Try an NDEF-formatted tag.');
   }, {signal:scan.signal});
+  /* Chrome suspends and resumes this scan as the page visibility changes. */
   reader.scan({signal:scan.signal}).then(function nfcScanReady()
   {
     if (g_nfc_test_scan != scan) return;
+    saveLocalText(NFC_TEST_ENABLED_KEY, '1');
     setNfcTestStatus('Hold an NFC tag near your phone.');
   }, function nfcScanFailed(error)
   {
     if (g_nfc_test_scan != scan) return;
+    saveLocalText(NFC_TEST_ENABLED_KEY, null);
     stopNfcTest('NFC scan unavailable: ' + error.message);
   });
 }
@@ -12983,7 +12987,11 @@ document.addEventListener('click', function(ev)
       return;
 
     case 'nfc-test-toggle':
-      if (g_nfc_test_scan) stopNfcTest('NFC scan stopped.');
+      if (g_nfc_test_scan)
+      {
+        saveLocalText(NFC_TEST_ENABLED_KEY, null);
+        stopNfcTest('NFC scan stopped.');
+      }
       else startNfcTest();
       return;
 
@@ -13058,6 +13066,7 @@ document.addEventListener('click', function(ev)
 
     case 'admin-toggle':
       g_admin_mode = !g_admin_mode;
+      if (g_admin_mode && readLocalText(NFC_TEST_ENABLED_KEY) == '1') startNfcTest();
       render();
       return;
 
@@ -13743,7 +13752,6 @@ function saveInputWhenHidden()
   {
     if (g_barcode_scan_stream || g_barcode_scan_pending) setBarcodeScanStatus('Camera stopped.');
     stopBarcodeScan();
-    stopNfcTest('NFC scan stopped.');
     flushPendingInputSave();
   }
   else
