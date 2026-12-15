@@ -1,6 +1,6 @@
 # Start of each chat
 
-1. Read [code-style](/home/knox/.config/agents/skills/code-style/SKILL.md) and [shell-command-rules](/home/knox/.config/agents/skills/shell-command-rules/SKILL.md). Give an extremely brief summary of what to avoid. Keep replies brief throughout the chat and avoid walls of text.
+1. Read [code-style](/home/knox/.config/agents/skills/code-style/SKILL.md) and [shell-command-rules](/home/knox/.config/agents/skills/shell-command-rules/SKILL.md). Give an extremely brief summary of what to avoid, including shell commands. Keep replies brief throughout the chat and avoid walls of text.
 2. Give an extremely brief summary of what to do.
 
 # Protein site offline access
