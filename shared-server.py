@@ -1122,17 +1122,26 @@ def scaleReadingLabels(reading_id, logged_context, records):
     if area not in ('upper_body', 'lower_body'):
         area = ''
     movements = records.get('workout_movements:' + reading_id, '') if context in WORKOUT_SCALE_CONTEXTS else ''
-    return context, area, movements if isinstance(movements, str) else ''
+    session_type = ''
+    if context in WORKOUT_SCALE_CONTEXTS and records.get('session_type:' + reading_id) == 'cardio':
+        session_type = 'cardio'
+    return context, area, movements if isinstance(movements, str) else '', session_type
 
 
 def weighInLabels(reading, records):
     if reading['source'] in ('bluetooth', 'checkpoint'):
         return scaleReadingLabels(reading['id'], reading.get('context', ''), records)
     if reading['source'] != 'bluetooth_average':
-        return '', '', ''
+        return '', '', '', ''
     # A mean shows its members' labels when they agree.
     labels = {scaleReadingLabels(member['id'], member.get('context', ''), records) for member in reading['readings']}
-    return labels.pop() if len(labels) == 1 else ('mixed', '', '')
+    if len(labels) == 1:
+        return labels.pop()
+    workout_labels = {label[:3] for label in labels}
+    session_types = {label[3] for label in labels}
+    context, area, movements = workout_labels.pop() if len(workout_labels) == 1 else ('mixed', '', '')
+    session_type = session_types.pop() if len(session_types) == 1 else 'mixed'
+    return context, area, movements, session_type
 
 
 CS10E_SEGMENT_COLUMNS = {'RH': 'ra', 'LH': 'la', 'T': 'tr', 'RF': 'rl', 'LF': 'll'}
@@ -1170,16 +1179,17 @@ def buildCs10eImpedanceCSV(payload, snapshot):
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
-    writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns + ['context', 'notes', 'workout_area', 'workout_movements'])
+    writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns
+                    + ['context', 'notes', 'workout_area', 'workout_movements', 'session_type'])
     for row in step_ons:
         seconds, timestamp, weight, impedance, source, *details = row
         reading_id = 'cs10e:' + seconds + ':' + weight + ':' + impedance
         date = reading_dates[reading_id]
         ohms = [formatProteinExportNumber(value, 1) for value in details[:-3]]
-        context, area, movements = scaleReadingLabels(reading_id, details[-3], records_by_date[date])
+        context, area, movements, session_type = scaleReadingLabels(reading_id, details[-3], records_by_date[date])
         writer.writerow([date, timestamp, source,
                          formatProteinExportNumber(weight, 2), int(reading_id in reference_ids)]
-                        + ohms + [context, details[-2], area, movements])
+                        + ohms + [context, details[-2], area, movements, session_type])
     return output.getvalue()
 
 
@@ -1205,7 +1215,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
     writer.writerow(['date', 'timestamp', 'source', 'raw_weight_kg', 'corrected_weight_kg', 'impedance_ohms',
                      'daily_reference', 'reference_weight_kg', 'evacuation_delta_kg', 'adjusted_reference_kg',
                      'linked_checkpoint_id', 'reading_count', 'impedance_count', 'checkpoint_id', 'scale',
-                     'context', 'workout_area', 'workout_movements'])
+                     'context', 'workout_area', 'workout_movements', 'session_type'])
     for date in sorted(readings_by_date.keys() | events_by_date.keys()):
         readings = readings_by_date.get(date, {})
         events = activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids)
@@ -1270,7 +1280,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
             checkpoint_id = reading['id'] if reading['source'] == 'checkpoint' else ''
             corrected_grams = reading['corrected_grams'] if is_mean else scaleAdjustedGrams(reading, records)
             corrected_weight = formatProteinExportNumber(corrected_grams/1000, 3)
-            context, area, movements = weighInLabels(reading, records)
+            context, area, movements, session_type = weighInLabels(reading, records)
             writer.writerow([
                 date, reading['timestamp'], reading['source'], formatProteinExportNumber(reading['raw_weight_kg'], 3),
                 corrected_weight, formatProteinExportNumber(impedance, 1) if is_mean and impedance != None else impedance,
@@ -1278,7 +1288,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
                 (reference_weight or corrected_weight) if is_reference else '',
                 delta if is_reference else '', adjusted if is_reference else '', linked_checkpoints.get(reading['id'], ''),
                 reading.get('reading_count', 1), reading.get('impedance_count', int(impedance != None)),
-                checkpoint_id, weighInScale(reading), context, area, movements
+                checkpoint_id, weighInScale(reading), context, area, movements, session_type
             ])
     return output.getvalue()
 

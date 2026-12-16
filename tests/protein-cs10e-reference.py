@@ -40,6 +40,8 @@ def main(chrome):
     server_code['markBluetoothGroup'](uneven_batch)
     assert all(reading.get('group_id') == 'older:0' and not reading['suspected_reset'] for reading in uneven_batch[:6])
     assert 'group_id' not in uneven_batch[-1]
+    mixed_session = {'source':'bluetooth_average', 'readings':[{'id':'a', 'context':'pre_workout'}, {'id':'b', 'context':'pre_workout'}]}
+    assert server_code['weighInLabels'](mixed_session, {'session_type:b':'cardio'}) == ('pre_workout', '', '', 'mixed')
     harness = runpy.run_path('tests/protein-offline-cache.py')
     cdp = harness['cdp']
     evaluate = harness['evaluate']
@@ -251,6 +253,12 @@ def main(chrome):
       {{
         document.querySelector('[data-a="scale-context-save"]').click();
       }}
+      function selectSessionType(value)
+      {{
+        let select = document.querySelector('[data-scale-session-type]');
+        select.value = value;
+        select.dispatchEvent(new Event('change', {{bubbles:true}}));
+      }}
       let weight = '.scale-log-row[data-reading^="bluetooth:"]';
       let quiet = !document.querySelector(weight + ' .scale-context-badge');
       openContext(weight);
@@ -270,6 +278,7 @@ def main(chrome):
       selectContext('post_workout');
       let suggested = Array.from(document.querySelectorAll('[data-workout-movement]:checked'), input => input.value).join('|') == 'ppu|flr';
       document.querySelector('[data-movements="legs"]').click();
+      selectSessionType('cardio');
       saveContext();
 
       document.querySelector('{single_row} .scale-context-badge').click();
@@ -278,9 +287,14 @@ def main(chrome):
       selectContext('pre_workout');
       document.querySelector('[data-movements="ppu|flr"]').click();
       document.querySelector('[data-workout-movement][value="flr"]').click();
+      selectSessionType('cardio');
       saveContext();
-      return {{quiet, logged, group_card, cleared, suggested, single_card,
-        group_label:document.querySelector('.scale-group-row .scale-context-badge').textContent == 'Post-workout · Legs',
+      let pre_cardio = document.querySelector('{single_row} .scale-context-badge').textContent == 'Pre-workout · Cardio · PPU';
+      document.querySelector('{single_row} .scale-context-badge').click();
+      selectSessionType('');
+      saveContext();
+      return {{quiet, logged, group_card, cleared, suggested, single_card, pre_cardio,
+        group_label:document.querySelector('.scale-group-row .scale-context-badge').textContent == 'Post-workout · Cardio · Legs',
         single_label:document.querySelector('{single_row} .scale-context-badge').textContent == 'Pre-workout · PPU'}};
     }})()''')
     assert labels and all(labels.values()), labels
@@ -288,9 +302,9 @@ def main(chrome):
     evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reference-set"]').click();''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
-    assert [(row['daily_reference'], row['context'], row['workout_area'], row['workout_movements']) for row in rows] == [
-        ('1', 'post_workout', 'lower_body', 'legs'), ('0', 'pre_workout', 'upper_body', 'ppu'),
-        ('1', 'post_workout', 'lower_body', 'legs')
+    assert [(row['daily_reference'], row['context'], row['workout_area'], row['workout_movements'], row['session_type']) for row in rows] == [
+        ('1', 'post_workout', 'lower_body', 'legs', 'cardio'), ('0', 'pre_workout', 'upper_body', 'ppu', ''),
+        ('1', 'post_workout', 'lower_body', 'legs', 'cardio')
     ], rows
     assert evaluate(browser, session, '''(() => {
       let row = '.scale-log-row[data-reading^="bluetooth:"]';
@@ -304,9 +318,10 @@ def main(chrome):
     })()''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
-    assert [(row['scale'], row['source'], row['context'], row['workout_area'], row['workout_movements']) for row in weigh_ins] == [
-        ('etekcity', 'bluetooth', 'night_reference', '', ''), ('cs10e', 'bluetooth_average', 'post_workout', 'lower_body', 'legs'),
-        ('cs10e', 'bluetooth', 'pre_workout', 'upper_body', 'ppu')], weigh_ins
+    assert [(row['scale'], row['source'], row['context'], row['workout_area'], row['workout_movements'], row['session_type']) for row in weigh_ins] == [
+        ('etekcity', 'bluetooth', 'night_reference', '', '', ''),
+        ('cs10e', 'bluetooth_average', 'post_workout', 'lower_body', 'legs', 'cardio'),
+        ('cs10e', 'bluetooth', 'pre_workout', 'upper_body', 'ppu', '')], weigh_ins
 
     # The open hydration tab picks up a new weigh-in by polling; unchanged polls answer 304.
     connection.request('GET', '/api/protein-weigh-ins')

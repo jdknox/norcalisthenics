@@ -672,6 +672,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .scale-row-chip.scale-reference-marker{color:var(--green-hi);border-color:var(--green)}
 .scale-row-chip:hover,.scale-row-chip[aria-expanded="true"]{background:var(--panel2);border-color:currentColor}
 .scale-workout-choices + .scale-workout-choices{margin-top:8px}
+[data-workout-tags]{margin-top:8px}
 .scale-workout-choices .scale-edit-toggle{min-height:30px}
 .scale-reference .mass-event-title .body-weight,.scale-adjusted-reference .body-weight{color:inherit}
 .scale-reference-adjusted{color:var(--muted);font-size:.8em;font-weight:400}

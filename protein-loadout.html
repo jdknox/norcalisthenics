@@ -10271,12 +10271,14 @@ function scaleReadingLabels(reading, records)
   let context = records['context:' + reading.id] ?? reading.context ?? '';
   let workout_area = '';
   let workout_movements = '';
+  let session_type = '';
   if (workoutScaleContext(context))
   {
     workout_area = records['workout_area:' + reading.id] || '';
     workout_movements = records['workout_movements:' + reading.id] || '';
+    if (records['session_type:' + reading.id] == 'cardio') session_type = 'cardio';
   }
-  return {context, workout_area, workout_movements};
+  return {context, workout_area, workout_movements, session_type};
 }
 
 function scaleGroupLabels(readings, records)
@@ -10288,16 +10290,18 @@ function scaleGroupLabels(readings, records)
     if (labels.context != member.context) labels.context = 'mixed';
     if (labels.workout_area != member.workout_area) labels.workout_area = 'mixed';
     if (labels.workout_movements != member.workout_movements) labels.workout_movements = 'mixed';
+    if (labels.session_type != member.session_type) labels.session_type = 'mixed';
   }
   return labels;
 }
 
 function saveScaleLabels(readings, records, edit)
 {
-  let {context, workout_movements} = edit.labels;
+  let {context, workout_movements, session_type} = edit.labels;
   let context_changed = context != edit.original_labels.context;
   let movements_changed = workout_movements != edit.original_labels.workout_movements;
-  if (!context_changed && !movements_changed) return;
+  let session_changed = session_type != edit.original_labels.session_type;
+  if (!context_changed && !movements_changed && !session_changed) return;
 
   for (let reading of readings)
   {
@@ -10305,9 +10309,11 @@ function saveScaleLabels(readings, records, edit)
     let next_context = context_changed ? context : before.context;
     let next_movements = '';
     let next_area = '';
+    let next_session = '';
     if (workoutScaleContext(next_context))
     {
       next_movements = movements_changed ? workout_movements : before.workout_movements;
+      next_session = session_changed ? session_type : before.session_type;
       if (!movements_changed) next_area = before.workout_area;
       else if (next_movements == 'legs') next_area = 'lower_body';
       else if (next_movements && !next_movements.split('|').includes('legs')) next_area = 'upper_body';
@@ -10315,6 +10321,7 @@ function saveScaleLabels(readings, records, edit)
     if (next_context != before.context) appendScaleRecord(g_view_date, 'context:' + reading.id, next_context);
     if (next_area != before.workout_area) appendScaleRecord(g_view_date, 'workout_area:' + reading.id, next_area);
     if (next_movements != before.workout_movements) appendScaleRecord(g_view_date, 'workout_movements:' + reading.id, next_movements);
+    if (next_session != before.session_type) appendScaleRecord(g_view_date, 'session_type:' + reading.id, next_session);
   }
 }
 
@@ -10323,6 +10330,8 @@ function scaleLabelsText(labels)
   if (labels.context == 'mixed') return 'Mixed';
   let context = SCALE_CONTEXTS.find(([value]) => value == labels.context)?.[1] || labels.context;
   if (!workoutScaleContext(labels.context)) return context;
+  if (labels.session_type == 'cardio') context += ' · Cardio';
+  else if (labels.session_type == 'mixed') context += ' · Mixed session types';
   if (labels.workout_movements == 'mixed') return context + ' · Mixed';
   let movements = labels.workout_movements.split('|');
   let names = [];
@@ -10351,7 +10360,12 @@ function renderScaleContextSelect(edit)
   let label = reading_count ? `Context of all ${reading_count} readings` : 'Context';
   return `<label class="scale-edit-link">${label}
     <select data-scale-context>${renderScaleLabelOptions(labels.context, SCALE_CONTEXTS, 'None')}</select></label>
-    <div data-workout-movements${workoutScaleContext(labels.context) ? '' : ' hidden'}>${renderWorkoutMovements(labels)}</div>`;
+    <div data-workout-movements${workoutScaleContext(labels.context) ? '' : ' hidden'}>
+      <label class="scale-edit-link">Session type
+        <select data-scale-session-type>${renderScaleLabelOptions(labels.session_type, [['cardio', 'Cardio']], 'Normal workout')}</select>
+      </label>
+      <div data-workout-tags>${renderWorkoutMovements(labels)}</div>
+    </div>`;
 }
 
 function renderWorkoutMovements(labels)
@@ -13223,8 +13237,14 @@ document.addEventListener('change', function(ev)
     if (target.value == 'post_workout' && !edit.labels.workout_movements)
     {
       edit.labels.workout_movements = priorWorkoutMovements(edit.reading, scaleRecordsForDate(g_view_date));
-      movements.innerHTML = renderWorkoutMovements(edit.labels);
+      movements.querySelector('[data-workout-tags]').innerHTML = renderWorkoutMovements(edit.labels);
     }
+    return;
+  }
+
+  if (target.hasAttribute('data-scale-session-type') && g_scale_label_edit?.date == g_view_date)
+  {
+    g_scale_label_edit.labels.session_type = target.value;
     return;
   }
 
