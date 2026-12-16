@@ -595,7 +595,6 @@ def appendWaterIntake(events):
                 open_day = True
             mass_events.setdefault(date, []).append(event)
             seen.add(event['id'])
-            data['protein-last-water-intake:v1'] = event['id']
             added += 1
         latest = days[-1] if days else None
         if open_day and (not latest or latest[0] != today):
@@ -1478,9 +1477,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
 
         if path == '/api/protein-weigh-ins':
             snapshot = readSharedStorageSnapshot()
-            last_sip = snapshot.get('protein-last-water-intake:v1')
-            last_sip = urllib.parse.quote(last_sip, safe='') if isinstance(last_sip, str) else ''
-            return writePolledJson(self, readBluetoothWeighIns(snapshot), [('X-Last-Water-Intake', last_sip)])
+            revision = storageRevision(snapshot.get('protein-loadout:v1'))
+            return writePolledJson(self, readBluetoothWeighIns(snapshot), [('X-Protein-Storage-Revision', revision)])
 
         if path == '/api/protein-scale-backup':
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

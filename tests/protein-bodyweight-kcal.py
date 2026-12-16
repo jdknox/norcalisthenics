@@ -102,6 +102,17 @@ def checkWaterIntake(connection, browser, session, evaluate, waitFor):
     waitFor(browser, session, 'document.querySelector("[data-water-session]")?.textContent.includes("Ongoing")')
     assert evaluate(browser, session, '''massEventsForDate(g_view_date).some(event =>
       event.id == 'water-intake:Desk water:current' && event.session_id == 'default')''')
+    connection.request('GET', storage_path)
+    stored = json.load(connection.getresponse())
+    payload = json.loads(stored['value'])
+    date = evaluate(browser, session, 'g_view_date')
+    payload['mass_events'][date].append({
+        'id':'remote-checkpoint', 'event_type':'checkpoint_weight', 'timestamp':timestamp, 'body_mass_kg':78.42
+    })
+    connection.request('POST', storage_path, json.dumps(payload), {'If-Match':stored['revision']})
+    response = connection.getresponse()
+    assert response.status == 200 and json.load(response)['ok']
+    waitFor(browser, session, 'document.querySelector("#mass-event-log").textContent.includes("78.42")')
 
 
 def main(chrome):

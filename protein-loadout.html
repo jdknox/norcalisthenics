@@ -198,7 +198,7 @@ const SCALE_CLOTHING_GRAMS = 150;
 let g_bluetooth_weigh_ins = null;
 let g_bluetooth_weigh_ins_pending = false;
 let g_bluetooth_weigh_ins_etag = '';
-let g_last_water_intake_seen = '';
+let g_shared_storage_revision = '';
 let g_evacuation_draft = null;
 let g_scale_edit_draft = null;
 let g_scale_label_edit = null;
@@ -8065,8 +8065,9 @@ function syncPendingChanges()
     saveLocalJson(merged_json_text);
     write_revision = g_local_revision;
 
-    return window.storage.set(g_storage_key, merged_json_text, result.revision).then(function()
+    return window.storage.set(g_storage_key, merged_json_text, result.revision).then(function(saved)
     {
+      g_shared_storage_revision = saved?.revision || '';
       g_sync_in_flight = false;
       for (let key of pantry_link_keys) saveLocalText(key, null);
       if (scale_restore_count)
@@ -8158,7 +8159,7 @@ function saveAuthoritativeReplacement()
   save();
 }
 
-function load()
+function load(save_after_load = true)
 {
   if (g_load_in_flight) return;
   refreshBodyCompEstimates();
@@ -8317,8 +8318,14 @@ function load()
         applyLoaded(local_payload);
       }
 
+      g_shared_storage_revision = result?.revision || '';
       finishLoad();
-      save();
+      if (save_after_load || g_unsynced_changes) save();
+      else
+      {
+        saveLocalJson(JSON.stringify(makeSavePayload()));
+        setSyncOk();
+      }
     }, function failInitialSync(error)
     {
       g_load_in_flight = false;
@@ -9752,13 +9759,12 @@ function refreshBluetoothWeighIns()
     g_bluetooth_weigh_ins_pending = false;
     if (request.status == 200 || request.status == 304)
     {
-      let last_sip = decodeURIComponent(request.getResponseHeader('X-Last-Water-Intake') || '');
-      if (last_sip && last_sip != g_last_water_intake_seen && document.visibilityState == 'visible' && g_active_tab == 'mass' &&
+      let revision = request.getResponseHeader('X-Protein-Storage-Revision');
+      if (revision && revision != g_shared_storage_revision && document.visibilityState == 'visible' && g_active_tab == 'mass' &&
           !g_load_in_flight && !g_sync_in_flight && !g_unsynced_changes && g_input_save_timer == null && !isTextInputFocused() &&
           !g_mass_entry_draft && !g_mass_edit_draft && !g_scale_edit_draft && !g_scale_label_edit && !g_evacuation_draft)
       {
-        g_last_water_intake_seen = last_sip;
-        if (!findMassEventById(last_sip)) load();
+        load(false);
       }
     }
     if (request.status != 200 || !Array.isArray(request.response)) return;
