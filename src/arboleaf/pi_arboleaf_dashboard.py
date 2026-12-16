@@ -202,6 +202,7 @@ def postWater(handler):
     except ValueError:
         body = None
     if handler.path == '/api/desk-water':
+        handler.desk_water_status_poll = isinstance(body, dict) and body.get('action') == 'status' and body.get('recording_only') == True
         code, reply = desk_water.applyWaterControl(body, readState)
         return sendJson(handler, code, reply)
     if not isinstance(body, dict) or body.get('action') not in ('start', 'end'):
@@ -234,6 +235,8 @@ def postRequest(handler):
 
 def logRequest(handler, code='-', size='-'):
     if handler.path in ('/api/status', '/api/cs10e', '/api/holds') and code == 200:
+        return
+    if handler.path == '/api/desk-water' and code == 200 and getattr(handler, 'desk_water_status_poll', False):
         return
     http.server.BaseHTTPRequestHandler.log_request(handler, code, size)
 

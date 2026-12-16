@@ -4,6 +4,7 @@
 # > ⚠️ **AI-gerenated Code:**
 
 import base64
+import contextlib
 import csv
 import glob
 import gzip
@@ -1422,17 +1423,27 @@ def proxyDeskWater(handler):
         return writeJsonText(handler, 400, {'error': 'Supply a desk-water request of up to 1024 bytes.'})
     if handler.headers.get_content_type() != 'application/json':
         return writeJsonText(handler, 415, {'error': 'Send a JSON desk-water request.'})
+    host = os.environ.get('ARBOLEAF_DASHBOARD_HOST', '127.0.0.1')
     port = int(os.environ.get('ARBOLEAF_DASHBOARD_PORT', '8012'))
-    dashboard = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
     body = handler.rfile.read(int(length))
-    dashboard.request('POST', '/api/desk-water', body, {'X-Arboleaf-Control': 'dashboard', 'Content-Type': 'application/json'})
-    response = dashboard.getresponse()
-    result = response.read().decode('utf-8')
-    dashboard.close()
+    handler.desk_water_status_poll = body == b'{"action":"status","recording_only":true}'
+    result = None
+    with contextlib.closing(http.client.HTTPConnection(host, port, timeout=3)) as dashboard:
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            dashboard.request('POST', '/api/desk-water', body, {'X-Arboleaf-Control': 'dashboard', 'Content-Type': 'application/json'})
+            response = dashboard.getresponse()
+            result = response.read().decode('utf-8')
+    if result == None:
+        return writeJsonText(handler, 503, {'error': 'The Arboleaf dashboard is unreachable.'})
     return writePlainText(handler, response.status, result, 'application/json; charset=utf-8')
 
 
 class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
+    def log_request(self, code='-', size='-'):
+        if self.path == '/api/desk-water' and code == 200 and getattr(self, 'desk_water_status_poll', False):
+            return
+        http.server.SimpleHTTPRequestHandler.log_request(self, code, size)
+
     def end_headers(self):
         noCacheHeaders(self)
         http.server.SimpleHTTPRequestHandler.end_headers(self)

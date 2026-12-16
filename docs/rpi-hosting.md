@@ -19,6 +19,12 @@ The server listens on `0.0.0.0:8010`.
 Both hostnames can proxy to the same Python process because `shared-server.py`
 uses the HTTP `Host` header to choose the root page.
 
+The protein server sends desk-water requests to the Arboleaf dashboard on
+`127.0.0.1:8012` by default. To use the real scale with a test server on another
+machine, set `ARBOLEAF_DASHBOARD_HOST` to the Pi's LAN address when launching
+`shared-server.py`. Desk-water controls in that test session operate the scale
+on the Pi.
+
 ## freenginx server block
 
 Add a second server block for the protein hostname, using the same proxy target

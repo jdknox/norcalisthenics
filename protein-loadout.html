@@ -171,6 +171,8 @@ const MOBILE_FONT_SIZE_KEY = 'protein-loadout:mobile-font-size';
 const NFC_TEST_ENABLED_KEY = 'protein-loadout:nfc-test-enabled';
 const DESK_WATER_NFC_KEY = 'protein-loadout:desk-water-nfc';
 const DESK_WATER_TAP_INTERVAL = 1500;
+const DESK_WATER_STATUS_INTERVAL = 500;
+const DESK_WATER_STATUS_RETRY = 10000;
 const MOBILE_FONT_SIZE_DEFAULT = 20;
 const MOBILE_FONT_SIZE_MIN = 16;
 const MOBILE_FONT_SIZE_MAX = 26;
@@ -894,6 +896,9 @@ let g_nfc_test_status = '';
 let g_nfc_scan = null;
 let g_desk_water_nfc_status = '';
 let g_desk_water_state = null;
+let g_desk_water_recording = null;
+let g_desk_water_status_request = null;
+let g_desk_water_status_retry_at = 0;
 let g_desk_water_error = '';
 let g_desk_water_check_status = false;
 let g_desk_water_name = '';
@@ -8461,6 +8466,8 @@ function renderDateControls()
   {
     h += `<button class="smallbtn" data-a="date-today">${is_pantry ? 'back to today' : 'today'}</button>`;
   }
+  let desk_water_status = deskWaterStatusLabel();
+  h += `<span id="desk-water-drop" class="desk-water-drop" role="img" aria-label="${desk_water_status}" title="${desk_water_status}"></span>`;
   return h + '</div>' + renderDateJumpButtons() + '</div>';
 }
 
@@ -11230,6 +11237,7 @@ function renderMassSection()
   h += `<div class="note">Whole-body mass accounting: inferred mass out includes sweat,
     respiratory water, CO2, and other losses.
     \`water_in - mass_out\` is not literal body-water change.</div>`;
+  h += `<section id="desk-water-history">${renderDeskWaterHistory()}</section>`;
 
   return h;
 }
@@ -11475,18 +11483,27 @@ function receiveDeskWaterTag(serial)
   requestDeskWater({action:'tap', tag:tag});
 }
 
-function requestDeskWater(body)
+function openDeskWaterRequest()
 {
-  if (g_desk_water_request) return;
-  g_desk_water_request = body.action;
-  g_desk_water_error = '';
-  updateDeskWaterControls();
   let request = new XMLHttpRequest();
   request.open('POST', '/api/desk-water');
   request.responseType = 'json';
   request.timeout = 5000;
   request.setRequestHeader('Content-Type', 'application/json');
   request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+  return request;
+}
+
+function requestDeskWater(body)
+{
+  if (g_desk_water_request) return;
+  let pending_status = g_desk_water_status_request;
+  g_desk_water_status_request = null;
+  if (pending_status) pending_status.abort();
+  g_desk_water_request = body.action;
+  g_desk_water_error = '';
+  updateDeskWaterControls();
+  let request = openDeskWaterRequest();
   request.onload = finishDeskWaterRequest;
   request.onerror = finishDeskWaterRequest;
   request.ontimeout = finishDeskWaterRequest;
@@ -11498,7 +11515,11 @@ function requestDeskWater(body)
     let reply = request.response;
     if (request.status != 200 || !reply)
     {
-      if (!request.status || request.status >= 500 || !reply) g_desk_water_check_status = true;
+      if (!request.status || request.status >= 500 || !reply)
+      {
+        g_desk_water_check_status = true;
+        updateDeskWaterIndicator(null);
+      }
       g_desk_water_error = reply?.error || 'The Pi did not confirm the desk-water state. Check its connection and try again.';
     }
     else if (!reply.ignored)
@@ -11508,6 +11529,8 @@ function requestDeskWater(body)
       if (reply.measurement?.id != g_desk_water_state?.measurement?.id)
         g_desk_water_reference = reply.weights[0]?.id || '';
       g_desk_water_state = reply;
+      g_desk_water_status_retry_at = 0;
+      updateDeskWaterIndicator(reply.recording);
     }
     updateDeskWaterControls();
     let queued_tag = g_desk_water_queued_tag;
@@ -11560,47 +11583,101 @@ function renderDeskWaterControls()
   if (state.measurement)
   {
     let reference = state.weights.find(function selectedWeight(weight) { return weight.id == g_desk_water_reference; });
+    let latest = state.weights[0];
     let grams = state.measurement.grams;
     let drop = reference ? round1(reference.grams - grams) : 0;
-    h += `<span>${esc(state.name)} is now <strong>${fmt1(grams)} g</strong></span>
-      <button type="button" class="smallbtn" data-a="desk-water-action" data-command="anchor"${disabled}>Use current weight and start</button>`;
+    let previous = latest ? `, was ${fmt1(latest.grams)} g` : '';
+    h += `<span>${esc(state.name)} is now <strong class="desk-water-current-weight">${fmt1(grams)} g</strong>${previous}</span>`;
+    if (state.weights.length > 1)
+    {
+      h += `<label>Compare with <select id="desk-water-reference"${disabled}>`;
+      for (let weight of state.weights)
+        h += `<option value="${esc(weight.id)}"${weight.id == g_desk_water_reference ? ' selected' : ''}>${fmt1(weight.grams)} g</option>`;
+      h += '</select></label>';
+    }
+    h += `<button type="button" class="smallbtn" data-a="desk-water-action" data-command="anchor"${disabled}>Use current weight and start</button>`;
     if (drop >= 2)
       h += `<button type="button" class="smallbtn" data-a="desk-water-action" data-command="log"${disabled}>Log ${fmt1(drop)} mL and start</button>`;
     h += `<button type="button" class="smallbtn" data-a="desk-water-action" data-command="cancel"${disabled}>Keep recording off</button>`;
   }
-  h += '</div>';
-  if (!state.weights.length) return h;
+  return h + '</div>';
+}
 
-  h += `<div class="hint">${esc(state.name)} saved weights</div><ul class="hint">`;
+function renderDeskWaterHistory()
+{
+  let state = g_desk_water_state;
+  if (!state?.weights.length) return '';
+  let lines = [];
+  let actions = '';
   let waiting_for_sync = false;
   for (let weight of state.weights)
   {
     let when = new Date(weight.at*1000).toLocaleString();
     let text = `${fmt1(weight.grams)} g · ${when} · ${weight.sip_id ? fmt1(weight.water_ml) + ' mL sip' : 'anchor'}`;
-    h += '<li>';
-    if (state.measurement)
-      h += `<button type="button" class="smallbtn" data-a="desk-water-reference" data-id="${esc(weight.id)}" aria-pressed="${weight.id == g_desk_water_reference}"${disabled}>${esc(text)}</button>`;
-    else h += esc(text);
     if (weight.sip_id)
     {
       let event = findMassEventById('water-intake:Desk water:' + weight.sip_id);
       if (event && !massEventIsDeleted(event))
-        h += ` <button type="button" class="smallbtn" data-a="desk-water-undo" data-id="${esc(weight.sip_id)}">Undo sip</button>`;
-      else h += event ? ' · undone' : ' · waiting for sync';
+        actions += ` <button type="button" class="smallbtn" data-a="desk-water-undo" data-id="${esc(weight.sip_id)}">Undo ${fmt1(weight.water_ml)} mL sip at ${esc(when)}</button>`;
+      else text += event ? ' · undone' : ' · waiting for sync';
       if (!event) waiting_for_sync = true;
     }
-    h += '</li>';
+    lines.push(text);
   }
-  h += '</ul>';
   if (waiting_for_sync)
-    h += '<button type="button" class="smallbtn" data-a="desk-water-refresh-sips">Refresh sips</button>';
-  return h;
+    actions += ' <button type="button" class="smallbtn" data-a="desk-water-refresh-sips">Refresh sips</button>';
+  return `<label class="mass-section-head" for="desk-water-saved-weights">${esc(state.name)} saved weights</label>
+    <textarea id="desk-water-saved-weights" rows="3" readonly>${esc(lines.join('\n'))}</textarea>${actions}`;
+}
+
+function deskWaterStatusLabel()
+{
+  if (g_desk_water_recording == null) return 'Desk-water status unknown';
+  return g_desk_water_recording ? 'Desk water recording' : 'Desk water off';
+}
+
+function updateDeskWaterIndicator(recording)
+{
+  g_desk_water_recording = recording;
+  document.body.classList.toggle('desk-water-recording', recording == true);
+  let drop = document.getElementById('desk-water-drop');
+  if (drop)
+  {
+    let status = deskWaterStatusLabel();
+    drop.setAttribute('aria-label', status);
+    drop.title = status;
+  }
+}
+
+function refreshDeskWaterIndicator()
+{
+  if (document.visibilityState != 'visible' || g_desk_water_status_request || g_desk_water_request) return;
+  if (!navigator.onLine)
+  {
+    updateDeskWaterIndicator(null);
+    return;
+  }
+  if (performance.now() < g_desk_water_status_retry_at) return;
+  let request = openDeskWaterRequest();
+  g_desk_water_status_request = request;
+  request.onloadend = function receiveDeskWaterIndicator()
+  {
+    if (g_desk_water_status_request != request) return;
+    g_desk_water_status_request = null;
+    let recording = request.response?.recording;
+    let confirmed = request.status == 200 && typeof recording == 'boolean';
+    g_desk_water_status_retry_at = confirmed ? 0 : performance.now() + DESK_WATER_STATUS_RETRY;
+    updateDeskWaterIndicator(confirmed ? recording : null);
+  };
+  request.send('{"action":"status","recording_only":true}');
 }
 
 function updateDeskWaterControls()
 {
   let controls = document.getElementById('desk-water-controls');
   if (controls) controls.innerHTML = renderDeskWaterControls();
+  let history = document.getElementById('desk-water-history');
+  if (history) history.innerHTML = renderDeskWaterHistory();
 }
 
 function render(preserve_pantry_position = false)
@@ -13491,6 +13568,14 @@ document.addEventListener('change', function(ev)
 {
   let target = ev.target;
 
+  if (target.id == 'desk-water-reference')
+  {
+    g_desk_water_reference = target.value;
+    updateDeskWaterControls();
+    document.getElementById('desk-water-reference').focus();
+    return;
+  }
+
   if (target.hasAttribute('data-scale-group-pick'))
   {
     let panel = target.closest('#scale-group-selection');
@@ -13670,11 +13755,6 @@ document.addEventListener('click', function(ev)
       let command = target.dataset.command;
       requestDeskWater({action:command, tag:g_desk_water_state?.tag || '', name:g_desk_water_name.trim(),
                         measurement:g_desk_water_state?.measurement?.id, reference:g_desk_water_reference});
-      return;
-
-    case 'desk-water-reference':
-      g_desk_water_reference = target.dataset.id;
-      updateDeskWaterControls();
       return;
 
     case 'desk-water-undo':
@@ -14489,6 +14569,7 @@ function saveInputWhenHidden()
   }
   else
   {
+    refreshDeskWaterIndicator();
     refreshTodayCalorieWeight();
     resumeSync();
   }
@@ -14617,6 +14698,7 @@ window.addEventListener('pagehide', flushPendingInputSave);
 setInterval(refreshTodayCalorieWeight, 60000);
 setInterval(refreshVisibleWatchSteps, 10000);
 setInterval(refreshVisibleBluetoothWeighIns, 5000);
+setInterval(refreshDeskWaterIndicator, DESK_WATER_STATUS_INTERVAL);
 
 function shouldGuardBrowserBack()
 {
@@ -14679,6 +14761,7 @@ if (readUnsyncedFlag())
   }
 }
 resumeDeskWaterNfc();
+refreshDeskWaterIndicator();
 load();
 </script>
 </body>

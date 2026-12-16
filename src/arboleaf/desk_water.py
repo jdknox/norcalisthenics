@@ -101,6 +101,8 @@ def applyWaterControl(body, scale_state):
     if not isinstance(tag, str) or (tag and not re.fullmatch(r'[a-z0-9][a-z0-9:.-]{0,79}', tag)):
         return 400, {'error': 'Invalid NFC tag ID.'}
     if action == 'status':
+        if body.get('recording_only') == True:
+            return 200, {'recording': water.readSession() != None}
         return 200, waterReply(tag)
     if not tag or action not in ('tap', 'register', 'check', 'anchor', 'log', 'cancel'):
         return 400, {'error': 'Supply a tag and a desk-water action.'}
