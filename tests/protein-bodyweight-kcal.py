@@ -1,7 +1,9 @@
 """Run from the repo root with python3 tests/protein-bodyweight-kcal.py /path/to/chrome."""
 
 import atexit
+import csv
 import http.client
+import io
 import json
 import runpy
 import subprocess
@@ -14,7 +16,94 @@ from zoneinfo import ZoneInfo
 PATH = '/api/protein-bodyweight-kcal.csv'
 HEADER = 'date,body_mass_kg,daily_kcal,water_in_kg,mass_in_kg,steps,ebike_minutes,ebike_km\n'
 WATER_MASS_PATH = '/api/protein-water-mass.csv'
-WATER_MASS_HEADER = 'timestamp,body_mass_kg,water_delta_kg,event,note,date\n'
+WATER_MASS_HEADER = 'timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml\n'
+
+
+def checkWaterIntake(connection, browser, session, evaluate, waitFor):
+    storage_path = '/api/storage?key=protein-loadout%3Av1'
+    connection.request('GET', storage_path)
+    stored = json.load(connection.getresponse())
+    payload = json.loads(stored['value'])
+    date = '2026-10-09'
+    payload['mass_events'][date] = [{
+        'id':'desk-day', 'event_type':'scale_record', 'timestamp':'2026-10-10T08:00:00Z',
+        'scale_data':{'key':'logging_day', 'value':{
+            'started_at':date + 'T00:00:00.000', 'closed_at':'2026-10-10T02:00:00.000'}}
+    }, {
+        'id':'desk-checkpoint', 'event_type':'checkpoint_weight', 'timestamp':'2026-10-10T00:00:00',
+        'body_mass_kg':80
+    }]
+    connection.request('POST', storage_path, json.dumps(payload), {'If-Match':stored['revision']})
+    response = connection.getresponse()
+    assert response.status == 200
+    before_intake = json.load(response)
+    assert before_intake['ok']
+    intake_path = '/api/water-intake?source=Desk%20water&session_id=desk'
+    connection.request('POST', intake_path, '{}', {'Content-Type':'application/json'})
+    response = connection.getresponse()
+    assert response.status == 415 and response.read() == b'Send text/csv.\n'
+    csv_headers = {'Content-Type':'text/csv; charset=utf-8'}
+    csv_header = 'id,timestamp,water_ml\r\n'
+    csv_body = (csv_header +
+                '"first",2026-10-10T05:55:00.125Z,12.125\r\n'
+                'second,2026-10-10T01:40:00-06:00,3.75\r\n'
+                'third,2026-10-10T02:05:00-06:00,4\r\n')
+    connection.request('POST', '/api/water-intake', csv_body, csv_headers)
+    response = connection.getresponse()
+    assert response.status == 400 and b'Supply one source' in response.read()
+    bad_csv_bodies = (
+        csv_header,
+        csv_body + 'broken,2026-10-10T02:05:00-06:00,not-a-number\r\n',
+        csv_body + '"unclosed',
+        csv_body + 'broken,2026-10-10T02:05:00-06:00,5,extra\r\n'
+    )
+    for body in bad_csv_bodies:
+        connection.request('POST', intake_path, body, csv_headers)
+        response = connection.getresponse()
+        assert response.status == 400 and response.headers.get_content_type() == 'text/plain' and response.read()
+    for status, receipt in ((201, b'added,duplicates\r\n3,0\r\n'), (200, b'added,duplicates\r\n0,3\r\n')):
+        connection.request('POST', intake_path, csv_body, csv_headers)
+        response = connection.getresponse()
+        assert response.status == status and response.headers.get_content_type() == 'text/csv' and response.read() == receipt
+    connection.request('POST', storage_path, json.dumps(payload), {'If-Match':before_intake['revision']})
+    response = connection.getresponse()
+    assert response.status == 409 and json.load(response)['error'] == 'storage conflict'
+    connection.request('GET', WATER_MASS_PATH)
+    text = connection.getresponse().read().decode()
+    sips = [r for r in csv.DictReader(io.StringIO(text)) if r['session_id'] == 'desk']
+    assert [(r['date'], r['timestamp'], float(r['water_ml'])) for r in sips] == [
+        ('2026-10-09', '2026-10-09T23:55:00.125-06:00', 12.125),
+        ('2026-10-09', '2026-10-10T01:40:00.000-06:00', 3.75),
+        ('2026-10-10', '2026-10-10T02:05:00.000-06:00', 4)
+    ], sips
+    assert all(r['source'] == 'Desk water' for r in sips)
+    evaluate(browser, session, '''g_view_date = '2026-10-09';
+      document.querySelector('[data-tab="mass"]').click();''')
+    waitFor(browser, session, 'document.querySelector("[data-water-session]") && !g_load_in_flight')
+    assert evaluate(browser, session, '''(() => {
+      let groups = document.querySelectorAll('[data-water-session]');
+      let group = groups[0];
+      let events = massEventsForDate(g_view_date).filter(event => event.session_id == 'desk');
+      let backup = parseBackupTSV(buildBackupTSV().text);
+      return groups.length == 1 && group.children.length == 1 && group.textContent.includes('Desk water') &&
+        group.textContent.includes('2 sips') && group.textContent.includes('+16 mL') &&
+        events[0].water_volume_ml == 12.125 && computeMassLedger(g_view_date).totals.water_in_ml == 15.875 &&
+        backup.ok && backup.payload.mass_events[g_view_date].some(event => event.source == 'Desk water' && event.water_volume_ml == 12.125);
+    })()''')
+    evaluate(browser, session, 'document.querySelector("[data-water-session] summary").click();')
+    waitFor(browser, session, 'document.querySelectorAll("[data-water-session] .mass-event[data-mass-event-type=water]").length == 3')
+    assert evaluate(browser, session, 'document.querySelector("[data-water-session]").textContent.includes("+12.125 mL")')
+    timestamp = datetime.now(ZoneInfo('America/Mexico_City')).isoformat(timespec='milliseconds')
+    csv_body = csv_header + f'current,{timestamp},5.25\r\n'
+    connection.request('POST', '/api/water-intake?source=Desk%20water', csv_body, csv_headers)
+    response = connection.getresponse()
+    assert response.status == 201 and response.read() == b'added,duplicates\r\n1,0\r\n'
+    evaluate(browser, session, 'load();')
+    waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight')
+    evaluate(browser, session, 'g_view_date = todayISO(); render();')
+    assert evaluate(browser, session, 'document.querySelector("[data-water-session]").textContent.includes("Ongoing")')
+    assert evaluate(browser, session, '''massEventsForDate(g_view_date).some(event =>
+      event.id == 'water-intake:Desk water:current' && event.session_id == 'default')''')
 
 
 def main(chrome):
@@ -116,14 +205,14 @@ def main(chrome):
     assert 'no-store' in response.getheader('Cache-Control')
     assert response.read().decode() == expected
     expected_water_mass = WATER_MASS_HEADER + (
-        '2026-10-01T00:00,81.00,,Checkpoint,,2026-10-01\n'
-        '2026-10-01T00:00,,0.500,Water,,2026-10-01\n'
-        '2026-10-01T00:00,83.00,,Post meal,,2026-10-01\n'
-        '2026-10-01T09:00,,0.050,Water,Soup,2026-10-01\n'
-        '2026-10-01T09:00,,0.025,Water,"Juice, lime (Soup)",2026-10-01\n'
-        '2026-10-02T08:00,82.00,,Pre meal,,2026-10-02\n'
-        '2026-10-02T09:00,81.25,-0.750,Post latrine,,2026-10-02\n'
-        '2026-10-03T00:00,81.00,,Checkpoint,,2026-10-03\n'
+        '2026-10-01T00:00,81.00,,Checkpoint,,2026-10-01,,,\n'
+        '2026-10-01T00:00,,0.500,Water,,2026-10-01,,,500\n'
+        '2026-10-01T00:00,83.00,,Post meal,,2026-10-01,,,\n'
+        '2026-10-01T09:00,,0.050,Water,Soup,2026-10-01,,,50\n'
+        '2026-10-01T09:00,,0.025,Water,"Juice, lime (Soup)",2026-10-01,,,25\n'
+        '2026-10-02T08:00,82.00,,Pre meal,,2026-10-02,,,\n'
+        '2026-10-02T09:00,81.25,-0.750,Post latrine,,2026-10-02,,,\n'
+        '2026-10-03T00:00,81.00,,Checkpoint,,2026-10-03,,,\n'
     )
     connection.request('GET', WATER_MASS_PATH)
     response = connection.getresponse()
@@ -255,7 +344,9 @@ def main(chrome):
     assert evaluate(browser, session, 'buildBodyweightKcalCSV()') == expected
     assert evaluate(browser, session, r'''document.querySelector('[data-tab="trends"]').click();
       document.querySelector('#watch-steps-status dd').innerText.startsWith('2026-10-08\n16:15:00-06:00\n');''')
-    print('PASS: synced daily and water/mass CSV GET, browser parity, and offline export')
+    harness['startServer'](port, fixture.name)
+    checkWaterIntake(connection, browser, session, evaluate, waitFor)
+    print('PASS: analysis exports, offline export, and external water intake storage and display')
 
 
 if __name__ == '__main__':

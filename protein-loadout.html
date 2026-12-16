@@ -2194,7 +2194,7 @@ function openMassEventEdit(event_id)
     event_type:event.event_type,
     body_mass_raw:event.body_mass_kg != null ? fmt2(Number(event.body_mass_kg)) : '',
     mass_in_raw:event.mass_in_kg != null && event.event_type == 'food_mass' ? String(Math.round(Number(event.mass_in_kg)*1000)) : '',
-    water_volume_raw:event.water_volume_ml != null ? String(Math.round(Number(event.water_volume_ml))) : '',
+    water_volume_raw:event.water_volume_ml != null ? String(event.water_volume_ml) : '',
     water_loss:massEventCountsAsWaterLoss(event),
     anchor_reset:!!event.anchor_reset
   };
@@ -2223,8 +2223,9 @@ function saveMassEventEdit()
 
   if (event.event_type == 'water')
   {
-    num = Math.round(parseFloat(d.water_volume_raw));
-    if (isNaN(num) || num <= 0) return;
+    num = parseFloat(d.water_volume_raw);
+    if (!event.session_id) num = Math.round(num);
+    if (!Number.isFinite(num) || num <= 0) return;
 
     event.water_volume_ml = num;
     event.mass_in_kg = num/1000;
@@ -5169,7 +5170,7 @@ function buildBackupTSV()
     }
   }
 
-  pushBackupTsvSection(lines, 'mass_events', ['date', 'id', 'timestamp', 'event_type', 'body_mass_kg', 'water_volume_ml', 'mass_in_kg', 'water_loss', 'anchor_reset', 'deleted_at', 'delete_count', 'buried_at', 'scale_data', 'restored_at', 'edited_at'], state);
+  pushBackupTsvSection(lines, 'mass_events', ['date', 'id', 'timestamp', 'event_type', 'body_mass_kg', 'water_volume_ml', 'mass_in_kg', 'water_loss', 'anchor_reset', 'deleted_at', 'delete_count', 'buried_at', 'scale_data', 'restored_at', 'edited_at', 'source', 'session_id'], state);
   for (let date in g_mass_events)
   {
     let day = g_mass_events[date];
@@ -5179,7 +5180,7 @@ function buildBackupTSV()
     {
       let event = day[i];
       let scale_data = event.scale_data ? JSON.stringify(event.scale_data) : '';
-      pushBackupTsvRow(lines, [date, event.id, event.timestamp, event.event_type, event.body_mass_kg, event.water_volume_ml, event.mass_in_kg, backupTsvBool(event.water_loss), backupTsvBool(event.anchor_reset), event.deleted_at, event.delete_count, event.buried_at, scale_data, event.restored_at, event.edited_at], state);
+      pushBackupTsvRow(lines, [date, event.id, event.timestamp, event.event_type, event.body_mass_kg, event.water_volume_ml, event.mass_in_kg, backupTsvBool(event.water_loss), backupTsvBool(event.anchor_reset), event.deleted_at, event.delete_count, event.buried_at, scale_data, event.restored_at, event.edited_at, event.source, event.session_id], state);
     }
   }
 
@@ -5239,7 +5240,7 @@ function massEventExportTimestamp(date, event)
 function buildMassEventsCSV()
 {
   let dates = [];
-  let lines = ['timestamp,body_mass_kg,water_delta_kg,event,note,date'];
+  let lines = ['timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml'];
 
   for (let date in g_mass_events)
   {
@@ -5268,7 +5269,8 @@ function buildMassEventsCSV()
       if (event.event_type == 'water')
       {
         let water_ml = Number(event.water_volume_ml);
-        if (event.water_volume_ml != null && String(event.water_volume_ml).trim() != '' && Number.isFinite(water_ml)) water_delta = fmt3(water_ml/1000);
+        if (event.water_volume_ml != null && String(event.water_volume_ml).trim() != '' && Number.isFinite(water_ml))
+          water_delta = event.session_id ? String(water_ml/1000) : fmt3(water_ml/1000);
       }
       else if (massEventCountsAsWaterLoss(event) && info.mass_out_kg != null)
       {
@@ -5281,7 +5283,8 @@ function buildMassEventsCSV()
         + ',' + csvCell(body_mass != null ? fmt2(body_mass) : '')
         + ',' + csvCell(water_delta)
         + ',' + csvCell(massEventLabel(event.event_type))
-        + ',' + csvCell(event.note || '') + ',' + csvCell(date));
+        + ',' + csvCell(event.note || '') + ',' + csvCell(date)
+        + ',' + csvCell(event.source) + ',' + csvCell(event.session_id) + ',' + csvCell(event.water_volume_ml));
     }
   }
 
@@ -6053,6 +6056,8 @@ function parseBackupTSV(text)
       setIfText(event, 'buried_at', row.buried_at);
       setIfText(event, 'restored_at', row.restored_at);
       setIfText(event, 'edited_at', row.edited_at);
+      setIfText(event, 'source', row.source);
+      setIfText(event, 'session_id', row.session_id);
       if (row.scale_data) event.scale_data = JSON.parse(row.scale_data);
 
       if (date && event.id && event.event_type)
@@ -7863,7 +7868,7 @@ function migrateMassEvents()
       if (!event.timestamp) event.timestamp = date + 'T00:00';
       if (event.event_type == 'water')
       {
-        if (event.water_volume_ml != null) event.water_volume_ml = Math.round(Number(event.water_volume_ml) || 0);
+        if (event.water_volume_ml != null && !event.session_id) event.water_volume_ml = Math.round(Number(event.water_volume_ml) || 0);
         if (event.mass_in_kg == null && event.water_volume_ml != null) event.mass_in_kg = event.water_volume_ml/1000;
       }
       if (event.event_type == 'food_mass')
@@ -9264,7 +9269,7 @@ function renderMassEventEditRow(event)
     h += `<div class="mass-water-edit-fields">
       ${time_input}
       <span class="unitinput">
-        <input type="text" inputmode="numeric" aria-label="Water volume in millilitres" data-massedit="water_volume" value="${esc(d.water_volume_raw)}">
+        <input type="text" inputmode="${event.session_id ? 'decimal' : 'numeric'}" aria-label="Water volume in millilitres" data-massedit="water_volume" value="${esc(d.water_volume_raw)}">
         <span class="unitghost">mL</span>
       </span>
     </div>`;
@@ -9330,7 +9335,8 @@ function renderMassEventRow(event, info)
 
   if (event.event_type == 'water')
   {
-    primary = '+' + Math.round(Number(event.water_volume_ml) || 0) + ' mL';
+    let ml = Number(event.water_volume_ml) || 0;
+    primary = '+' + (event.session_id ? ml : Math.round(ml)) + ' mL';
     detail = event.food_water ? event.note : '+' + formatMassKg(waterEventMassKg(event), false);
   }
   else if (event.event_type == 'food_mass')
@@ -9373,29 +9379,54 @@ function renderMassEventRow(event, info)
   </div>`;
 }
 
-function renderWaterGroup(events, event_info)
+function waterIntakeSessionKey(event)
+{
+  if (event.event_type != 'water' || !event.session_id || massEventIsDeleted(event)) return '';
+  return JSON.stringify([event.source, event.session_id]);
+}
+
+function renderWaterGroup(events, event_info, session = '')
 {
   let first = events[0];
-  let id = 'water-group:' + first.id;
+  let id = session ? 'water-session:' + g_view_date + ':' + session : 'water-group:' + first.id;
   let open = document.getElementById(id)?.open || events.some(event => event.id == g_mass_edit_id);
   let volume_ml = 0;
   let rows = '';
   for (let event of events)
   {
     volume_ml += Number(event.water_volume_ml) || 0;
-    rows += renderMassEventRow(event, event_info[event.id] || {});
+    if (!session || open) rows += renderMassEventRow(event, event_info[event.id] || {});
   }
-  return `<details class="mass-water-group" id="${esc(id)}"${open ? ' open' : ''}>
+  let time = massEventDisplayTime(first);
+  let last_time = massEventDisplayTime(events.at(-1));
+  if (session && time != last_time) time += ' – ' + last_time;
+  let title = session ? first.source : 'Water';
+  let count = events.length + (session ? (events.length == 1 ? ' sip' : ' sips') : ' entries');
+  let ongoing = session && g_view_date == todayISO() ? ' · Ongoing' : '';
+  let session_attribute = session ? ` data-water-session="${esc(session)}"` : '';
+  return `<details class="mass-water-group" id="${esc(id)}"${session_attribute}${open ? ' open' : ''}>
     <summary class="mass-event" data-mass-event-type="water">
-      <span class="mass-event-time">${esc(massEventDisplayTime(first))}</span>
+      <span class="mass-event-time">${esc(time)}</span>
       <span class="mass-event-main">
-        <span class="mass-event-title">Water</span>
-        <span class="mass-event-detail"><span class="mass-event-amount">+${Math.round(volume_ml)} mL</span> · <span class="mass-water-group-count">${events.length} entries</span></span>
+        <span class="mass-event-title">${esc(title)}</span>
+        <span class="mass-event-detail"><span class="mass-event-amount">+${Math.round(volume_ml)} mL</span> · <span class="mass-water-group-count">${count}</span>${ongoing}</span>
       </span>
     </summary>
     ${rows}
   </details>`;
 }
+
+document.addEventListener('toggle', function showWaterIntakeSips(event)
+{
+  let session = event.target;
+  if (!session.dataset.waterSession || !session.open || !session.isConnected || session.children.length > 1) return;
+  let rows = '';
+  for (let sip of sortedVisibleMassEvents(g_view_date))
+  {
+    if (waterIntakeSessionKey(sip) == session.dataset.waterSession) rows += renderMassEventRow(sip, {});
+  }
+  session.insertAdjacentHTML('beforeend', rows);
+}, true);
 
 function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydrationMassLedger(g_view_date, scale))
 {
@@ -9441,9 +9472,27 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
       </div>
     </div>`;
 
+  let sessions = {};
+  for (let event of events)
+  {
+    let session = waterIntakeSessionKey(event);
+    if (!session) continue;
+    if (!sessions[session]) sessions[session] = [];
+    sessions[session].push(event);
+  }
   for (let i = 0; i < events.length; ++i)
   {
     let event = events[i];
+    let session = waterIntakeSessionKey(event);
+    if (session)
+    {
+      if (sessions[session][0] == event)
+      {
+        h += renderWaterGroup(sessions[session], ledger.event_info, session);
+        ++rendered_count;
+      }
+      continue;
+    }
     let reading = scale_rows[isMassCheckpoint(event) ? 'checkpoint:' + event.id : event.id];
     if (reading && !massEventIsDeleted(event))
     {
@@ -9465,7 +9514,7 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
       for (; end < events.length; ++end)
       {
         let next = events[end];
-        if (next.event_type != 'water' || !next.timestamp || massEventIsDeleted(next)) break;
+        if (next.event_type != 'water' || !next.timestamp || massEventIsDeleted(next) || next.session_id) break;
         if (Boolean(next.food_water) != Boolean(event.food_water)) break;
         let next_time = massEventMillis(next);
         if (!last_time || !next_time || next_time - last_time > 5*60000) break;

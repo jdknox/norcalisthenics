@@ -104,6 +104,30 @@ For analysis, skip rows with `ignored=1`. The flag follows Hydration's ignore
 and include choices and automatic scale exclusions. The JSON weigh-in feed
 uses a boolean `ignored` field.
 
+### Log water from a LAN service
+
+Send `text/csv` to `POST /api/water-intake` using the Pi's normal LAN URL.
+Set `source` once in the URL. Add `session_id` only if you want a separate
+Hydration row for the same source on the same logging day. It defaults to
+`default`.
+
+```sh
+curl 'https://protein.proovd.com/api/water-intake?source=Desk%20water' \
+  -H 'Content-Type: text/csv' --data-binary @sips.csv
+```
+
+```csv
+id,timestamp,water_ml
+sip-42,2026-12-16T10:24:06-06:00,18.5
+sip-43,2026-12-16T10:29:14-06:00,12
+```
+
+Give each sip a stable ID unique to its source. Reuse it on retries. The
+CSV receipt reports `added` and `duplicates`. HTTP 201 means at least one sip
+was added. HTTP 200 means all sips were duplicates. Errors are plain text.
+The water/mass CSV includes the individual timestamps, `source`, `session_id`,
+and `water_ml`.
+
 ## Editing notes
 
 - code style is procedural and intentionally old-school

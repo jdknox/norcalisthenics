@@ -530,6 +530,91 @@ def proteinLoggingDate(timestamp, days):
     return date
 
 
+def currentProteinLoggingDate(days, now):
+    if days and days[-1][1] <= proteinLoggingTimestamp(now.isoformat()):
+        date, _, closed_at, _ = days[-1]
+        return proteinLoggingDateAfter(date, now.date().isoformat()) if closed_at else date
+    return (now - timedelta(hours=1)).date().isoformat()
+
+
+def parseWaterIntakeCSV(text, source, session):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 _.\-]{0,79}', source):
+        raise ValueError('Supply a source name of up to 80 characters.')
+    if not re.fullmatch(r'[A-Za-z0-9_.\-]{1,80}', session):
+        raise ValueError('Supply a session_id using letters, digits, dots, underscores, or hyphens.')
+    rows = csv.DictReader(io.StringIO(text.removeprefix('\ufeff'), newline=''), strict=True)
+    fields = ('id', 'timestamp', 'water_ml')
+    if not rows.fieldnames or len(rows.fieldnames) != len(fields) or set(rows.fieldnames) != set(fields):
+        raise ValueError('Use CSV headers id, timestamp, water_ml.')
+    events = []
+    for row in rows:
+        if None in row or None in row.values():
+            raise ValueError(f'CSV line {rows.line_num} must have three fields.')
+        sip_id = row['id']
+        timestamp = row['timestamp']
+        if not re.fullmatch(r'[A-Za-z0-9_.\-]{1,80}', sip_id):
+            raise ValueError('Each sip requires a stable id.')
+        if not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)', timestamp):
+            raise ValueError('Each sip requires an ISO timestamp with seconds and a timezone offset.')
+        ml = float(row['water_ml'])
+        if not 0 < ml < math.inf:
+            raise ValueError('Each sip requires a positive water_ml number.')
+        timestamp = datetime.fromisoformat(timestamp).astimezone(BODY_COMP_TIME_ZONE).isoformat(timespec='milliseconds')
+        events.append({
+            'id':'water-intake:' + source + ':' + sip_id, 'timestamp':timestamp, 'event_type':'water',
+            'source':source, 'session_id':session, 'water_volume_ml':ml, 'mass_in_kg':ml/1000
+        })
+    if not events:
+        raise ValueError('Supply at least one CSV row with sip data.')
+    return events
+
+
+def appendWaterIntake(events):
+    key = 'protein-loadout:v1'
+    storage_lock.acquire()
+    try:
+        data = readSharedStorageFile()
+        payload = data.get(key) or {'foods':[]}
+        if isinstance(payload, str):
+            payload = parseStorageValue(payload)
+        mass_events = payload.setdefault('mass_events', {})
+        seen = {event['id'] for day in mass_events.values() for event in day if event.get('id')}
+        seen.update((payload.get('deleted_mass_event_ids') or {}).keys())
+        days = proteinLoggingDays(payload)
+        now = datetime.now(BODY_COMP_TIME_ZONE)
+        today = currentProteinLoggingDate(days, now)
+        open_day = False
+        added = 0
+        for event in events:
+            if event['id'] in seen:
+                continue
+            time = datetime.fromisoformat(event['timestamp'])
+            date = proteinLoggingDate(event['timestamp'], days) if days else (time - timedelta(hours=1)).date().isoformat()
+            if date == today:
+                open_day = True
+            mass_events.setdefault(date, []).append(event)
+            seen.add(event['id'])
+            added += 1
+        latest = days[-1] if days else None
+        if open_day and (not latest or latest[0] != today):
+            started = today + 'T00:00:00.000'
+            if latest and latest[2] and today == proteinLoggingDateAfter(latest[0], ''):
+                started = latest[2]
+            value = {'started_at':started, 'closed_at':''}
+            if not latest:
+                value['legacy_bedtime_before'] = proteinLoggingTimestamp(now.isoformat())
+            mass_events[today].append({
+                'id':'water-intake-day:' + today, 'timestamp':now.astimezone(timezone.utc).isoformat(timespec='milliseconds'),
+                'event_type':'scale_record', 'scale_data':{'key':'logging_day', 'value':value}
+            })
+        if added:
+            data[key] = payload
+            writeSharedStorageFile(data)
+        return added, len(events) - added
+    finally:
+        storage_lock.release()
+
+
 def proteinScaleRecordsByDate(payload):
     records = {}
     deleted_ids = payload.get('deleted_mass_event_ids') or {}
@@ -638,7 +723,7 @@ def writeProteinWaterMassDay(writer, date, events):
             raw_ml = event.get('water_volume_ml')
             ml = float(raw_ml) if raw_ml != None and str(raw_ml).strip() else None
             if not event.get('food_water'):
-                if ml != None:
+                if ml != None and not event.get('session_id'):
                     ml = roundProteinExportNumber(ml)
                 mass = float(event.get('mass_in_kg') or 0) if event.get('mass_in_kg') != None else (ml or 0)/1000
                 drinks.append((time, mass))
@@ -677,9 +762,13 @@ def writeProteinWaterMassDay(writer, date, events):
                 intake = sum((kg for t, _, kg in intakes if prev_time < t <= time), 0.0)
                 water = -(prev_mass + intake - mass)
             previous = (time, mass)
+        water_kg = formatProteinExportNumber(water, 3) if water != None and not event.get('session_id') else water
+        volume_ml = event.get('water_volume_ml') if kind == 'water' else ''
+        if isinstance(volume_ml, float) and volume_ml.is_integer():
+            volume_ml = int(volume_ml)
         writer.writerow([proteinMassEventTimestamp(event, date), formatProteinExportNumber(mass, 2) if mass != None else '',
-                         formatProteinExportNumber(water, 3) if water != None else '',
-                         labels[kind], event.get('note') or '', date])
+                         water_kg, labels[kind], event.get('note') or '', date, event.get('source') or '',
+                         event.get('session_id') or '', volume_ml])
 
 
 def buildProteinWaterMassCSV(payload):
@@ -689,7 +778,7 @@ def buildProteinWaterMassCSV(payload):
     deleted_mass_ids = payload.get('deleted_mass_event_ids') or {}
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
-    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note', 'date'])
+    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note', 'date', 'source', 'session_id', 'water_ml'])
     for date in sorted(log.keys() | mass_events.keys()):
         events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
         entries = log.get(date)
@@ -701,11 +790,7 @@ def buildProteinWaterMassCSV(payload):
 
 def buildProteinBodyweightKcalCSV(payload, watch_steps):
     now = datetime.now(BODY_COMP_TIME_ZONE)
-    today = (now - timedelta(hours=1)).date().isoformat()
-    days = proteinLoggingDays(payload)
-    if days and days[-1][1] <= now.isoformat(timespec='milliseconds')[:23]:
-        date, _, closed_at, _ = days[-1]
-        today = proteinLoggingDateAfter(date, now.date().isoformat()) if closed_at else date
+    today = currentProteinLoggingDate(proteinLoggingDays(payload), now)
     bodyweights = payload.get('bodyweight_by_date') or {}
     log = payload.get('log') or {}
     mass_events = payload.get('mass_events') or {}
@@ -770,7 +855,7 @@ def buildProteinBodyweightKcalCSV(payload, watch_steps):
                 volume_ml = float(event.get('water_volume_ml') or 0)
                 if event.get('food_water'):
                     food_water_kg += volume_ml/1000
-                else:
+                elif not event.get('session_id'):
                     volume_ml = roundProteinExportNumber(volume_ml)
                 mass_kg = event.get('mass_in_kg')
                 mass_kg = volume_ml/1000 if mass_kg == None else float(mass_kg or 0)
@@ -1530,6 +1615,27 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
         return writePlainText(self, 404, 'not found\n', 'text/plain; charset=utf-8')
 
     def do_POST(self):
+        url = urllib.parse.urlparse(self.path)
+        if url.path == '/api/water-intake':
+            plain_text = 'text/plain; charset=utf-8'
+            if self.headers.get_content_type() != 'text/csv':
+                return writePlainText(self, 415, 'Send text/csv.\n', plain_text)
+            query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+            sources = query.get('source', [])
+            sessions = query.get('session_id', ['default'])
+            if len(sources) != 1 or len(sessions) != 1:
+                return writePlainText(self, 400, 'Supply one source and optionally one session_id.\n', plain_text)
+            length_text = self.headers.get('Content-Length', '')
+            if not re.fullmatch(r'[0-9]{1,5}', length_text) or not 0 < int(length_text) <= 65536:
+                return writePlainText(self, 400, 'Send a CSV body of up to 65536 bytes.\n', plain_text)
+            try:
+                text = readRequestText(self)
+                events = parseWaterIntakeCSV(text, sources[0], sessions[0])
+            except (csv.Error, OverflowError, ValueError) as error:
+                return writePlainText(self, 400, f'{error}\n', plain_text)
+            added, duplicates = appendWaterIntake(events)
+            receipt = f'added,duplicates\r\n{added},{duplicates}\r\n'
+            return writePlainText(self, 201 if added else 200, receipt, 'text/csv; charset=utf-8')
         return self.do_PUT()
 
 
