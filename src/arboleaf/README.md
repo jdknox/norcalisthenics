@@ -26,6 +26,15 @@ Three systemd services on `rpi`, all deployed by `./deploy.sh` (rsync to
 Sips are only detected while a session is open. Start and stop it on the
 dashboard.
 
+On the HTTPS protein site in Chrome for Android, select **Enable desk-water
+NFC**, scan a tag and name its container. Tap the recording container's tag
+before taking it off the scale to end the session. Put the container back and
+tap again. If its settled weight has changed by at least 2 g, choose a saved
+weight to compare against. Start with the current weight, log the confirmed
+drop and start, or keep recording off. After a re-tare, use the current
+weight as the new anchor. A container's history shows its last three distinct
+weights and offers an undo once a linked sip has synced.
+
 1. Lift: the weight drops at least `LIFT_G` (30 g) below the last settled hold.
 2. Return: a hold settles (`SETTLE_SECONDS` = 3) back on the scale.
 3. Sip: the cup came back at least `MIN_SIP_G` (2 g) lighter than before the
@@ -43,6 +52,9 @@ Files in `~/.local/state/norcalisthenics-arboleaf/`:
 - `water-outbox.csv`: sips not yet sent. The dashboard posts them every 5 s to
   the protein site's `POST /api/water-intake` (see the root `README.md`).
 - `water-lifted.csv`: exists only while a cup is off the scale.
+- `water-containers.json` and `water-weights-<tag>.json`: container names and
+  recent settled weights. Tagged starts also store their confirmed anchor in
+  `water-sessions.csv`.
 
 ## Debug tools
 

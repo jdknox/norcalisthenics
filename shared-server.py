@@ -8,6 +8,7 @@ import csv
 import glob
 import gzip
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -1413,6 +1414,24 @@ def requestHost(handler):
     return host.split(':')[0].lower()
 
 
+def proxyDeskWater(handler):
+    if handler.headers.get('X-Arboleaf-Control') != 'dashboard':
+        return writeJsonText(handler, 403, {'error': 'Desk-water control header required.'})
+    length = handler.headers.get('Content-Length', '')
+    if not re.fullmatch(r'[0-9]{1,4}', length) or not 0 < int(length) <= 1024:
+        return writeJsonText(handler, 400, {'error': 'Supply a desk-water request of up to 1024 bytes.'})
+    if handler.headers.get_content_type() != 'application/json':
+        return writeJsonText(handler, 415, {'error': 'Send a JSON desk-water request.'})
+    port = int(os.environ.get('ARBOLEAF_DASHBOARD_PORT', '8012'))
+    dashboard = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+    body = handler.rfile.read(int(length))
+    dashboard.request('POST', '/api/desk-water', body, {'X-Arboleaf-Control': 'dashboard', 'Content-Type': 'application/json'})
+    response = dashboard.getresponse()
+    result = response.read().decode('utf-8')
+    dashboard.close()
+    return writePlainText(handler, response.status, result, 'application/json; charset=utf-8')
+
+
 class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         noCacheHeaders(self)
@@ -1618,6 +1637,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path == '/api/desk-water':
+            return proxyDeskWater(self)
         if url.path == '/api/water-intake':
             plain_text = 'text/plain; charset=utf-8'
             if self.headers.get_content_type() != 'text/csv':

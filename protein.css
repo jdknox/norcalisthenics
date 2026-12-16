@@ -225,6 +225,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .smallbtn{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 9px;background:var(--panel);cursor:pointer}
 .smallbtn:hover{color:var(--text);border-color:var(--line2)}
 .smallbtn:disabled{opacity:.4;cursor:default}
+.smallbtn[data-a="desk-water-reference"][aria-pressed="true"]{color:var(--green);border-color:var(--green)}
 .smallbtn[data-a="scoop-add-item-open"]{color:var(--green);border-color:var(--green)}
 .smallbtn[data-a="scoop-add-item-open"]:hover{color:var(--bg);background:var(--green)}
 .smallbtn[data-a="recipe-new"]{color:var(--blue);border-color:var(--blue)}

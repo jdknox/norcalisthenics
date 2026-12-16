@@ -7,6 +7,7 @@ import time
 
 import arboreader
 import cs10e_probe
+import desk_water
 import water
 
 source_dir = __file__.rsplit('/', 1)[0]
@@ -82,6 +83,8 @@ def readWater(history=None):
         for session in sessions:
             ended_at = session['ended_at'] or float('inf')
             volumes = [ml for start, ml in sips if session['started_at'] <= start <= ended_at]
+            if session['manual_ml']:
+                volumes.append(session['manual_ml'])
             rows.append({'started_at': session['started_at'], 'ended_at': session['ended_at'],
                          'sips': len(volumes), 'total_ml': round(sum(volumes), 1)})
         water_sessions_cache['key'] = key
@@ -191,14 +194,19 @@ def postContext(handler):
 
 def postWater(handler):
     length = handler.headers.get('Content-Length')
-    if length == None or not length.isdecimal() or int(length) > 256:
-        return sendJson(handler, 400, {'error': 'Water body must be at most 256 bytes.'})
+    limit = 1024 if handler.path == '/api/desk-water' else 256
+    if length == None or not length.isdecimal() or int(length) > limit:
+        return sendJson(handler, 400, {'error': f'Water body must be at most {limit} bytes.'})
     try:
         body = json.loads(handler.rfile.read(int(length)))
     except ValueError:
         body = None
+    if handler.path == '/api/desk-water':
+        code, reply = desk_water.applyWaterControl(body, readState)
+        return sendJson(handler, code, reply)
     if not isinstance(body, dict) or body.get('action') not in ('start', 'end'):
         return sendJson(handler, 400, {'error': 'Body must be {"action": "start" or "end"}.'})
+    desk_water.pending_weight = None
     if body['action'] == 'start':
         water.startSession()
     else:
@@ -214,7 +222,7 @@ def postRequest(handler):
         return postTimeout(handler)
     if handler.path == '/api/context':
         return postContext(handler)
-    if handler.path == '/api/water':
+    if handler.path in ('/api/water', '/api/desk-water'):
         return postWater(handler)
     actions = {'/api/connect': True, '/api/disconnect': False}
     if handler.path not in actions:

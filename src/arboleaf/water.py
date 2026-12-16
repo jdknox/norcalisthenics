@@ -1,6 +1,7 @@
 import csv
 import datetime
 import io
+import json
 import os
 import time
 import urllib.error
@@ -26,11 +27,13 @@ state_dir = os.path.expanduser(os.environ.get('ARBOLEAF_STATE_DIR', '~/.local/st
 # Every desk session (session_id, started_at, ended_at; ISO times), oldest first. The open session
 # is the last row, with ended_at blank. Its sips are the holds marked with one between those times.
 sessions_path = f'{state_dir}/water-sessions.csv'
-SESSION_COLUMNS = ['session_id', 'started_at', 'ended_at']
+SESSION_COLUMNS = ['session_id', 'started_at', 'ended_at', 'tag', 'anchor_g', 'manual_ml']
 # Sips waiting to be sent (id, timestamp, water_ml; no header). The sender moves them to
 # sending_path before posting, renaming the outbox first so new sips land in a fresh one.
 outbox_path = f'{state_dir}/water-outbox.csv'
 sending_path = f'{state_dir}/water-sending.csv'
+# Confirmed return sips are stored with the session, then moved into the existing delivery queue.
+manual_cursor_path = f'{state_dir}/water-manual-cursor.json'
 
 # Only weight changes count, never the zero, so the tare doesn't matter (cup on or off, or drifted).
 # A frame LIFT_G below the last settled weight means the cup came off; the lowest frame while it is
@@ -39,12 +42,13 @@ LIFT_G = 30.0
 # A weight counts once it has held SETTLE_SECONDS; smaller drops than MIN_SIP_G are noise and drift.
 SETTLE_SECONDS = 3.0
 MIN_SIP_G = 2.0
+SAVED_WEIGHT_COUNT = 3
 # Rows per request, well under the site's 64 KiB limit.
 BATCH_ROWS = 500
 
 
-def isoTime(seconds):
-    return datetime.datetime.fromtimestamp(seconds).astimezone().isoformat(timespec='seconds')
+def isoTime(seconds, timespec='seconds'):
+    return datetime.datetime.fromtimestamp(seconds).astimezone().isoformat(timespec=timespec)
 
 
 def readRows(path):
@@ -71,9 +75,34 @@ def parseIsoTime(text):
     return datetime.datetime.fromisoformat(text).timestamp() if text else None
 
 
+def readWaterJson(path, default):
+    if not os.access(path, os.F_OK):
+        return default
+    handle = open(path, encoding='utf-8')
+    value = json.load(handle)
+    handle.close()
+    return value
+
+
+def writeWaterJson(path, value):
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    handle = open(path + '.tmp', 'w', encoding='utf-8')
+    json.dump(value, handle)
+    handle.close()
+    os.replace(path + '.tmp', path)
+
+
 def readSessions():
-    return [{'session_id': row[0], 'started_at': parseIsoTime(row[1]), 'ended_at': parseIsoTime(row[2])}
-            for row in readRows(sessions_path)[1:]]
+    sessions = []
+    for row in readRows(sessions_path)[1:]:
+        session = {'session_id': row[0], 'started_at': parseIsoTime(row[1]), 'ended_at': parseIsoTime(row[2]),
+                   'tag': '', 'anchor_g': None, 'manual_ml': None}
+        if len(row) == len(SESSION_COLUMNS) and row[3]:
+            session['tag'] = row[3]
+            session['anchor_g'] = float(row[4])
+            session['manual_ml'] = float(row[5]) if row[5] else None
+        sessions.append(session)
+    return sessions
 
 
 def readSession():
@@ -89,8 +118,9 @@ def writeSessions(sessions):
     writer = csv.writer(handle, lineterminator='\n')
     writer.writerow(SESSION_COLUMNS)
     for session in sessions:
-        ended_at = isoTime(session['ended_at']) if session['ended_at'] != None else ''
-        writer.writerow([session['session_id'], isoTime(session['started_at']), ended_at])
+        ended_at = isoTime(session['ended_at'], 'milliseconds') if session['ended_at'] != None else ''
+        writer.writerow([session['session_id'], isoTime(session['started_at'], 'milliseconds'), ended_at,
+                         session['tag'], session['anchor_g'], session['manual_ml']])
     handle.close()
     os.replace(sessions_path + '.tmp', sessions_path)
 
@@ -104,12 +134,53 @@ def endSession(now=None):
     return sessions
 
 
-def startSession():
+def startSession(tag='', anchor_g=None, manual_ml=None):
     now = time.time()
-    sessions = endSession(now)
+    sessions = readSessions()
+    if sessions and sessions[-1]['ended_at'] == None:
+        sessions[-1]['ended_at'] = now
     stamp = datetime.datetime.fromtimestamp(now).strftime('%Y%m%dT%H%M%S')
-    sessions.append({'session_id': f'desk-{stamp}-{uuid.uuid4().hex[:6]}', 'started_at': now, 'ended_at': None})
+    sessions.append({'session_id': f'desk-{stamp}-{uuid.uuid4().hex[:6]}', 'started_at': now, 'ended_at': None,
+                     'tag': tag, 'anchor_g': anchor_g, 'manual_ml': manual_ml})
     writeSessions(sessions)
+
+
+def manualSipId(session):
+    return 'sip-' + session['session_id']
+
+
+def recentWeights(records):
+    recent = []
+    for record in sorted(records, key=lambda weight: weight['at'], reverse=True):
+        if any(round(abs(record['grams'] - saved['grams']), 1) < MIN_SIP_G for saved in recent):
+            continue
+        recent.append(record)
+        if len(recent) == SAVED_WEIGHT_COUNT:
+            break
+    return recent
+
+
+def tagWeights(tag):
+    return readWaterJson(f'{state_dir}/water-weights-{tag}.json', [])
+
+
+def knownWeights(tag, sessions):
+    records = tagWeights(tag)
+    for session in reversed(sessions):
+        if session['tag'] != tag:
+            continue
+        sip_id = manualSipId(session) if session['manual_ml'] else ''
+        records.append({'id': session['session_id'], 'grams': session['anchor_g'], 'at': session['started_at'],
+                        'sip_id': sip_id, 'water_ml': session['manual_ml']})
+    return recentWeights(records)
+
+
+def rememberWeight(session, grams, now, sip_id='', water_ml=None):
+    tag = session['tag']
+    if not tag:
+        return
+    record = {'id': uuid.uuid4().hex, 'grams': round(grams, 1), 'at': now, 'sip_id': sip_id, 'water_ml': water_ml}
+    writeWaterJson(f'{state_dir}/water-weights-{tag}.json', recentWeights([record] + tagWeights(tag)))
 
 
 def holdSettled(hold):
@@ -121,7 +192,7 @@ def holdSettled(hold):
 # zero the scale again, so after any reconnect the first settled reading must match that empty
 # reading within REZERO_G before the old weight is trusted; otherwise tracking starts over.
 lifted_path = f'{state_dir}/water-lifted.csv'
-LIFTED_COLUMNS = ['lifted_at', 'before_g', 'before_sd_g', 'empty_g', 'empty_settled_g']
+LIFTED_COLUMNS = ['lifted_at', 'before_g', 'before_sd_g', 'empty_g', 'empty_settled_g', 'session_id']
 REZERO_G = 2.0
 
 
@@ -129,15 +200,21 @@ def newTracker():
     # before: the last settled hold; lifted_at: when the cup left the scale; empty_g: the lowest
     # frame since; empty_settled: the empty scale's settled reading; check_zero: waiting for the
     # first settled reading after a reconnect.
-    tracker = {'before': None, 'lifted_at': None, 'empty_g': None, 'empty_settled': None, 'check_zero': False}
+    session = readSession()
+    tracker = {'before': None, 'lifted_at': None, 'empty_g': None, 'empty_settled': None, 'check_zero': False,
+               'session_id': session['session_id'] if session else None}
     rows = readRows(lifted_path)
-    if len(rows) == 2 and readSession() != None:
-        lifted = dict(zip(LIFTED_COLUMNS, rows[1]))
-        tracker['before'] = {'mean': float(lifted['before_g']), 'sd': float(lifted['before_sd_g'])}
-        tracker['lifted_at'] = float(lifted['lifted_at'])
-        tracker['empty_g'] = float(lifted['empty_g'])
-        tracker['empty_settled'] = float(lifted['empty_settled_g']) if lifted['empty_settled_g'] else None
-        tracker['check_zero'] = True
+    if len(rows) != 2:
+        return tracker
+    lifted = dict(zip(rows[0], rows[1]))
+    if session == None or lifted.get('session_id', session['session_id']) != session['session_id'] or float(lifted['lifted_at']) < session['started_at']:
+        forgetLifted(tracker)
+        return tracker
+    tracker['before'] = {'mean': float(lifted['before_g']), 'sd': float(lifted['before_sd_g'])}
+    tracker['lifted_at'] = float(lifted['lifted_at'])
+    tracker['empty_g'] = float(lifted['empty_g'])
+    tracker['empty_settled'] = float(lifted['empty_settled_g']) if lifted['empty_settled_g'] else None
+    tracker['check_zero'] = True
     return tracker
 
 
@@ -147,7 +224,7 @@ def saveLifted(tracker):
     empty_settled = '' if tracker['empty_settled'] == None else f'{tracker["empty_settled"]:.2f}'
     csv.writer(handle, lineterminator='\n').writerows([LIFTED_COLUMNS, [
         f'{tracker["lifted_at"]:.3f}', f'{tracker["before"]["mean"]:.2f}', f'{tracker["before"]["sd"]:.2f}',
-        f'{tracker["empty_g"]:.2f}', empty_settled]])
+        f'{tracker["empty_g"]:.2f}', empty_settled, tracker['session_id']]])
     handle.close()
     os.replace(lifted_path + '.tmp', lifted_path)
 
@@ -173,9 +250,15 @@ def trackSips(tracker, grams, hold, now):
     session = readSession()
     if session == None:
         tracker['before'] = None
+        tracker['session_id'] = None
         if tracker['lifted_at'] != None:
             forgetLifted(tracker)
         return
+    if tracker['session_id'] != session['session_id']:
+        forgetLifted(tracker)
+        tracker['session_id'] = session['session_id']
+        anchor_g = session['anchor_g']
+        tracker['before'] = {'mean': anchor_g, 'sd': 0.0} if anchor_g != None else None
     if tracker['lifted_at'] == None:
         if tracker['before'] != None and grams < tracker['before']['mean'] - LIFT_G:
             tracker['lifted_at'] = now
@@ -210,8 +293,10 @@ def trackSips(tracker, grams, hold, now):
         hold['sip_ml'] = round(drop, 1)
         hold['sip_id'] = 'sip-' + uuid.uuid4().hex[:16]
         appendRow(outbox_path, [hold['sip_id'], isoTime(tracker['lifted_at']), hold['sip_ml']])
+        rememberWeight(session, hold['mean'], now, hold['sip_id'], hold['sip_ml'])
         print(f'sip {drop:.1f} mL ({before["mean"]:.2f} -> {hold["mean"]:.2f} g)', flush=True)
     elif drop <= -MIN_SIP_G:
+        rememberWeight(session, hold['mean'], now)
         print(f'cup refilled or swapped: {before["mean"]:.2f} -> {hold["mean"]:.2f} g', flush=True)
     tracker['before'] = dict(hold)
     forgetLifted(tracker)
@@ -229,6 +314,14 @@ def sendOutbox():
             os.remove(taking_path)
         if step == 0 and os.access(outbox_path, os.F_OK):
             os.replace(outbox_path, taking_path)
+    sessions = readSessions()
+    cursor = readWaterJson(manual_cursor_path, 0)
+    if cursor < len(sessions):
+        for session in sessions[cursor:]:
+            if session['manual_ml']:
+                appendRow(sending_path, [manualSipId(session), isoTime(session['started_at']), session['manual_ml']])
+        # If interrupted before updating the cursor, the server deduplicates the repeated sip IDs.
+        writeWaterJson(manual_cursor_path, len(sessions))
     pending = readRows(sending_path)
     if not pending:
         return ''
