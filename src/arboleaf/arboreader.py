@@ -27,15 +27,23 @@ CCCD_HANDLE = 0x0013
 WRITE_HANDLE = 0x0015
 NOTIFY_HANDLE = 0x0012
 # Standard Battery Service (0x180F, handles 0x0004-0x0006): Battery Level (0x2A19), read-only, one
-# byte of percent. The app never reads it; the logger reads it on connect and every BATTERY_SECONDS.
+# byte of percent. The app never reads it; the logger reads it on connect and every BATTERY_SECONDS
+# (often, while looking for a charging indicator).
 BATTERY_LEVEL_HANDLE = 0x0006
-BATTERY_SECONDS = 600
+# Vendor service 0xAE00: AE01 (0x0082, write only) and AE02 (0x0084, notify only, CCCD 0x0085). The
+# app uses neither. The logger subscribes to AE02 and logs what it sends, looking for a charging
+# state; it never writes AE01.
+AE02_CCCD_HANDLE = 0x0085
+BATTERY_SECONDS = 60
 DEFAULT_TIMEOUT_SECONDS = 1800  # 30 min, the 19 05 0E 10 3C the app sent in the first capture
 # Tested: the scale ignores timeouts outside 120-1800 s and keeps its previous one.
 MIN_TIMEOUT_SECONDS = 120
 MAX_TIMEOUT_SECONDS = 1800
 # With keep_alive on, the timeout command is resent this often to restart the scale's countdown.
 KEEP_ALIVE_SECONDS = 60
+# Below this battery level keep-alive pauses for the rest of the connection, so the scale's own
+# auto-off countdown (30 min when always on) runs out and powers it off. The setting stays as it is.
+LOW_BATTERY_PERCENT = 90
 
 ATT_READ_REQ = 0x0A
 ATT_READ_RSP = 0x0B
@@ -255,6 +263,33 @@ def decodeWeightFrame(frame):
     return {'value': value, 'unit': unit, 'flags': frame[8], 'format': frame[11], 'timeout_seconds': timeout_seconds}
 
 
+# Weight frame flag bits with a known meaning (tare, negative, stable, under 1 kg) and the tenths
+# format bit; the rest are unexplained.
+KNOWN_FLAG_BITS = 0x01 | 0x02 | 0x08 | 0x10
+KNOWN_FORMAT_BITS = 0x40
+
+
+def undecodedBytes(pdu):
+    # What a PDU carries beyond the decoded weight: a weight frame without its weight, checksum and
+    # known flag and format bits; any other PDU whole. A change in these may be the charging state.
+    frame = pdu[3:]
+    if pdu[0] != ATT_NOTIFY or len(frame) != 18 or frame[0] != 0x10:
+        return pdu
+    return frame[:8] + bytes([frame[8] & ~KNOWN_FLAG_BITS & 0xFF]) + bytes([frame[11] & ~KNOWN_FORMAT_BITS & 0xFF]) + frame[12:17]
+
+
+def logUndecodedChange(last_undecoded, pdu):
+    # Logs a PDU whenever its undecoded bytes differ from the last of its kind (opcode, and the
+    # handle and message type for notifications), so a charger plugged in or out shows which byte flips.
+    kind = pdu[:1] + (pdu[1:4] if pdu[0] == ATT_NOTIFY else b'')
+    undecoded = undecodedBytes(pdu)
+    if last_undecoded.get(kind) == undecoded:
+        return
+    last_undecoded[kind] = undecoded
+    stamp = time.strftime('%H:%M:%S')
+    print(f'{stamp} raw {pdu.hex(" ")}', flush=True)
+
+
 def addToHold(history, now, grams, step):
     # Stable frames within one display step of a hold's mean belong to it: a weight between two
     # steps flickers between them, and the hold averages that out. Frames arrive at a steady rate
@@ -279,9 +314,12 @@ def addToHold(history, now, grams, step):
 def readScale(fd, state):
     attWrite(fd, ATT_WRITE_REQ, CCCD_HANDLE, b'\x01\x00')
     readPdu(fd, state)  # write response (0x13)
+    attWrite(fd, ATT_WRITE_REQ, AE02_CCCD_HANDLE, b'\x01\x00')
     timeout_seconds = readSettings()['timeout_seconds']
     attWrite(fd, ATT_WRITE_CMD, WRITE_HANDLE, timeoutCommand(timeout_seconds))
     sent_at = time.monotonic()
+    state['timeout_sent_at'] = time.time()
+    state['keep_alive_paused'] = False
     attWrite(fd, ATT_READ_REQ, BATTERY_LEVEL_HANDLE, b'')
     battery_read_at = time.monotonic()
     state['connected'] = True
@@ -289,20 +327,25 @@ def readScale(fd, state):
     publishState(state)
 
     last_grams = None
+    last_undecoded = {}
     while True:
         pdu = readPdu(fd, state)
         if len(pdu) == 0:
             break
+        logUndecodedChange(last_undecoded, pdu)
         # The app only sends this on connect; resending mid-connection lets the dashboard change it live.
         settings = readSettings()
         if settings['timeout_seconds'] != timeout_seconds:
             timeout_seconds = settings['timeout_seconds']
             attWrite(fd, ATT_WRITE_CMD, WRITE_HANDLE, timeoutCommand(timeout_seconds))
             sent_at = time.monotonic()
+            state['timeout_sent_at'] = time.time()
             print(f'auto-off set to {timeout_seconds} s', flush=True)
-        if settings['keep_alive'] and time.monotonic() - sent_at >= KEEP_ALIVE_SECONDS:
+        keep_alive = settings['keep_alive'] and not state['keep_alive_paused']
+        if keep_alive and time.monotonic() - sent_at >= KEEP_ALIVE_SECONDS:
             attWrite(fd, ATT_WRITE_CMD, WRITE_HANDLE, timeoutCommand(timeout_seconds))
             sent_at = time.monotonic()
+            state['timeout_sent_at'] = time.time()
         if time.monotonic() - battery_read_at >= BATTERY_SECONDS:
             attWrite(fd, ATT_READ_REQ, BATTERY_LEVEL_HANDLE, b'')
             battery_read_at = time.monotonic()
@@ -312,6 +355,10 @@ def readScale(fd, state):
                 print(f'battery {pdu[1]}%', flush=True)
             state['battery_percent'] = pdu[1]
             state['battery_time'] = time.time()
+            if pdu[1] < LOW_BATTERY_PERCENT and not state['keep_alive_paused']:
+                state['keep_alive_paused'] = True
+                if settings['keep_alive']:
+                    print(f'battery below {LOW_BATTERY_PERCENT}%: keep-alive paused, scale turns itself off within {timeout_seconds} s', flush=True)
             publishState(state)
             continue
         if pdu[0] != ATT_NOTIFY:
@@ -346,7 +393,8 @@ def readScale(fd, state):
 
 def main():
     state = {'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
-             'battery_percent': None, 'battery_time': None, 'error': '', 'history': [], 'live_values': []}
+             'battery_percent': None, 'battery_time': None, 'timeout_sent_at': None, 'keep_alive_paused': False,
+             'error': '', 'history': [], 'live_values': []}
     while True:
         state['connected'] = False
         state['held'] = not connectWanted()

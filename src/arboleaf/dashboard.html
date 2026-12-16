@@ -324,6 +324,11 @@ function renderStatus(state)
     {
         label += ' · battery ' + state.battery_percent + '%';
     }
+    // Under 90% the logger stops keeping the scale on; its own auto-off countdown then runs out.
+    if (state.connected && state.keep_alive && state.keep_alive_paused)
+    {
+        label += ' · low, off by ' + formatClock(state.timeout_sent_at + state.timeout_seconds).slice(0, 5);
+    }
     let connection = document.getElementById('connection');
     connection.textContent = 'Kitchen: ' + label;
     connection.className = current ? 'connection connected' : 'connection';
