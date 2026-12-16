@@ -220,6 +220,8 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 .tabbtn{font-family:var(--mono);font-size:0.75rem;color:var(--muted);border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;padding:8px 12px;background:none;cursor:pointer}
 .tabbtn:hover{color:var(--text);background:var(--panel)}
 .tabbtn.on{color:var(--green-hi);background:var(--panel);border-color:var(--line);font-weight:666}
+.apptabs .tab-jump{margin-left:auto;flex:none;padding-inline:8px;font-size:1rem}
+[data-tab-bottom]{scroll-margin-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
 .smallbtn{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 9px;background:var(--panel);cursor:pointer}
 .smallbtn:hover{color:var(--text);border-color:var(--line2)}
 .smallbtn:disabled{opacity:.4;cursor:default}
@@ -790,7 +792,7 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
   body{font-size:calc(1rem*var(--mobile-text-scale))}
   main{padding-left:12px;padding-right:12px}
   .targetrow input{font-size:calc(1rem*var(--mobile-text-scale))}
-  .tabbtn{font-size:calc(0.8125rem*var(--mobile-text-scale));padding:8px 10px}
+  .tabbtn{font-size:calc(0.8125rem*var(--mobile-text-scale));min-width:0;padding:8px 6px;overflow-wrap:anywhere}
   .smallbtn{font-size:calc(0.78125rem*var(--mobile-text-scale));padding:6px 8px}
   .scoopactions .smallbtn{padding-left:0;padding-right:0}
   .scoopsearch input{font-size:calc(0.875rem*var(--mobile-text-scale))}

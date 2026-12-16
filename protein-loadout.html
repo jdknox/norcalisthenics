@@ -8420,6 +8420,7 @@ function renderTabBar()
     <button class="tabbtn${pantry_on}" data-a="tab-open" data-tab="pantry">pantry log</button>
     <button class="tabbtn${mass_on}" data-a="tab-open" data-tab="mass">hydration &amp; mass balance</button>
     <button class="tabbtn${trends_on}" data-a="tab-open" data-tab="trends">trends &amp; estimates</button>
+    <button type="button" class="tabbtn tab-jump" data-a="tab-bottom" aria-label="Jump to bottom" title="Jump to bottom">↓</button>
   </div>${renderDateControls()}</div>`;
 
   return h;
@@ -9591,7 +9592,7 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
   list.reverse();
 
   h += `<div class="mass-daily">
-    <div class="mass-section-head">daily summaries</div>
+    <div class="mass-section-head" data-tab-bottom>daily summaries</div>
     <table class="mass-daily-table"><thead><tr>
       <th>date</th>
       <th class="num">water</th>
@@ -12726,7 +12727,7 @@ function renderScoopSection()
 
   h += `</tbody></table>`;
 
-  h += `<div class="btnrow2">
+  h += `<div class="btnrow2" data-tab-bottom>
     <button class="smallbtn" data-a="print-scoop">print fridge list</button>
     <button class="smallbtn" data-a="export-toggle">${g_export_open ? 'hide export' : 'export data'}</button>
     <button class="smallbtn" data-a="import-toggle">${g_import_open ? 'hide import' : 'import data'}</button>
@@ -13486,6 +13487,14 @@ document.addEventListener('click', function(ev)
       g_tab_sync_pending = true;
       syncAfterTabSwitch();
       return;
+
+    case 'tab-bottom':
+    {
+      let bottom = document.querySelector('[data-tab-bottom]');
+      if (bottom) bottom.scrollIntoView({behavior:'instant', block:'end', inline:'nearest'});
+      else window.scrollTo({top:document.documentElement.scrollHeight, behavior:'instant'});
+      return;
+    }
 
     case 'reset':
       defs = defaults();
