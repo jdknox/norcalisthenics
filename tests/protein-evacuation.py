@@ -265,10 +265,12 @@ def main(chrome):
     evaluate(browser, session, "g_view_date = '2026-12-05'; render(); refreshBluetoothWeighIns();")
     waitFor(browser, session, 'document.querySelector(".scale-group-row")')
     assert evaluate(browser, session, '''let group = document.querySelector('.scale-group-row');
+      let ignored = document.querySelector('#scale-ignored-readings .excluded > span');
       group.querySelector('.mass-event-title').textContent == '77.90 kg · 522.5 Ω' &&
       group.querySelector('summary').textContent == 'Mean of 3 readings · 2 with impedance' &&
       group.textContent.includes('possible reset') &&
-      document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)';''')
+      document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)' &&
+      ignored.textContent.includes('Etekcity') && getComputedStyle(ignored).textDecorationLine == 'line-through';''')
     assert evaluate(browser, session, '''document.querySelector('.scale-group-row summary').click();
       document.querySelector('.scale-group-row [data-a="scale-reading-include"]:not([data-include])').click();
       document.querySelector('.scale-group-row .mass-event-title').textContent.endsWith('525.0 Ω');''')

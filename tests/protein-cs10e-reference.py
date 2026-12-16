@@ -167,7 +167,9 @@ def main(chrome):
     # Ignoring a member of the reference group shrinks the reference mean.
     assert evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reading-include"]:not([data-include])').click();
       let shrunk = scaleRecordsForDate(g_view_date).impedance_reference;
-      shrunk.reading_count == 2 && document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)';''')
+      let ignored = document.querySelector('#scale-ignored-readings .excluded > span');
+      shrunk.reading_count == 2 && document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)' &&
+        ignored.textContent.includes('CS10E') && getComputedStyle(ignored).textDecorationLine == 'line-through';''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     ignored_timestamp = '2026-12-06T07:05:00-06:00'
     impedance = exportRows(connection, '/api/cs10e-impedance.csv')

@@ -11056,7 +11056,8 @@ function renderIgnoredScaleReadings(ignored)
     <summary class="mass-event-detail">Ignored Bluetooth readings (${ignored.length})</summary>`;
   for (let reading of ignored)
   {
-    h += `<div class="scale-group-member excluded"><span>${renderRawScaleReading(reading)}</span>
+    let scale_name = reading.scale == 'cs10e' ? 'CS10E' : 'Etekcity';
+    h += `<div class="scale-group-member excluded"><span>${renderRawScaleReading(reading)} · ${scale_name}</span>
       <button class="smallbtn" data-a="scale-reading-include" data-include="yes"
         data-reading="${esc(reading.id)}">Include</button>
     </div>`;
