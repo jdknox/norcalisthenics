@@ -895,10 +895,12 @@ let g_nfc_test_value = '';
 let g_nfc_test_status = '';
 let g_nfc_scan = null;
 let g_desk_water_nfc_status = '';
+let g_desk_water_nfc_error = false;
 let g_desk_water_state = null;
 let g_desk_water_recording = null;
 let g_desk_water_status_request = null;
 let g_desk_water_status_retry_at = 0;
+let g_desk_water_status_error = false;
 let g_desk_water_error = '';
 let g_desk_water_check_status = false;
 let g_desk_water_name = '';
@@ -11375,11 +11377,12 @@ function startBarcodeScan(context)
     updateBarcodeScanButton();
   });
 }
-function setNfcScanStatus(mode, message)
+function setNfcScanStatus(mode, message, failed = false)
 {
   if (mode == 'desk')
   {
     g_desk_water_nfc_status = message;
+    g_desk_water_nfc_error = failed;
     updateDeskWaterControls();
     return;
   }
@@ -11392,14 +11395,14 @@ function setNfcScanStatus(mode, message)
   document.getElementById('nfc-test-toggle').textContent = g_nfc_scan?.mode == 'test' ? 'Stop NFC scan' : 'Scan NFC tag';
 }
 
-function stopNfcScan(message)
+function stopNfcScan(message, failed = false)
 {
   let scan = g_nfc_scan;
   if (!scan) return;
 
   g_nfc_scan = null;
   scan.controller.abort();
-  setNfcScanStatus(scan.mode, message);
+  setNfcScanStatus(scan.mode, message, failed);
 }
 
 function startNfcScan(mode)
@@ -11409,12 +11412,12 @@ function startNfcScan(mode)
   if (mode == 'test') g_nfc_test_value = '';
   if (!window.isSecureContext)
   {
-    setNfcScanStatus(mode, 'Open this site over HTTPS to scan NFC tags.');
+    setNfcScanStatus(mode, 'Open this site over HTTPS to scan NFC tags.', true);
     return;
   }
   if (!window.NDEFReader)
   {
-    setNfcScanStatus(mode, 'Web NFC is unavailable here. Try Chrome on an NFC-capable Android phone.');
+    setNfcScanStatus(mode, 'Web NFC is unavailable here. Try Chrome on an NFC-capable Android phone.', true);
     return;
   }
 
@@ -11437,7 +11440,7 @@ function startNfcScan(mode)
   }, {signal:signal});
   reader.addEventListener('readingerror', function nfcReadFailed()
   {
-    setNfcScanStatus(mode, 'Could not read that tag. Try an NDEF-formatted tag.');
+    setNfcScanStatus(mode, 'Could not read that tag. Try an NDEF-formatted tag.', true);
   }, {signal:signal});
   /* Chrome suspends and resumes this scan as the page visibility changes. */
   reader.scan({signal:signal}).then(function nfcScanReady()
@@ -11450,7 +11453,7 @@ function startNfcScan(mode)
   {
     if (g_nfc_scan != scan) return;
     saveLocalText(preference, null);
-    stopNfcScan('NFC scan unavailable: ' + error.message);
+    stopNfcScan('NFC scan unavailable: ' + error.message, true);
   });
 }
 /*
@@ -11462,9 +11465,10 @@ function receiveDeskWaterTag(serial)
   let tag = serial.trim().toLowerCase();
   if (!tag)
   {
-    setNfcScanStatus('desk', 'The browser did not provide a tag ID.');
+    setNfcScanStatus('desk', 'The browser did not provide a tag ID.', true);
     return;
   }
+  if (g_desk_water_nfc_error) setNfcScanStatus('desk', 'Tap a desk-water tag.');
   let now = performance.now();
   let repeat = tag == g_desk_water_last_tag && now - g_desk_water_last_tap < DESK_WATER_TAP_INTERVAL;
   g_desk_water_last_tag = tag;
@@ -11518,7 +11522,7 @@ function requestDeskWater(body)
       if (!request.status || request.status >= 500 || !reply)
       {
         g_desk_water_check_status = true;
-        updateDeskWaterIndicator(null);
+        g_desk_water_recording = null;
       }
       g_desk_water_error = reply?.error || 'The Pi did not confirm the desk-water state. Check its connection and try again.';
     }
@@ -11530,7 +11534,8 @@ function requestDeskWater(body)
         g_desk_water_reference = reply.weights[0]?.id || '';
       g_desk_water_state = reply;
       g_desk_water_status_retry_at = 0;
-      updateDeskWaterIndicator(reply.recording);
+      g_desk_water_status_error = false;
+      g_desk_water_recording = reply.recording;
     }
     updateDeskWaterControls();
     let queued_tag = g_desk_water_queued_tag;
@@ -11559,7 +11564,7 @@ function renderDeskWaterControls()
   if (!window.NDEFReader && !g_desk_water_nfc_status) return '';
   let active = g_nfc_scan?.mode == 'desk';
   let state = g_desk_water_state;
-  let message = g_desk_water_error || state?.message || g_desk_water_nfc_status;
+  let message = g_desk_water_error || (g_desk_water_nfc_error ? g_desk_water_nfc_status : state?.message || g_desk_water_nfc_status);
   let disabled = g_desk_water_request ? ' disabled' : '';
   let h = `<div class="addform">
     <button type="button" class="smallbtn" data-a="desk-water-nfc">${active ? 'Stop NFC scanning' : 'Enable desk-water NFC'}</button>`;
@@ -11630,20 +11635,29 @@ function renderDeskWaterHistory()
     <textarea id="desk-water-saved-weights" rows="3" readonly>${esc(lines.join('\n'))}</textarea>${actions}`;
 }
 
-function deskWaterStatusLabel()
+function deskWaterIndicatorState()
 {
+  if (g_desk_water_error || g_desk_water_nfc_error || g_desk_water_status_error) return 'error';
+  if (['unpaired', 'waiting', 'choose'].includes(g_desk_water_state?.mode)) return 'prompt';
+  return g_desk_water_recording ? 'recording' : '';
+}
+
+function deskWaterStatusLabel(indicator = deskWaterIndicatorState())
+{
+  if (indicator == 'error') return 'Desk-water error';
+  if (indicator == 'prompt') return 'Desk water needs your input';
   if (g_desk_water_recording == null) return 'Desk-water status unknown';
   return g_desk_water_recording ? 'Desk water recording' : 'Desk water off';
 }
 
-function updateDeskWaterIndicator(recording)
+function updateDeskWaterIndicator()
 {
-  g_desk_water_recording = recording;
-  document.body.classList.toggle('desk-water-recording', recording == true);
+  let indicator = deskWaterIndicatorState();
+  document.body.dataset.deskWaterIndicator = indicator;
   let drop = document.getElementById('desk-water-drop');
   if (drop)
   {
-    let status = deskWaterStatusLabel();
+    let status = deskWaterStatusLabel(indicator);
     drop.setAttribute('aria-label', status);
     drop.title = status;
   }
@@ -11654,7 +11668,9 @@ function refreshDeskWaterIndicator()
   if (document.visibilityState != 'visible' || g_desk_water_status_request || g_desk_water_request) return;
   if (!navigator.onLine)
   {
-    updateDeskWaterIndicator(null);
+    g_desk_water_recording = null;
+    g_desk_water_status_error = true;
+    updateDeskWaterIndicator();
     return;
   }
   if (performance.now() < g_desk_water_status_retry_at) return;
@@ -11667,13 +11683,16 @@ function refreshDeskWaterIndicator()
     let recording = request.response?.recording;
     let confirmed = request.status == 200 && typeof recording == 'boolean';
     g_desk_water_status_retry_at = confirmed ? 0 : performance.now() + DESK_WATER_STATUS_RETRY;
-    updateDeskWaterIndicator(confirmed ? recording : null);
+    g_desk_water_recording = confirmed ? recording : null;
+    g_desk_water_status_error = !confirmed;
+    updateDeskWaterIndicator();
   };
   request.send('{"action":"status","recording_only":true}');
 }
 
 function updateDeskWaterControls()
 {
+  updateDeskWaterIndicator();
   let controls = document.getElementById('desk-water-controls');
   if (controls) controls.innerHTML = renderDeskWaterControls();
   let history = document.getElementById('desk-water-history');
