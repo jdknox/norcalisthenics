@@ -341,7 +341,7 @@ def addToHold(history, now, grams, step):
     return hold
 
 
-def readScale(fd, state):
+def readScale(fd, state, sip_tracker):
     attWrite(fd, ATT_WRITE_REQ, CCCD_HANDLE, b'\x01\x00')
     readPdu(fd, state)  # write response (0x13)
     attWrite(fd, ATT_WRITE_REQ, AE02_CCCD_HANDLE, b'\x01\x00')
@@ -358,7 +358,7 @@ def readScale(fd, state):
 
     last_grams = None
     last_undecoded = {}
-    sip_tracker = {'before': None, 'lifted_at': None}
+    water.connectionStarted(sip_tracker)
     while True:
         pdu = readPdu(fd, state)
         if len(pdu) == 0:
@@ -433,6 +433,8 @@ def main():
     state = {'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
              'battery_percent': None, 'battery_time': None, 'timeout_sent_at': None, 'keep_alive_paused': False,
              'error': '', 'history': [], 'live_values': []}
+    # A cup lifted before a power-off or restart is still tracked when it comes back.
+    sip_tracker = water.newTracker()
     # systemd stops the logger with SIGTERM; save the hold in progress so today's list keeps it.
     signal.signal(signal.SIGTERM, stopOnSignal)
     try:
@@ -450,7 +452,7 @@ def main():
                 print('connected', flush=True)
                 # The scale drops the link when it powers itself off; that is the normal way a session ends.
                 try:
-                    readScale(fd, state)
+                    readScale(fd, state, sip_tracker)
                     print('disconnected', flush=True)
                 except OSError as failure:
                     state['error'] = f'Disconnected: {failure.strerror}'

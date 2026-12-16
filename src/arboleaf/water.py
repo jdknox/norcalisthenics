@@ -116,26 +116,92 @@ def holdSettled(hold):
     return hold['end'] - hold['start'] >= SETTLE_SECONDS
 
 
+# A lifted cup is remembered through scale power-offs and logger restarts, however long it is away:
+# lifted_path holds the weight it left at and the empty scale's settled reading. A power cycle may
+# zero the scale again, so after any reconnect the first settled reading must match that empty
+# reading within REZERO_G before the old weight is trusted; otherwise tracking starts over.
+lifted_path = f'{state_dir}/water-lifted.csv'
+LIFTED_COLUMNS = ['lifted_at', 'before_g', 'before_sd_g', 'empty_g', 'empty_settled_g']
+REZERO_G = 2.0
+
+
+def newTracker():
+    # before: the last settled hold; lifted_at: when the cup left the scale; empty_g: the lowest
+    # frame since; empty_settled: the empty scale's settled reading; check_zero: waiting for the
+    # first settled reading after a reconnect.
+    tracker = {'before': None, 'lifted_at': None, 'empty_g': None, 'empty_settled': None, 'check_zero': False}
+    rows = readRows(lifted_path)
+    if len(rows) == 2 and readSession() != None:
+        lifted = dict(zip(LIFTED_COLUMNS, rows[1]))
+        tracker['before'] = {'mean': float(lifted['before_g']), 'sd': float(lifted['before_sd_g'])}
+        tracker['lifted_at'] = float(lifted['lifted_at'])
+        tracker['empty_g'] = float(lifted['empty_g'])
+        tracker['empty_settled'] = float(lifted['empty_settled_g']) if lifted['empty_settled_g'] else None
+        tracker['check_zero'] = True
+    return tracker
+
+
+def saveLifted(tracker):
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    handle = open(lifted_path + '.tmp', 'w', newline='')
+    empty_settled = '' if tracker['empty_settled'] == None else f'{tracker["empty_settled"]:.2f}'
+    csv.writer(handle, lineterminator='\n').writerows([LIFTED_COLUMNS, [
+        f'{tracker["lifted_at"]:.3f}', f'{tracker["before"]["mean"]:.2f}', f'{tracker["before"]["sd"]:.2f}',
+        f'{tracker["empty_g"]:.2f}', empty_settled]])
+    handle.close()
+    os.replace(lifted_path + '.tmp', lifted_path)
+
+
+def forgetLifted(tracker):
+    tracker['lifted_at'] = None
+    tracker['empty_settled'] = None
+    tracker['check_zero'] = False
+    if os.access(lifted_path, os.F_OK):
+        os.remove(lifted_path)
+
+
+def connectionStarted(tracker):
+    # A cup left on the scale is simply weighed again; a lifted one is checked against the zero.
+    if tracker['lifted_at'] == None:
+        tracker['before'] = None
+    else:
+        tracker['check_zero'] = True
+
+
 def trackSips(tracker, grams, hold, now):
-    # tracker: {'before': the last settled hold, 'lifted_at': when the cup left the scale, 'empty_g':
-    # the lowest frame since}. grams is every gram frame, stable or not; hold is the stable hold it
-    # joined, or None.
+    # grams is every gram frame, stable or not; hold is the stable hold it joined, or None.
     session = readSession()
     if session == None:
         tracker['before'] = None
-        tracker['lifted_at'] = None
+        if tracker['lifted_at'] != None:
+            forgetLifted(tracker)
         return
     if tracker['lifted_at'] == None:
         if tracker['before'] != None and grams < tracker['before']['mean'] - LIFT_G:
             tracker['lifted_at'] = now
             tracker['empty_g'] = grams
+            saveLifted(tracker)
             return
         if hold != None and holdSettled(hold):
             tracker['before'] = dict(hold)
         return
+    if tracker['check_zero']:
+        if hold == None or not holdSettled(hold):
+            return
+        if tracker['empty_settled'] == None or abs(hold['mean'] - tracker['empty_settled']) > REZERO_G:
+            print(f'lost track of the lifted cup across a reconnect: expected the empty scale at {tracker["empty_settled"]} g, read {hold["mean"]:.2f} g', flush=True)
+            forgetLifted(tracker)
+            tracker['before'] = dict(hold)
+            return
+        tracker['check_zero'] = False
     # Lifted: wait for the cup to settle back on the scale. A settled empty scale means it is still off.
     tracker['empty_g'] = min(tracker['empty_g'], grams)
-    if hold == None or not holdSettled(hold) or hold['start'] <= tracker['lifted_at'] or hold['mean'] < tracker['empty_g'] + LIFT_G:
+    if hold == None or not holdSettled(hold) or hold['start'] < tracker['lifted_at']:
+        return
+    if hold['mean'] < tracker['empty_g'] + LIFT_G:
+        if tracker['empty_settled'] == None or abs(hold['mean'] - tracker['empty_settled']) > 0.5:
+            tracker['empty_settled'] = hold['mean']
+            saveLifted(tracker)
         return
     before = tracker['before']
     drop = before['mean'] - hold['mean']
@@ -148,7 +214,7 @@ def trackSips(tracker, grams, hold, now):
     elif drop <= -MIN_SIP_G:
         print(f'cup refilled or swapped: {before["mean"]:.2f} -> {hold["mean"]:.2f} g', flush=True)
     tracker['before'] = dict(hold)
-    tracker['lifted_at'] = None
+    forgetLifted(tracker)
 
 
 def sendOutbox():
