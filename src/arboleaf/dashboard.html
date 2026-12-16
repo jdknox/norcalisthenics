@@ -275,7 +275,7 @@ function holdRow(hold, unsent_ids)
     grams_cell.className = 'grams';
     grams_cell.textContent = formatGrams(hold.mean) + ' g';
     spread.className = 'spread';
-    spread.textContent = hold.n > 1 ? formatSpread(hold.sd) : '';
+    spread.textContent = hold.n > 1 && hold.sd != null ? formatSpread(hold.sd) : '';
     grams_cell.appendChild(spread);
     row.appendChild(time_cell);
     row.appendChild(length_cell);
@@ -335,8 +335,10 @@ function parseHolds(text)
         {
             row[columns[column]] = cells[column];
         }
+        // Holds rebuilt from the logger journal have no frame count or SD.
         holds.push({start: Date.parse(row.start)/1000, end: Date.parse(row.end)/1000, mean: Number(row.mean_g),
-            sd: Number(row.sd_g), n: Number(row.frames), sip_ml: Number(row.sip_ml), sip_id: row.sip_id});
+            sd: row.sd_g == '' ? null : Number(row.sd_g), n: row.frames == '' ? 2 : Number(row.frames),
+            sip_ml: Number(row.sip_ml), sip_id: row.sip_id});
     }
     return holds;
 }
