@@ -37,7 +37,8 @@ def main(chrome):
     first = openTab(browser, url)
     waitFor(browser, first, 'navigator.serviceWorker.controller && document.querySelector(".site-version") && !g_load_in_flight && !g_sync_in_flight')
     package_link = ('#pantry-add?v=1&name=Caf%C3%A9%20%22Lime%22%20%26%20Tea%2B&barcode=012345678905'
-                    '&serving_g=500&volume_ml=480&basis=serving&protein_g=0&water_pct=0&sodium_mg=125&carbs_g=12.5&fat_g=0')
+                    '&serving_g=500&volume_ml=480&basis=serving&protein_g=0&water_pct=0&sodium_mg=125&carbs_g=12.5&fat_g=0'
+                    '&tags=Tea%2CCaf%C3%A9%20%26%20drinks%2Ctea')
     started = time.monotonic()
     second = openTab(browser, url + '?stalled' + package_link)
     waitFor(browser, second, 'isCachedProteinPage() && g_scoop_add_draft && g_scoop_add_draft.pantry_link')
@@ -49,6 +50,7 @@ def main(chrome):
     assert evaluate(browser, second, '''document.querySelector('[data-adddraft="sodium_mg_100g"]').value == '25' &&
       document.querySelector('[data-adddraft="carbohydrate_100g"]').value == '2.5' &&
       document.querySelector('[data-adddraft="fat_100g"]').value == '0' ''')
+    assert evaluate(browser, second, '''document.querySelector('[data-adddraft="tags"]').value == 'Tea,Café & drinks,tea' ''')
     assert evaluate(browser, second, '!findPantryBarcode("012345678905")'), 'opening a link only opens a draft'
 
     evaluate(browser, first, '''document.querySelector('[data-a="scoop-add-item-open"]').click();
@@ -109,7 +111,8 @@ def main(chrome):
     tea = next(item for item in payload['scoop_items'] if item.get('barcode') == '012345678905')
     assert tea['protein_g'] == 0 and tea['kcal'] == None
     assert (tea['sodium_mg_100g'], tea['carbohydrate_100g'], tea['fat_100g']) == (25, 2.5, 0)
-    print('PASS: offline pantry links, nutrition basis conversion, draft protection, duplicate review and Pi sync')
+    assert tea['tags'] == ['Tea', 'Café & drinks']
+    print('PASS: offline pantry links, tags, nutrition basis conversion, draft protection, duplicate review and Pi sync')
 
 
 if __name__ == '__main__':

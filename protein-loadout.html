@@ -2990,7 +2990,7 @@ function openAddItemDraft(draft)
 
 function parsePantryLink(fragment)
 {
-  let field_limits = {v:1, name:180, brand:120, barcode:14, serving_g:24, volume_ml:24, basis:7, protein_g:24, kcal:24, water_pct:24, estimate:1};
+  let field_limits = {v:1, name:180, brand:120, barcode:14, tags:180, serving_g:24, volume_ml:24, basis:7, protein_g:24, kcal:24, water_pct:24, estimate:1};
   let numeric_fields = ['serving_g', 'volume_ml', 'protein_g', 'kcal', 'water_pct'];
   for (let nutrient of PANTRY_NUTRIENTS)
   {
@@ -3031,7 +3031,7 @@ function parsePantryLink(fragment)
     barcode_keyboard:!!barcode,
     scoop_g:serving_g,
     volume:values.get('volume_ml') || '',
-    tags:'',
+    tags:(values.get('tags') || '').trim(),
     macro_mode:basis || '100g',
     macro_protein:values.get('protein_g') || '',
     macro_kcal:values.get('kcal') || '',
