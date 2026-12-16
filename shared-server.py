@@ -195,19 +195,20 @@ def writeJsonText(handler, code, value):
     return writePlainText(handler, code, text, 'application/json; charset=utf-8')
 
 
-def writePolledJson(handler, value):
+def writePolledJson(handler, value, headers=()):
     # Pages poll these; an unchanged value answers 304 without the body.
     text = json.dumps(value)
     etag = '"' + hashlib.sha256(text.encode()).hexdigest()[:32] + '"'
-    if handler.headers.get('If-None-Match') == etag:
-        handler.send_response(304)
-        handler.send_header('ETag', etag)
+    unchanged = handler.headers.get('If-None-Match') == etag
+    handler.send_response(304 if unchanged else 200)
+    handler.send_header('ETag', etag)
+    for name, content in headers:
+        handler.send_header(name, content)
+    if unchanged:
         noCacheHeaders(handler)
         handler.end_headers()
         return
-    handler.send_response(200)
     handler.send_header('Content-Type', 'application/json; charset=utf-8')
-    handler.send_header('ETag', etag)
     body = compressResponseBody(handler, text.encode())
     handler.send_header('Content-Length', str(len(body)))
     noCacheHeaders(handler)
@@ -594,6 +595,7 @@ def appendWaterIntake(events):
                 open_day = True
             mass_events.setdefault(date, []).append(event)
             seen.add(event['id'])
+            data['protein-last-water-intake:v1'] = event['id']
             added += 1
         latest = days[-1] if days else None
         if open_day and (not latest or latest[0] != today):
@@ -1475,7 +1477,10 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
             return writeJsonText(self, 200, bodyCompEstimateHistory(readSharedStorageSnapshot()))
 
         if path == '/api/protein-weigh-ins':
-            return writePolledJson(self, readBluetoothWeighIns(readSharedStorageSnapshot()))
+            snapshot = readSharedStorageSnapshot()
+            last_sip = snapshot.get('protein-last-water-intake:v1')
+            last_sip = urllib.parse.quote(last_sip, safe='') if isinstance(last_sip, str) else ''
+            return writePolledJson(self, readBluetoothWeighIns(snapshot), [('X-Last-Water-Intake', last_sip)])
 
         if path == '/api/protein-scale-backup':
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

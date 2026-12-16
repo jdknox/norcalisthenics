@@ -93,15 +93,13 @@ def checkWaterIntake(connection, browser, session, evaluate, waitFor):
     evaluate(browser, session, 'document.querySelector("[data-water-session] summary").click();')
     waitFor(browser, session, 'document.querySelectorAll("[data-water-session] .mass-event[data-mass-event-type=water]").length == 3')
     assert evaluate(browser, session, 'document.querySelector("[data-water-session]").textContent.includes("+12.125 mL")')
+    evaluate(browser, session, 'g_view_date = todayISO(); render();')
     timestamp = datetime.now(ZoneInfo('America/Mexico_City')).isoformat(timespec='milliseconds')
     csv_body = csv_header + f'current,{timestamp},5.25\r\n'
     connection.request('POST', '/api/water-intake?source=Desk%20water', csv_body, csv_headers)
     response = connection.getresponse()
     assert response.status == 201 and response.read() == b'added,duplicates\r\n1,0\r\n'
-    evaluate(browser, session, 'load();')
-    waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight')
-    evaluate(browser, session, 'g_view_date = todayISO(); render();')
-    assert evaluate(browser, session, 'document.querySelector("[data-water-session]").textContent.includes("Ongoing")')
+    waitFor(browser, session, 'document.querySelector("[data-water-session]")?.textContent.includes("Ongoing")')
     assert evaluate(browser, session, '''massEventsForDate(g_view_date).some(event =>
       event.id == 'water-intake:Desk water:current' && event.session_id == 'default')''')
 

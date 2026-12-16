@@ -1,9 +1,11 @@
+import csv
 import ctypes
 import errno
 import json
 import math
 import os
 import select
+import signal
 import struct
 import time
 
@@ -137,6 +139,10 @@ state_path = f'{runtime_dir}/state.json'
 control_path = f'{runtime_dir}/control.json'
 # Dashboard choices that must survive a reboot, unlike the runtime files above.
 settings_path = os.path.expanduser('~/.local/state/norcalisthenics-arboleaf/settings.json')
+
+# Every finished hold, one CSV per local day, for the dashboard's list of today's holds.
+holds_dir = os.path.expanduser(os.environ.get('ARBOLEAF_HOLDS_DIR', '~/.local/share/norcalisthenics/kitchen-scale'))
+HOLD_COLUMNS = ['start', 'end', 'mean_g', 'sd_g', 'frames', 'sip_ml', 'sip_id']
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -292,12 +298,33 @@ def logUndecodedChange(last_undecoded, pdu):
     print(f'{stamp} raw {pdu.hex(" ")}', flush=True)
 
 
+def holdsPath(seconds):
+    return f'{holds_dir}/holds-{time.strftime("%Y-%m-%d", time.localtime(seconds))}.csv'
+
+
+def saveHold(hold):
+    # A saved hold is closed: the next stable frame starts a new one, even at the same weight.
+    if hold.get('closed'):
+        return
+    hold['closed'] = True
+    path = holdsPath(hold['start'])
+    os.makedirs(holds_dir, exist_ok=True)
+    new_file = not os.access(path, os.F_OK)
+    handle = open(path, 'a', newline='')
+    writer = csv.writer(handle, lineterminator='\n')
+    if new_file:
+        writer.writerow(HOLD_COLUMNS)
+    writer.writerow([water.isoTime(hold['start']), water.isoTime(hold['end']), f'{hold["mean"]:.2f}', f'{hold["sd"]:.2f}',
+                     hold['n'], hold.get('sip_ml', ''), hold.get('sip_id', '')])
+    handle.close()
+
+
 def addToHold(history, now, grams, step):
     # Stable frames within one display step of a hold's mean belong to it: a weight between two
     # steps flickers between them, and the hold averages that out. Frames arrive at a steady rate
     # (about 4 per second), so the frame mean is the time average. m2 is Welford's running sum of
     # squared deviations.
-    if history:
+    if history and not history[-1].get('closed'):
         hold = history[-1]
         if abs(grams - hold['mean']) <= step:
             hold['n'] += 1
@@ -307,6 +334,7 @@ def addToHold(history, now, grams, step):
             hold['sd'] = math.sqrt(hold['m2']/(hold['n'] - 1))
             hold['end'] = now
             return hold
+        saveHold(hold)
     hold = {'start': now, 'end': now, 'mean': grams, 'sd': 0.0, 'n': 1, 'm2': 0.0}
     history.append(hold)
     del history[:-HISTORY_LENGTH]
@@ -397,38 +425,50 @@ def readScale(fd, state):
         publishState(state)
 
 
+def stopOnSignal(number, frame):
+    raise SystemExit(0)
+
+
 def main():
     state = {'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
              'battery_percent': None, 'battery_time': None, 'timeout_sent_at': None, 'keep_alive_paused': False,
              'error': '', 'history': [], 'live_values': []}
-    while True:
-        state['connected'] = False
-        state['held'] = not connectWanted()
-        publishState(state)
-        if state['held']:
-            time.sleep(0.5)
-            continue
-        fd, error = openAtt(SCALE_ADDR, SCALE_ADDR_TYPE)
-        if error == 0:
-            error = waitConnected(fd, state)
-        if error == 0:
-            print('connected', flush=True)
-            # The scale drops the link when it powers itself off; that is the normal way a session ends.
-            try:
-                readScale(fd, state)
-                print('disconnected', flush=True)
-            except OSError as failure:
-                state['error'] = f'Disconnected: {failure.strerror}'
+    # systemd stops the logger with SIGTERM; save the hold in progress so today's list keeps it.
+    signal.signal(signal.SIGTERM, stopOnSignal)
+    try:
+        while True:
+            state['connected'] = False
+            state['held'] = not connectWanted()
+            publishState(state)
+            if state['held']:
+                time.sleep(0.5)
+                continue
+            fd, error = openAtt(SCALE_ADDR, SCALE_ADDR_TYPE)
+            if error == 0:
+                error = waitConnected(fd, state)
+            if error == 0:
+                print('connected', flush=True)
+                # The scale drops the link when it powers itself off; that is the normal way a session ends.
+                try:
+                    readScale(fd, state)
+                    print('disconnected', flush=True)
+                except OSError as failure:
+                    state['error'] = f'Disconnected: {failure.strerror}'
+                    print(state['error'], flush=True)
+                if state['history']:
+                    saveHold(state['history'][-1])
+            elif error == errno.ECANCELED:
+                print('stopped connecting; released from the dashboard', flush=True)
+            else:
+                state['error'] = f'Connect failed: {os.strerror(error)}'
                 print(state['error'], flush=True)
-        elif error == errno.ECANCELED:
-            print('stopped connecting; released from the dashboard', flush=True)
-        else:
-            state['error'] = f'Connect failed: {os.strerror(error)}'
-            print(state['error'], flush=True)
-        os.close(fd)
-        state['connected'] = False
-        publishState(state)
-        time.sleep(RETRY_SECONDS)
+            os.close(fd)
+            state['connected'] = False
+            publishState(state)
+            time.sleep(RETRY_SECONDS)
+    finally:
+        if state['history']:
+            saveHold(state['history'][-1])
 
 
 if __name__ == '__main__':

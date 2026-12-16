@@ -25,11 +25,11 @@ def readContext():
 
 WATER_SEND_SECONDS = 5
 water_status = {'send_error': ''}
-water_summary_cache = {'key': None, 'summary': None}
+water_sessions_cache = {'key': None, 'sessions': []}
 
 
 def sendWaterForever():
-    # Sends the logger's sips and the dashboard's session events to the protein site, retrying
+    # Sends the logger's sips to the protein site, retrying
     # every WATER_SEND_SECONDS while it is unreachable.
     while True:
         before = water_status['send_error']
@@ -39,22 +39,56 @@ def sendWaterForever():
             water_status['send_error'] = str(error)
         # Logged when it changes, not on every retry.
         if water_status['send_error'] != before:
-            print('water: ' + (water_status['send_error'] or 'all events sent'), flush=True)
+            print('water: ' + (water_status['send_error'] or 'all sips sent'), flush=True)
         time.sleep(WATER_SEND_SECONDS)
 
 
-def readWater():
-    session = water.readSession()
-    summary = None
-    if session != None:
-        # The status is polled 4 times a second; re-read the event log only when it grows.
-        size = os.path.getsize(water.events_path) if os.access(water.events_path, os.F_OK) else 0
-        key = (session['session_id'], size)
-        if water_summary_cache['key'] != key:
-            water_summary_cache['key'] = key
-            water_summary_cache['summary'] = water.sessionSummary(session['session_id'])
-        summary = water_summary_cache['summary']
-    return {'session': session, 'summary': summary, 'unsent': water.unsentCount(), 'send_error': water_status['send_error']}
+def localDate(seconds):
+    return time.strftime('%Y-%m-%d', time.localtime(seconds))
+
+
+def fileSize(path):
+    return os.path.getsize(path) if os.access(path, os.F_OK) else -1
+
+
+def savedSips(dates):
+    # (hold start, mL) for every sip in the logger's hold files for these dates.
+    sips = []
+    for date in dates:
+        for row in water.readRows(f'{arboreader.holds_dir}/holds-{date}.csv')[1:]:
+            if row[5]:
+                sips.append((water.parseIsoTime(row[0]), float(row[5])))
+    return sips
+
+
+def readWater(history=None):
+    # One row per session started today, plus an open one from earlier: its times, sip count and
+    # volume. Sips come from the saved holds and the hold still in progress.
+    sessions = [session for session in water.readSessions()
+                if localDate(session['started_at']) == localDate(time.time()) or session['ended_at'] == None]
+    dates = set()
+    for session in sessions:
+        day = session['started_at']
+        while localDate(day) <= localDate(session['ended_at'] or time.time()):
+            dates.add(localDate(day))
+            day += 86400
+    current = history[-1] if history else None
+    current_sip = (current['start'], current['sip_ml']) if current and not current.get('closed') and current.get('sip_id') else None
+    # The status is polled 4 times a second; recount only when a file grows or the current hold changes.
+    key = (fileSize(water.sessions_path), tuple((date, fileSize(f'{arboreader.holds_dir}/holds-{date}.csv')) for date in sorted(dates)), current_sip)
+    if water_sessions_cache['key'] != key:
+        sips = savedSips(sorted(dates)) + ([current_sip] if current_sip else [])
+        rows = []
+        for session in sessions:
+            ended_at = session['ended_at'] or float('inf')
+            volumes = [ml for start, ml in sips if session['started_at'] <= start <= ended_at]
+            rows.append({'started_at': session['started_at'], 'ended_at': session['ended_at'],
+                         'sips': len(volumes), 'total_ml': round(sum(volumes), 1)})
+        water_sessions_cache['key'] = key
+        water_sessions_cache['sessions'] = rows
+    unsent_ids = water.unsentIds()
+    return {'open': water.readSession() != None, 'sessions': water_sessions_cache['sessions'], 'unsent': len(unsent_ids),
+            'unsent_ids': unsent_ids, 'send_error': water_status['send_error']}
 
 
 def sendResponse(handler, code, body, content_type):
@@ -86,7 +120,7 @@ def readState():
     state['timeout_seconds'] = settings['timeout_seconds']
     state['keep_alive'] = settings['keep_alive']
     state['cs10e'] = readContext()
-    state['water'] = readWater()
+    state['water'] = readWater(state['history'])
     return state
 
 
@@ -94,6 +128,15 @@ def getRequest(handler):
     path = handler.path.split('?', 1)[0]
     if path == '/api/status':
         return sendJson(handler, 200, readState())
+    if path == '/api/holds':
+        # Today's finished kitchen scale holds, as the logger saved them.
+        holds_path = arboreader.holdsPath(time.time())
+        text = ','.join(arboreader.HOLD_COLUMNS) + '\n'
+        if os.access(holds_path, os.F_OK):
+            handle = open(holds_path)
+            text = handle.read()
+            handle.close()
+        return sendResponse(handler, 200, text.encode(), 'text/csv; charset=utf-8')
     if path == '/api/cs10e':
         step_ons = cs10e_probe.readStepOns(cs10e_probe.STEP_ON_PATH, time.strftime('%Y-%m-%d'))
         # Measurements with zeros lost contact; the protein site flags them, the mean here skips them.
@@ -182,7 +225,7 @@ def postRequest(handler):
 
 
 def logRequest(handler, code='-', size='-'):
-    if handler.path in ('/api/status', '/api/cs10e') and code == 200:
+    if handler.path in ('/api/status', '/api/cs10e', '/api/holds') and code == 200:
         return
     http.server.BaseHTTPRequestHandler.log_request(handler, code, size)
 

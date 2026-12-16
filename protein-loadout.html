@@ -198,6 +198,7 @@ const SCALE_CLOTHING_GRAMS = 150;
 let g_bluetooth_weigh_ins = null;
 let g_bluetooth_weigh_ins_pending = false;
 let g_bluetooth_weigh_ins_etag = '';
+let g_last_water_intake_seen = '';
 let g_evacuation_draft = null;
 let g_scale_edit_draft = null;
 let g_scale_label_edit = null;
@@ -9749,6 +9750,17 @@ function refreshBluetoothWeighIns()
   request.onloadend = function receiveBluetoothWeighIns()
   {
     g_bluetooth_weigh_ins_pending = false;
+    if (request.status == 200 || request.status == 304)
+    {
+      let last_sip = decodeURIComponent(request.getResponseHeader('X-Last-Water-Intake') || '');
+      if (last_sip && last_sip != g_last_water_intake_seen && document.visibilityState == 'visible' && g_active_tab == 'mass' &&
+          !g_load_in_flight && !g_sync_in_flight && !g_unsynced_changes && g_input_save_timer == null && !isTextInputFocused() &&
+          !g_mass_entry_draft && !g_mass_edit_draft && !g_scale_edit_draft && !g_scale_label_edit && !g_evacuation_draft)
+      {
+        g_last_water_intake_seen = last_sip;
+        if (!findMassEventById(last_sip)) load();
+      }
+    }
     if (request.status != 200 || !Array.isArray(request.response)) return;
     g_bluetooth_weigh_ins_etag = request.getResponseHeader('ETag') || '';
     let text = JSON.stringify(request.response);

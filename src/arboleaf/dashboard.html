@@ -50,6 +50,8 @@
         td { padding: 8px 0; border-bottom: 1px solid #222c28; color: #c8d3cc; }
         td.grams { text-align: right; color: #eef3ef; }
         td.hold-length { text-align: right; color: #85968d; }
+        td.hold-sip { text-align: right; color: #6f7d76; }
+        td.hold-sip.sent { color: #6cb6ff; }
         .spread { display: inline-block; width: 6ch; text-align: right; color: #85968d; font-size: 13px; }
         .cs10e table { font-size: 13px; }
         .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
@@ -113,13 +115,13 @@
         <button type="button" id="water-end" class="context-button">End session</button>
     </div>
     <div id="water-detail" class="detail"></div>
-    <table><tbody id="water-sips"></tbody></table>
+    <table><tbody id="water-sessions"></tbody></table>
     <section id="live" class="live stale" hidden>
         <h2>LIVE FRAMES</h2>
         <ol id="live-values"></ol>
     </section>
-    <h2>RECENT HOLDS · MEAN ± SD</h2>
-    <table><tbody id="history"></tbody></table>
+    <h2>TODAY'S HOLDS · MEAN ± SD</h2>
+    <table><tbody id="history-current"></tbody><tbody id="history"></tbody></table>
     </div>
     <div id="tab-body" hidden>
     <h2>BODY SCALE CONTEXT</h2>
@@ -250,31 +252,120 @@ function formatDuration(seconds)
 
 // Each hold is a run of stable frames the logger averaged: the scale flickers between neighbouring
 // 0.5 g steps when the weight sits between them.
-function renderHistory(history)
+function holdRow(hold, unsent_ids)
 {
+    let row = document.createElement('tr');
+    let time_cell = document.createElement('td');
+    let length_cell = document.createElement('td');
+    let sip_cell = document.createElement('td');
+    let grams_cell = document.createElement('td');
+    let spread = document.createElement('span');
+    time_cell.textContent = formatClock(hold.start) + (hold.n > 1 ? '–' + formatClock(hold.end) : '');
+    length_cell.className = 'hold-length';
+    length_cell.textContent = hold.n > 1 ? formatDuration(hold.end - hold.start) : '';
+    // The sip that ended at this hold: blue once the protein site has it, grey while queued.
+    sip_cell.className = 'hold-sip';
+    if (hold.sip_id)
+    {
+        let sent = unsent_ids.indexOf(hold.sip_id) < 0;
+        sip_cell.className = sent ? 'hold-sip sent' : 'hold-sip';
+        sip_cell.textContent = 'sip ' + formatGrams(hold.sip_ml) + ' mL';
+        sip_cell.title = sent ? 'Sent to the protein site' : 'Waiting to send';
+    }
+    grams_cell.className = 'grams';
+    grams_cell.textContent = formatGrams(hold.mean) + ' g';
+    spread.className = 'spread';
+    spread.textContent = hold.n > 1 ? formatSpread(hold.sd) : '';
+    grams_cell.appendChild(spread);
+    row.appendChild(time_cell);
+    row.appendChild(length_cell);
+    row.appendChild(sip_cell);
+    row.appendChild(grams_cell);
+    return row;
+}
+
+// Today's finished holds come from the logger's daily file (/api/holds, every HOLDS_POLL_MS); the
+// hold still growing comes from the status. The long list is rebuilt only when it changes.
+const HOLDS_POLL_MS = 3000;
+let today_holds = [];
+let today_holds_key = '';
+let last_unsent_ids = null;
+let holds_text = '';
+
+function renderTodayHolds(unsent_ids)
+{
+    let key = today_holds.length + ':' + unsent_ids.join(',');
+    if (key == today_holds_key)
+    {
+        return;
+    }
+    today_holds_key = key;
     let body = document.getElementById('history');
     body.textContent = '';
-    for (let index = history.length - 1; index >= 0; index -= 1)
+    for (let index = today_holds.length - 1; index >= 0; index -= 1)
     {
-        let hold = history[index];
-        let row = document.createElement('tr');
-        let time_cell = document.createElement('td');
-        let length_cell = document.createElement('td');
-        let grams_cell = document.createElement('td');
-        let spread = document.createElement('span');
-        time_cell.textContent = formatClock(hold.start) + (hold.n > 1 ? '–' + formatClock(hold.end) : '');
-        length_cell.className = 'hold-length';
-        length_cell.textContent = hold.n > 1 ? formatDuration(hold.end - hold.start) : '';
-        grams_cell.className = 'grams';
-        grams_cell.textContent = formatGrams(hold.mean) + ' g';
-        spread.className = 'spread';
-        spread.textContent = hold.n > 1 ? formatSpread(hold.sd) : '';
-        grams_cell.appendChild(spread);
-        row.appendChild(time_cell);
-        row.appendChild(length_cell);
-        row.appendChild(grams_cell);
-        body.appendChild(row);
+        body.appendChild(holdRow(today_holds[index], unsent_ids));
     }
+}
+
+function renderHistory(history, unsent_ids)
+{
+    let body = document.getElementById('history-current');
+    body.textContent = '';
+    let hold = history.length > 0 ? history[history.length - 1] : null;
+    let last_saved = today_holds.length > 0 ? today_holds[today_holds.length - 1].start : 0;
+    if (hold && !hold.closed && hold.start > last_saved + 0.5)
+    {
+        body.appendChild(holdRow(hold, unsent_ids));
+    }
+    last_unsent_ids = unsent_ids;
+    renderTodayHolds(unsent_ids);
+}
+
+function parseHolds(text)
+{
+    let lines = text.trim().split('\n');
+    let columns = lines[0].split(',');
+    let holds = [];
+    for (let index = 1; index < lines.length; index += 1)
+    {
+        let cells = lines[index].split(',');
+        let row = {};
+        for (let column = 0; column < columns.length; column += 1)
+        {
+            row[columns[column]] = cells[column];
+        }
+        holds.push({start: Date.parse(row.start)/1000, end: Date.parse(row.end)/1000, mean: Number(row.mean_g),
+            sd: Number(row.sd_g), n: Number(row.frames), sip_ml: Number(row.sip_ml), sip_id: row.sip_id});
+    }
+    return holds;
+}
+
+function pollHolds()
+{
+    let request = new XMLHttpRequest();
+    request.open('GET', '/api/holds');
+    request.timeout = 5000;
+    request.onload = function ()
+    {
+        if (request.status == 200 && request.responseText != holds_text)
+        {
+            holds_text = request.responseText;
+            today_holds = parseHolds(holds_text);
+            today_holds_key = '';
+            if (last_unsent_ids)
+            {
+                renderTodayHolds(last_unsent_ids);
+            }
+        }
+        window.setTimeout(pollHolds, HOLDS_POLL_MS);
+    };
+    request.onerror = function ()
+    {
+        window.setTimeout(pollHolds, HOLDS_POLL_MS);
+    };
+    request.ontimeout = request.onerror;
+    request.send();
 }
 
 function formatLiveClock(seconds)
@@ -379,7 +470,7 @@ function renderStatus(state)
     renderWater(state.water);
     renderLive(state.live_values, current);
     renderFlags(state.live_values);
-    renderHistory(state.history);
+    renderHistory(state.history, state.water.unsent_ids);
 }
 
 function renderUnreachable()
@@ -711,39 +802,38 @@ let water_error = '';
 
 function renderWater(water)
 {
-    let session = water.session;
     let start = document.getElementById('water-start');
-    start.textContent = session ? 'New session' : 'Start session';
+    start.textContent = water.open ? 'New session' : 'Start session';
     start.disabled = water_pending;
-    document.getElementById('water-end').disabled = water_pending || !session;
-    let detail = 'No session: cup lifts are not recorded.';
-    if (session)
-    {
-        let summary = water.summary;
-        detail = 'Session since ' + formatClock(session.started_at).slice(0, 5) + ' · ' + summary.count +
-            (summary.count == 1 ? ' sip · ' : ' sips · ') + formatGrams(summary.total_ml) + ' mL';
-    }
+    document.getElementById('water-end').disabled = water_pending || !water.open;
+    let detail = water.open ? 'Session open: each lift of the cup that leaves it lighter is a sip.' : 'No session: cup lifts are not recorded.';
     if (water.unsent > 0)
     {
-        detail += ' · ' + (water.send_error || water.unsent + ' unsent');
+        detail += ' ' + (water.send_error || water.unsent + ' unsent.');
     }
     if (water_error != '')
     {
         detail = water_error;
     }
     document.getElementById('water-detail').textContent = detail;
-    let body = document.getElementById('water-sips');
+    // One row per session today, newest first; the sips themselves show in the holds list.
+    let body = document.getElementById('water-sessions');
     body.textContent = '';
-    let recent = session ? water.summary.recent : [];
-    for (let index = recent.length - 1; index >= 0; index -= 1)
+    for (let index = water.sessions.length - 1; index >= 0; index -= 1)
     {
+        let session = water.sessions[index];
         let row = document.createElement('tr');
         let time_cell = document.createElement('td');
+        let count_cell = document.createElement('td');
         let ml_cell = document.createElement('td');
-        time_cell.textContent = recent[index].timestamp.slice(11, 19);
+        let end_text = session.ended_at == null ? 'open' : formatClock(session.ended_at).slice(0, 5);
+        time_cell.textContent = formatClock(session.started_at).slice(0, 5) + '–' + end_text;
+        count_cell.className = 'hold-length';
+        count_cell.textContent = session.sips + (session.sips == 1 ? ' sip' : ' sips');
         ml_cell.className = 'grams';
-        ml_cell.textContent = formatGrams(recent[index].water_ml) + ' mL';
+        ml_cell.textContent = formatGrams(session.total_ml) + ' mL';
         row.appendChild(time_cell);
+        row.appendChild(count_cell);
         row.appendChild(ml_cell);
         body.appendChild(row);
     }
@@ -797,6 +887,7 @@ setupDebugSwitch();
 setupContextButtons();
 renderFlags([]);
 pollStatus();
+pollHolds();
 pollCs10e();
 </script>
 </body>

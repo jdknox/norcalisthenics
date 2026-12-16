@@ -23,15 +23,14 @@ import uuid
 SOURCE = 'Desk water'
 INTAKE_URL = os.environ.get('ARBOLEAF_WATER_URL', 'http://127.0.0.1:8010/api/water-intake')
 state_dir = os.path.expanduser(os.environ.get('ARBOLEAF_STATE_DIR', '~/.local/state/norcalisthenics-arboleaf'))
-# The open session (session_id, started_at); no file means no session.
-session_path = f'{state_dir}/water-session.csv'
+# Every desk session (session_id, started_at, ended_at; ISO times), oldest first. The open session
+# is the last row, with ended_at blank. Its sips are the holds marked with one between those times.
+sessions_path = f'{state_dir}/water-sessions.csv'
+SESSION_COLUMNS = ['session_id', 'started_at', 'ended_at']
 # Sips waiting to be sent (id, timestamp, water_ml; no header). The sender moves them to
 # sending_path before posting, renaming the outbox first so new sips land in a fresh one.
 outbox_path = f'{state_dir}/water-outbox.csv'
 sending_path = f'{state_dir}/water-sending.csv'
-# Every session start, end and sip ever recorded, for the dashboard and for checking the site.
-events_path = f'{state_dir}/water-events.csv'
-EVENT_COLUMNS = ['event', 'id', 'session_id', 'timestamp', 'water_ml', 'before_g', 'after_g', 'before_sd_g', 'after_sd_g']
 
 # Only weight changes count, never the zero, so the tare doesn't matter (cup on or off, or drifted).
 # A frame LIFT_G below the last settled weight means the cup came off; the lowest frame while it is
@@ -68,43 +67,49 @@ def appendRow(path, row, header=None):
     handle.close()
 
 
+def parseIsoTime(text):
+    return datetime.datetime.fromisoformat(text).timestamp() if text else None
+
+
+def readSessions():
+    return [{'session_id': row[0], 'started_at': parseIsoTime(row[1]), 'ended_at': parseIsoTime(row[2])}
+            for row in readRows(sessions_path)[1:]]
+
+
 def readSession():
-    rows = readRows(session_path)
-    if len(rows) < 2:
+    sessions = readSessions()
+    if not sessions or sessions[-1]['ended_at'] != None:
         return None
-    return {'session_id': rows[1][0], 'started_at': float(rows[1][1])}
+    return sessions[-1]
 
 
-def recordEvent(event, session_id, seconds, sip=None):
-    # sip: {'water_ml', 'before_g', 'after_g', 'before_sd_g', 'after_sd_g'}; only sips are sent.
-    event_id = ('sip-' if sip else event + '-') + uuid.uuid4().hex[:16]
-    timestamp = isoTime(seconds)
-    sip = sip or {}
-    appendRow(events_path, [event, event_id, session_id, timestamp] + [sip.get(column, '') for column in EVENT_COLUMNS[4:]], EVENT_COLUMNS)
-    if event == 'sip':
-        appendRow(outbox_path, [event_id, timestamp, sip['water_ml']])
+def writeSessions(sessions):
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    handle = open(sessions_path + '.tmp', 'w', newline='')
+    writer = csv.writer(handle, lineterminator='\n')
+    writer.writerow(SESSION_COLUMNS)
+    for session in sessions:
+        ended_at = isoTime(session['ended_at']) if session['ended_at'] != None else ''
+        writer.writerow([session['session_id'], isoTime(session['started_at']), ended_at])
+    handle.close()
+    os.replace(sessions_path + '.tmp', sessions_path)
+
+
+def endSession(now=None):
+    sessions = readSessions()
+    if not sessions or sessions[-1]['ended_at'] != None:
+        return sessions
+    sessions[-1]['ended_at'] = now or time.time()
+    writeSessions(sessions)
+    return sessions
 
 
 def startSession():
-    session = readSession()
     now = time.time()
-    if session != None:
-        recordEvent('session_end', session['session_id'], now)
+    sessions = endSession(now)
     stamp = datetime.datetime.fromtimestamp(now).strftime('%Y%m%dT%H%M%S')
-    session_id = f'desk-{stamp}-{uuid.uuid4().hex[:6]}'
-    recordEvent('session_start', session_id, now)
-    handle = open(session_path + '.tmp', 'w', newline='')
-    csv.writer(handle, lineterminator='\n').writerows([['session_id', 'started_at'], [session_id, f'{now:.3f}']])
-    handle.close()
-    os.replace(session_path + '.tmp', session_path)
-
-
-def endSession():
-    session = readSession()
-    if session == None:
-        return
-    recordEvent('session_end', session['session_id'], time.time())
-    os.remove(session_path)
+    sessions.append({'session_id': f'desk-{stamp}-{uuid.uuid4().hex[:6]}', 'started_at': now, 'ended_at': None})
+    writeSessions(sessions)
 
 
 def holdSettled(hold):
@@ -135,9 +140,10 @@ def trackSips(tracker, grams, hold, now):
     before = tracker['before']
     drop = before['mean'] - hold['mean']
     if drop >= MIN_SIP_G:
-        recordEvent('sip', session['session_id'], tracker['lifted_at'], {
-            'water_ml': round(drop, 1), 'before_g': round(before['mean'], 2), 'after_g': round(hold['mean'], 2),
-            'before_sd_g': round(before['sd'], 2), 'after_sd_g': round(hold['sd'], 2)})
+        # The hold the cup came back to carries its sip; the logger saves it with the hold.
+        hold['sip_ml'] = round(drop, 1)
+        hold['sip_id'] = 'sip-' + uuid.uuid4().hex[:16]
+        appendRow(outbox_path, [hold['sip_id'], isoTime(tracker['lifted_at']), hold['sip_ml']])
         print(f'sip {drop:.1f} mL ({before["mean"]:.2f} -> {hold["mean"]:.2f} g)', flush=True)
     elif drop <= -MIN_SIP_G:
         print(f'cup refilled or swapped: {before["mean"]:.2f} -> {hold["mean"]:.2f} g', flush=True)
@@ -188,12 +194,5 @@ def sendOutbox():
     return ''
 
 
-def unsentCount():
-    return len(readRows(outbox_path)) + len(readRows(sending_path))
-
-
-def sessionSummary(session_id):
-    rows = readRows(events_path)
-    sips = [dict(zip(EVENT_COLUMNS, row)) for row in rows[1:] if row[0] == 'sip' and row[2] == session_id]
-    total = sum(float(sip['water_ml']) for sip in sips)
-    return {'count': len(sips), 'total_ml': round(total, 1), 'recent': [{'timestamp': sip['timestamp'], 'water_ml': float(sip['water_ml'])} for sip in sips[-10:]]}
+def unsentIds():
+    return [row[0] for row in readRows(outbox_path) + readRows(sending_path)]
