@@ -36,7 +36,8 @@ def sendJson(handler, code, value):
 
 def readState():
     if not os.access(arboreader.state_path, os.F_OK):
-        state = {'live': False, 'connected': False, 'held': False, 'grams': None, 'sample_time': None, 'error': '', 'history': [], 'live_values': []}
+        state = {'live': False, 'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
+                 'battery_percent': None, 'battery_time': None, 'error': '', 'history': [], 'live_values': []}
     else:
         handle = open(arboreader.state_path)
         state = json.load(handle)

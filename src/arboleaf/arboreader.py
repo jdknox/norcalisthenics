@@ -1,6 +1,7 @@
 import ctypes
 import errno
 import json
+import math
 import os
 import select
 import struct
@@ -25,6 +26,10 @@ SCALE_ADDR_TYPE = BDADDR_LE_PUBLIC
 CCCD_HANDLE = 0x0013
 WRITE_HANDLE = 0x0015
 NOTIFY_HANDLE = 0x0012
+# Standard Battery Service (0x180F, handles 0x0004-0x0006): Battery Level (0x2A19), read-only, one
+# byte of percent. The app never reads it; the logger reads it on connect and every BATTERY_SECONDS.
+BATTERY_LEVEL_HANDLE = 0x0006
+BATTERY_SECONDS = 600
 DEFAULT_TIMEOUT_SECONDS = 1800  # 30 min, the 19 05 0E 10 3C the app sent in the first capture
 # Tested: the scale ignores timeouts outside 120-1800 s and keeps its previous one.
 MIN_TIMEOUT_SECONDS = 120
@@ -32,6 +37,8 @@ MAX_TIMEOUT_SECONDS = 1800
 # With keep_alive on, the timeout command is resent this often to restart the scale's countdown.
 KEEP_ALIVE_SECONDS = 60
 
+ATT_READ_REQ = 0x0A
+ATT_READ_RSP = 0x0B
 ATT_WRITE_REQ = 0x12
 ATT_WRITE_CMD = 0x52
 ATT_NOTIFY = 0x1B
@@ -104,6 +111,7 @@ RETRY_SECONDS = 1
 #   0x0012  notify value (weight frames)
 #   0x0013  CCCD, write 01 00 to enable notifications
 #   0x0015  write (commands)
+#   0x0006  Battery Level (0x2A19), read
 #
 # Power: the auto-off countdown runs even while connected; when it expires
 # the scale powers off and drops the link (reason 0x13, remote user
@@ -247,12 +255,35 @@ def decodeWeightFrame(frame):
     return {'value': value, 'unit': unit, 'flags': frame[8], 'format': frame[11], 'timeout_seconds': timeout_seconds}
 
 
+def addToHold(history, now, grams, step):
+    # Stable frames within one display step of a hold's mean belong to it: a weight between two
+    # steps flickers between them, and the hold averages that out. Frames arrive at a steady rate
+    # (about 4 per second), so the frame mean is the time average. m2 is Welford's running sum of
+    # squared deviations.
+    if history:
+        hold = history[-1]
+        if abs(grams - hold['mean']) <= step:
+            hold['n'] += 1
+            delta = grams - hold['mean']
+            hold['mean'] += delta/hold['n']
+            hold['m2'] += delta*(grams - hold['mean'])
+            hold['sd'] = math.sqrt(hold['m2']/(hold['n'] - 1))
+            hold['end'] = now
+            return hold
+    hold = {'start': now, 'end': now, 'mean': grams, 'sd': 0.0, 'n': 1, 'm2': 0.0}
+    history.append(hold)
+    del history[:-HISTORY_LENGTH]
+    return hold
+
+
 def readScale(fd, state):
     attWrite(fd, ATT_WRITE_REQ, CCCD_HANDLE, b'\x01\x00')
     readPdu(fd, state)  # write response (0x13)
     timeout_seconds = readSettings()['timeout_seconds']
     attWrite(fd, ATT_WRITE_CMD, WRITE_HANDLE, timeoutCommand(timeout_seconds))
     sent_at = time.monotonic()
+    attWrite(fd, ATT_READ_REQ, BATTERY_LEVEL_HANDLE, b'')
+    battery_read_at = time.monotonic()
     state['connected'] = True
     state['error'] = ''
     publishState(state)
@@ -272,6 +303,17 @@ def readScale(fd, state):
         if settings['keep_alive'] and time.monotonic() - sent_at >= KEEP_ALIVE_SECONDS:
             attWrite(fd, ATT_WRITE_CMD, WRITE_HANDLE, timeoutCommand(timeout_seconds))
             sent_at = time.monotonic()
+        if time.monotonic() - battery_read_at >= BATTERY_SECONDS:
+            attWrite(fd, ATT_READ_REQ, BATTERY_LEVEL_HANDLE, b'')
+            battery_read_at = time.monotonic()
+        # The only read the logger sends is the battery level's.
+        if pdu[0] == ATT_READ_RSP and len(pdu) >= 2:
+            if state['battery_percent'] != pdu[1]:
+                print(f'battery {pdu[1]}%', flush=True)
+            state['battery_percent'] = pdu[1]
+            state['battery_time'] = time.time()
+            publishState(state)
+            continue
         if pdu[0] != ATT_NOTIFY:
             continue
         handle = pdu[1] | (pdu[2] << 8)
@@ -285,23 +327,26 @@ def readScale(fd, state):
         # Every frame, repeats included (about 4 per second), for the dashboard's live column.
         state['live_values'].append(reading)
         del state['live_values'][:-LIVE_LENGTH]
-        # The big readout and change history stay on stable gram readings.
-        grams = None
+        # The big readout and the history of holds stay on stable gram readings.
         if reading['unit'] == 'g' and reading['flags'] & 0x08:
             grams = reading['value']
-        if grams != None and grams != last_grams:
-            stamp = time.strftime('%H:%M:%S', time.localtime(now))
-            print(f'{stamp},{grams}', flush=True)
-            last_grams = grams
-            state['grams'] = grams
+            if grams != last_grams:
+                stamp = time.strftime('%H:%M:%S', time.localtime(now))
+                print(f'{stamp},{grams}', flush=True)
+                last_grams = grams
+            # Grams come in 0.5 g steps while shown in tenths (under 1 kg), whole grams above.
+            step = 0.5 if reading['format'] & 0x40 else 1.0
+            hold = addToHold(state['history'], now, grams, step)
+            state['grams'] = hold['mean']
+            state['grams_sd'] = hold['sd']
+            state['hold_start'] = hold['start']
             state['sample_time'] = now
-            state['history'].append([now, grams])
-            del state['history'][:-HISTORY_LENGTH]
         publishState(state)
 
 
 def main():
-    state = {'connected': False, 'held': False, 'grams': None, 'sample_time': None, 'error': '', 'history': [], 'live_values': []}
+    state = {'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
+             'battery_percent': None, 'battery_time': None, 'error': '', 'history': [], 'live_values': []}
     while True:
         state['connected'] = False
         state['held'] = not connectWanted()

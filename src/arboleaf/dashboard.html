@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111817">
-    <title>Kitchen scale</title>
+    <title>Scales</title>
     <style>
         :root { color-scheme: dark; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #eef3ef; background: #111817; font-synthesis: none; }
         * { box-sizing: border-box; }
@@ -49,6 +49,8 @@
         table { width: 100%; border-collapse: collapse; font-size: 15px; font-variant-numeric: tabular-nums; }
         td { padding: 8px 0; border-bottom: 1px solid #222c28; color: #c8d3cc; }
         td.grams { text-align: right; color: #eef3ef; }
+        td.hold-length { text-align: right; color: #85968d; }
+        .spread { display: inline-block; width: 6ch; text-align: right; color: #85968d; font-size: 13px; }
         .cs10e table { font-size: 13px; }
         .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
         .cs10e th:first-child, .cs10e td:first-child { text-align: left; }
@@ -62,14 +64,23 @@
         .context-button:hover { border-color: #c9f785; }
         .context-button.active { border-color: #c9f785; color: #c9f785; }
         .context-button:disabled { opacity: .45; cursor: default; }
+        .tabs { display: flex; gap: 24px; border-bottom: 1px solid #2b3632; }
+        .tab { padding: 12px 0 10px; border-bottom: 2px solid transparent; color: #85968d; font-size: 13px; font-weight: 600; letter-spacing: .08em; text-decoration: none; }
+        .tab:hover { color: #eef3ef; }
+        .tab.active { border-bottom-color: #c9f785; color: #eef3ef; }
     </style>
 </head>
 <body>
 <main>
     <header>
-        <span class="brand"><span class="brand-mark">◆</span>KITCHEN SCALE</span>
+        <span class="brand"><span class="brand-mark">◆</span>SCALES</span>
         <span id="connection" class="connection">Starting</span>
     </header>
+    <nav class="tabs">
+        <a class="tab" href="#kitchen" data-tab="kitchen">KITCHEN</a>
+        <a class="tab" href="#body" data-tab="body">BODY</a>
+    </nav>
+    <div id="tab-kitchen">
     <div class="current">
         <div id="reading" class="reading stale">
             <span id="grams" class="main-value">--</span><span class="unit">g</span>
@@ -96,6 +107,14 @@
             <span id="control-message" class="control-message"></span>
         </div>
     </div>
+    <section id="live" class="live stale" hidden>
+        <h2>LIVE FRAMES</h2>
+        <ol id="live-values"></ol>
+    </section>
+    <h2>RECENT HOLDS · MEAN ± SD</h2>
+    <table><tbody id="history"></tbody></table>
+    </div>
+    <div id="tab-body" hidden>
     <h2>BODY SCALE CONTEXT</h2>
     <div class="context-buttons">
         <button type="button" class="context-button" data-context="pre_workout">Pre-workout</button>
@@ -113,12 +132,7 @@
         </table>
         <div id="cs10e-empty" class="empty">No body scale readings today.</div>
     </section>
-    <section id="live" class="live stale" hidden>
-        <h2>LIVE FRAMES</h2>
-        <ol id="live-values"></ol>
-    </section>
-    <h2>RECENT CHANGES</h2>
-    <table><tbody id="history"></tbody></table>
+    </div>
 </main>
 <script>
 const POLL_MS = 250;
@@ -213,19 +227,44 @@ function formatClock(seconds)
     return date.toTimeString().slice(0, 8);
 }
 
+function formatSpread(sd)
+{
+    return '±' + sd.toFixed(2);
+}
+
+function formatDuration(seconds)
+{
+    if (seconds < 60)
+    {
+        return Math.round(seconds) + ' s';
+    }
+    return Math.floor(seconds/60) + ' min ' + String(Math.round(seconds % 60)).padStart(2, '0') + ' s';
+}
+
+// Each hold is a run of stable frames the logger averaged: the scale flickers between neighbouring
+// 0.5 g steps when the weight sits between them.
 function renderHistory(history)
 {
     let body = document.getElementById('history');
     body.textContent = '';
     for (let index = history.length - 1; index >= 0; index -= 1)
     {
+        let hold = history[index];
         let row = document.createElement('tr');
         let time_cell = document.createElement('td');
+        let length_cell = document.createElement('td');
         let grams_cell = document.createElement('td');
-        time_cell.textContent = formatClock(history[index][0]);
+        let spread = document.createElement('span');
+        time_cell.textContent = formatClock(hold.start) + (hold.n > 1 ? '–' + formatClock(hold.end) : '');
+        length_cell.className = 'hold-length';
+        length_cell.textContent = hold.n > 1 ? formatDuration(hold.end - hold.start) : '';
         grams_cell.className = 'grams';
-        grams_cell.textContent = formatGrams(history[index][1]) + ' g';
+        grams_cell.textContent = formatGrams(hold.mean) + ' g';
+        spread.className = 'spread';
+        spread.textContent = hold.n > 1 ? formatSpread(hold.sd) : '';
+        grams_cell.appendChild(spread);
         row.appendChild(time_cell);
+        row.appendChild(length_cell);
         row.appendChild(grams_cell);
         body.appendChild(row);
     }
@@ -280,8 +319,13 @@ function renderStatus(state)
     {
         label = 'Connected';
     }
+    // The scale reports its battery only while connected; the last reading stays until the next one.
+    if (state.connected && state.battery_percent != null)
+    {
+        label += ' · battery ' + state.battery_percent + '%';
+    }
     let connection = document.getElementById('connection');
-    connection.textContent = label;
+    connection.textContent = 'Kitchen: ' + label;
     connection.className = current ? 'connection connected' : 'connection';
 
     let grams_text = '--';
@@ -304,6 +348,10 @@ function renderStatus(state)
     document.getElementById('live-unit').textContent = live_unit;
 
     let detail = '';
+    if (current && state.grams != null && state.sample_time > state.hold_start)
+    {
+        detail = formatSpread(state.grams_sd) + ' g SD over a ' + formatDuration(state.sample_time - state.hold_start) + ' hold';
+    }
     if (!current && state.sample_time != null)
     {
         detail = 'Last reading at ' + formatClock(state.sample_time) + '. ';
@@ -324,7 +372,7 @@ function renderStatus(state)
 function renderUnreachable()
 {
     let connection = document.getElementById('connection');
-    connection.textContent = 'Pi unreachable';
+    connection.textContent = 'Kitchen: Pi unreachable';
     connection.className = 'connection';
     document.getElementById('reading').className = 'reading stale';
 }
@@ -643,6 +691,21 @@ function setupDebugSwitch()
     });
 }
 
+// The hash keeps the chosen tab across reloads and makes each tab linkable.
+function showTab()
+{
+    let name = location.hash == '#body' ? 'body' : 'kitchen';
+    document.getElementById('tab-kitchen').hidden = name != 'kitchen';
+    document.getElementById('tab-body').hidden = name != 'body';
+    let tabs = document.querySelectorAll('.tab');
+    for (let index = 0; index < tabs.length; index += 1)
+    {
+        tabs[index].className = tabs[index].getAttribute('data-tab') == name ? 'tab active' : 'tab';
+    }
+}
+
+window.addEventListener('hashchange', showTab);
+showTab();
 setupDebugSwitch();
 setupContextButtons();
 renderFlags([]);
