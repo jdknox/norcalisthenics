@@ -36,7 +36,8 @@ def main(chrome):
 
     first = openTab(browser, url)
     waitFor(browser, first, 'navigator.serviceWorker.controller && document.querySelector(".site-version") && !g_load_in_flight && !g_sync_in_flight')
-    package_link = '#pantry-add?v=1&name=Caf%C3%A9%20%22Lime%22%20%26%20Tea%2B&barcode=012345678905&serving_g=500&volume_ml=480&basis=serving&protein_g=0&water_pct=0'
+    package_link = ('#pantry-add?v=1&name=Caf%C3%A9%20%22Lime%22%20%26%20Tea%2B&barcode=012345678905'
+                    '&serving_g=500&volume_ml=480&basis=serving&protein_g=0&water_pct=0&sodium_mg=125&carbs_g=12.5&fat_g=0')
     started = time.monotonic()
     second = openTab(browser, url + '?stalled' + package_link)
     waitFor(browser, second, 'isCachedProteinPage() && g_scoop_add_draft && g_scoop_add_draft.pantry_link')
@@ -45,11 +46,14 @@ def main(chrome):
     assert evaluate(browser, second, '''g_scoop_add_draft.name == 'Café "Lime" & Tea+' &&
       g_scoop_add_draft.barcode == '012345678905' && g_scoop_add_draft.volume == '480' &&
       g_scoop_add_draft.macro_protein == '0' && g_scoop_add_draft.macro_kcal == '' && g_scoop_add_draft.water_content == '0' ''')
+    assert evaluate(browser, second, '''document.querySelector('[data-adddraft="sodium_mg_100g"]').value == '25' &&
+      document.querySelector('[data-adddraft="carbohydrate_100g"]').value == '2.5' &&
+      document.querySelector('[data-adddraft="fat_100g"]').value == '0' ''')
     assert evaluate(browser, second, '!findPantryBarcode("012345678905")'), 'opening a link only opens a draft'
 
     evaluate(browser, first, '''document.querySelector('[data-a="scoop-add-item-open"]').click();
       g_scoop_add_draft.name = 'In progress';
-      location.hash = '#pantry-add?v=1&name=Noodle%20bowl&brand=Example&basis=100g&kcal=180&estimate=1';''')
+      location.hash = '#pantry-add?v=1&name=Noodle%20bowl&brand=Example&basis=100g&kcal=180&fat_g=3.5&estimate=1';''')
     waitFor(browser, first, 'g_pantry_link_pending && g_scoop_add_draft.name == "In progress"')
     evaluate(browser, first, 'document.querySelector(\'[data-a="scoop-add-item-cancel"]\').click()')
     evaluate(browser, first, 'document.querySelector(\'[data-a="pantry-link-open"]\').click()')
@@ -71,6 +75,10 @@ def main(chrome):
     assert evaluate(browser, second, '''!g_scoop_add_draft &&
       parsePantryLink('#pantry-add?v=2&name=Tea') == null &&
       parsePantryLink('#pantry-add?v=1&name=Tea&basis=serving&kcal=10abc') == null &&
+      parsePantryLink('#pantry-add?v=1&name=Tea&basis=serving&volume_ml=500&sodium_mg=25') == null &&
+      parsePantryLink('#pantry-add?v=1&name=Tea&carbs_g=-1') == null &&
+      parsePantryLink('#pantry-add?v=1&name=Tea&fat_g=1&fat_g=2') == null &&
+      parsePantryLink('#pantry-add?v=1&name=Tea&carbs_g=0').carbohydrate_100g == '0' &&
       parsePantryLink('#pantry-add?v=1&name=%ZZ') == null &&
       parsePantryLink('#pantry-add?v=1&name=' + 'a'.repeat(2048)) == null''')
     evaluate(browser, second, 'location.hash = ' + json.dumps(package_link))
@@ -96,9 +104,12 @@ def main(chrome):
     handle = open(fixture.name + '/storage.json', encoding='utf-8')
     payload = json.load(handle)['protein-loadout:v1']
     handle.close()
-    assert any(item['name'] == 'Noodle bowl' and item['kcal_100g'] == 180 for item in payload['scoop_items'])
-    assert any(item.get('barcode') == '012345678905' and item['protein_g'] == 0 and item['kcal'] == None for item in payload['scoop_items'])
-    print('PASS: offline link opening, encoded values, draft protection, two-tab recovery, duplicate review and Pi sync')
+    noodles = next(item for item in payload['scoop_items'] if item['name'] == 'Noodle bowl')
+    assert noodles['kcal_100g'] == 180 and noodles['fat_100g'] == 3.5 and 'sodium_mg_100g' not in noodles
+    tea = next(item for item in payload['scoop_items'] if item.get('barcode') == '012345678905')
+    assert tea['protein_g'] == 0 and tea['kcal'] == None
+    assert (tea['sodium_mg_100g'], tea['carbohydrate_100g'], tea['fat_100g']) == (25, 2.5, 0)
+    print('PASS: offline pantry links, nutrition basis conversion, draft protection, duplicate review and Pi sync')
 
 
 if __name__ == '__main__':

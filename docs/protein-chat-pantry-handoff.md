@@ -7,7 +7,7 @@ In ChatGPT, type an item, upload its barcode or nutrition label, or ask about a 
 Use the existing protein site URL and put the draft in the fragment after `#`. The browser does not send this fragment to the Pi in the page request. The existing service worker can open the cached protein page at that same URL after the updated app has been loaded once in that browser on the LAN.
 
 ```text
-https://protein.proovd.com/#pantry-add?v=1&name=Jasmine%20tea&serving_g=500&basis=serving&protein_g=0&kcal=0
+https://protein.proovd.com/#pantry-add?v=1&name=Crackers&serving_g=30&basis=serving&protein_g=2&kcal=140&sodium_mg=180&carbs_g=20&fat_g=5
 ```
 
 | Field | Meaning |
@@ -16,7 +16,8 @@ https://protein.proovd.com/#pantry-add?v=1&name=Jasmine%20tea&serving_g=500&basi
 | `name`, `brand` | Item name and optional brand or restaurant. A barcode can open a draft with a blank name if the product is unknown. |
 | `barcode` | Optional digits as text, with leading zeros preserved. |
 | `serving_g`, `volume_ml` | Optional serving mass in grams and volume in milliliters. Keep them separate. |
-| `basis`, `protein_g`, `kcal` | Use `serving` or `100g` as the basis for any supplied nutrition values. Omit unknown values. Explicit zero remains zero. |
+| `basis`, `protein_g`, `kcal` | Use `serving` or `100g` as the basis for supplied nutrition values. Protein and kcal require an explicit basis. Omit unknown values. Explicit zero remains zero. |
+| `sodium_mg`, `carbs_g`, `fat_g` | Sodium in milligrams, carbohydrates and fat in grams. These values use the supplied basis and default to per 100 g. Use a positive `serving_g` with `basis=serving` so the editor can convert them to per 100 g. |
 | `water_pct` | Optional water percentage by mass, from 0 to 100. |
 | `estimate` | `1` when supplied nutrition or serving values are estimated. |
 
@@ -29,7 +30,7 @@ Paste this prompt once into a dedicated ChatGPT chat:
 ```text
 When I ask to add food to my Protein Pantry, prepare a draft using my text, photos, or a reliable lookup. Return a Markdown link labeled “Add to Protein Pantry” and a short review line with the serving size, nutrition basis, and any source or estimate.
 
-Use https://protein.proovd.com/#pantry-add?v=1 followed by &key=value pairs. Percent-encode every value. Allowed fields are `name`, `brand` (or restaurant name), `barcode`, `serving_g`, `volume_ml`, `basis`, `protein_g`, `kcal`, `water_pct`, and `estimate`. Include at least `name` or `barcode`. Preserve leading zeros in `barcode`. If you include `protein_g` or `kcal`, set `basis=serving` or `basis=100g`. Omit unknown values and keep verified zeros as `0`. Use `serving_g` for grams and `volume_ml` for milliliters. Include `water_pct` for drinks only when you have a defensible estimate by mass.
+Use https://protein.proovd.com/#pantry-add?v=1 followed by &key=value pairs. Percent-encode every value. Allowed fields are `name`, `brand` (or restaurant name), `barcode`, `serving_g`, `volume_ml`, `basis`, `protein_g`, `kcal`, `sodium_mg`, `carbs_g`, `fat_g`, `water_pct`, and `estimate`. Include at least `name` or `barcode`. Preserve leading zeros in `barcode`. For nutrition, use a single `basis=serving` or `basis=100g` for all supplied amounts. Include `serving_g` when supplying sodium, carbs, or fat per serving. Sodium is in milligrams, while carbs and fat are in grams. Omit unknown values and keep verified zeros as `0`. Use `serving_g` for grams and `volume_ml` for milliliters. Include `water_pct` for drinks only when you have a defensible estimate by mass.
 
 For a barcode photo, use the printed digits and verify that a lookup matches them. Use details from photo to help find info.  Ask for a clearer photo or the digits if uncertain. Search for the exact digits in Open Food Facts or another reliable product source. A verified barcode without a product match can open a partial draft. Use a supplied nutrition label when available.
 

@@ -2929,9 +2929,9 @@ function renderMacroModeControl(kind, mode)
 }
 
 const PANTRY_NUTRIENTS = [
-  {key:'sodium_mg_100g', label:'Sodium', unit:'mg'},
-  {key:'carbohydrate_100g', label:'Carbohydrate', unit:'g'},
-  {key:'fat_100g', label:'Fat', unit:'g'}
+  {key:'sodium_mg_100g', link_field:'sodium_mg', label:'Sodium', unit:'mg'},
+  {key:'carbohydrate_100g', link_field:'carbs_g', label:'Carbohydrate', unit:'g'},
+  {key:'fat_100g', link_field:'fat_g', label:'Fat', unit:'g'}
 ];
 
 function nonnegativePantryNumber(value)
@@ -2991,6 +2991,12 @@ function openAddItemDraft(draft)
 function parsePantryLink(fragment)
 {
   let field_limits = {v:1, name:180, brand:120, barcode:14, serving_g:24, volume_ml:24, basis:7, protein_g:24, kcal:24, water_pct:24, estimate:1};
+  let numeric_fields = ['serving_g', 'volume_ml', 'protein_g', 'kcal', 'water_pct'];
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    field_limits[nutrient.link_field] = 24;
+    numeric_fields.push(nutrient.link_field);
+  }
   if (fragment.length > 2048 || !fragment.startsWith('#pantry-add?') || /%(?![0-9a-f]{2})/i.test(fragment)) return null;
   let values = new URLSearchParams(fragment.slice('#pantry-add?'.length));
   for (let [field, value] of values)
@@ -3007,7 +3013,7 @@ function parsePantryLink(fragment)
   if (!basis && (values.has('protein_g') || values.has('kcal'))) return null;
   if (values.has('estimate') && values.get('estimate') != '1') return null;
 
-  for (let field of ['serving_g', 'volume_ml', 'protein_g', 'kcal', 'water_pct'])
+  for (let field of numeric_fields)
   {
     if (!values.has(field)) continue;
     let value = values.get(field);
@@ -3017,12 +3023,13 @@ function parsePantryLink(fragment)
     if (field == 'water_pct' && number > 100) return null;
   }
 
-  return {
+  let serving_g = values.get('serving_g') || '';
+  let draft = {
     name:name,
     brand:(values.get('brand') || '').trim(),
     barcode:barcode,
     barcode_keyboard:!!barcode,
-    scoop_g:values.get('serving_g') || '',
+    scoop_g:serving_g,
     volume:values.get('volume_ml') || '',
     tags:'',
     macro_mode:basis || '100g',
@@ -3033,6 +3040,14 @@ function parsePantryLink(fragment)
     estimate:values.get('estimate') == '1',
     confirmed_duplicate_key:''
   };
+  for (let nutrient of PANTRY_NUTRIENTS)
+  {
+    let amount = values.get(nutrient.link_field);
+    if (amount == null) continue;
+    if (basis == 'serving' && !serving_g) return null;
+    draft[nutrient.key] = basis == 'serving' ? String(Number(amount)*100/Number(serving_g)) : amount;
+  }
+  return draft;
 }
 
 function pantryLinkCanOpen()
