@@ -99,6 +99,11 @@ The protein server exposes the filtered water/mass export at
 `/api/protein-weigh-ins.csv` and `/api/protein-bodyweight-kcal.csv`.
 These read-only feeds use the last synced data.
 
+`/api/cs10e-impedance.csv` and `/api/protein-weigh-ins.csv?raw=1` retain individual readings.
+For analysis, skip rows with `ignored=1`. The flag follows Hydration's ignore
+and include choices and automatic scale exclusions. The JSON weigh-in feed
+uses a boolean `ignored` field.
+
 ## Editing notes
 
 - code style is procedural and intentionally old-school

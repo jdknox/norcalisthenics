@@ -40,6 +40,7 @@ WATCH_STEPS_STATUS_KEY = 'watch-steps-status:v1'
 SCALE_CLOTHING_GRAMS = 150
 SCALE_GROUP_SECONDS = 120
 SCALE_GROUP_GRAMS = 250
+SCALE_MIN_WEIGHT_KG = 71
 SCALE_RESTORE_KEY = 'protein-restored-scale:v1'
 # cs10e_weight_only.csv held CS10E weigh-ins until 2026-12-13; backups made before then still have it.
 SCALE_CSV_FILES = ('impedance_data.csv', 'weight_only.csv', 'household_impedance_data.csv', 'household_weight_only.csv', 'cs10e_weight_only.csv', 'cs10e_step_ons.csv')
@@ -948,6 +949,7 @@ def saveRestoredScale(snapshot, restores):
 
 def readBluetoothWeighIns(snapshot):
     by_id = {}
+    moved_records = {}
     payload = snapshot.get('protein-loadout:v1')
     if isinstance(payload, str):
         payload = parseStorageValue(payload)
@@ -955,7 +957,7 @@ def readBluetoothWeighIns(snapshot):
     day_records = proteinScaleRecordsByDate(payload or {})
     for filename, seconds, timestamp, weight, impedance, *details in scaleBackupRows(snapshot, SCALE_OWN_CSV_FILES, full=True):
         raw_weight_kg = float(weight)
-        if raw_weight_kg < 71:
+        if raw_weight_kg < SCALE_MIN_WEIGHT_KG:
             continue
         scale = SCALE_OWN_CSV_FILES[filename]
         # Saved records refer to Etekcity readings by these ids, which predate the CS10E.
@@ -973,6 +975,9 @@ def readBluetoothWeighIns(snapshot):
                 reading['ohms'] = dict(zip(cs10e_probe.CHANNEL_NAMES, [float(value) for value in ohms]))
             if details[-3]:
                 reading['context'] = details[-3]
+        if legacy_date:
+            records = moved_records.setdefault(legacy_date, day_records.get(legacy_date, {}).copy())
+            carryLegacyBedtimeRecords(reading_id, '', day_records.get(timestamp[:10], {}), records)
         by_id[reading_id] = reading
     readings = sorted(by_id.values(), key=lambda reading: (reading['timestamp'], reading['id']))
     # Each scale's weigh-ins chain into groups on their own, so using both scales in turn still
@@ -989,6 +994,10 @@ def readBluetoothWeighIns(snapshot):
             batch.append(reading)
             last_seconds = seconds
         markBluetoothGroup(batch)
+    for reading in readings:
+        date = reading['date']
+        records = moved_records.get(date, day_records.get(date, {}))
+        reading['ignored'] = scaleReadingIgnored(reading['id'], records, reading.get('suspected_reset'))
     return readings
 
 
@@ -1028,6 +1037,11 @@ def scaleAdjustedGrams(reading, records):
     default_clothing = 0 if reading['source'] == 'checkpoint' else SCALE_CLOTHING_GRAMS
     clothing_grams = records.get('clothing:' + reading['id'], default_clothing)
     return roundProteinExportNumber(reading['raw_weight_kg']*1000) - clothing_grams
+
+
+def scaleReadingIgnored(reading_id, records, suspected_reset=False):
+    included = records.get('include:' + reading_id)
+    return bool(suspected_reset) if included == None else not included
 
 
 def proteinScaleRecords(events):
@@ -1076,8 +1090,7 @@ def weighInsForExport(readings, records, protected_ids, saved_means, raw):
             continue
         if reading_id in saved_members:
             continue
-        included = records.get('include:' + reading_id, not reading.get('suspected_reset'))
-        if not included:
+        if scaleReadingIgnored(reading_id, records, reading.get('suspected_reset')):
             continue
         group_id = records.get('group:' + reading_id) or reading.get('group_id')
         if group_id and group_id not in saved_means and not records.get('split:' + group_id):
@@ -1158,7 +1171,7 @@ def buildCs10eImpedanceCSV(payload, snapshot):
     step_ons.sort(key=lambda row: int(row[0]))
     # Every reading in the day's impedance reference (picked on the protein site, one reading or a
     # group) is flagged; the artifact averages them like the site does.
-    reference_ids = set()
+    reference_ids_by_date = {}
     records_by_date = {}
     stored_records = proteinScaleRecordsByDate(payload)
     days = proteinLoggingDays(payload)
@@ -1172,24 +1185,27 @@ def buildCs10eImpedanceCSV(payload, snapshot):
         records = records_by_date.setdefault(date, stored_records.get(date, {}).copy())
         if legacy_date:
             carryLegacyBedtimeRecords(reading_id, '', original, records)
-    for records in records_by_date.values():
+    for date, records in records_by_date.items():
         reference = records.get('impedance_reference')
-        for reading in (reference.get('readings') or [reference]) if reference else []:
-            reference_ids.add(reading['id'])
+        members = (reference.get('readings') or [reference]) if reference else []
+        reference_ids_by_date[date] = {reading['id'] for reading in members}
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     impedance_columns = [cs10eImpedanceColumn(channel) for channel in cs10e_probe.CHANNEL_NAMES]
     writer.writerow(['date', 'timestamp', 'source', 'weight_kg', 'daily_reference'] + impedance_columns
-                    + ['context', 'notes', 'workout_area', 'workout_movements', 'session_type'])
+                    + ['context', 'notes', 'workout_area', 'workout_movements', 'session_type', 'ignored'])
     for row in step_ons:
         seconds, timestamp, weight, impedance, source, *details = row
         reading_id = 'cs10e:' + seconds + ':' + weight + ':' + impedance
         date = reading_dates[reading_id]
+        records = records_by_date[date]
+        ignored = float(weight) < SCALE_MIN_WEIGHT_KG or scaleReadingIgnored(reading_id, records)
+        is_reference = reading_id in reference_ids_by_date[date] and not ignored
         ohms = [formatProteinExportNumber(value, 1) for value in details[:-3]]
-        context, area, movements, session_type = scaleReadingLabels(reading_id, details[-3], records_by_date[date])
+        context, area, movements, session_type = scaleReadingLabels(reading_id, details[-3], records)
         writer.writerow([date, timestamp, source,
-                         formatProteinExportNumber(weight, 2), int(reading_id in reference_ids)]
-                        + ohms + [context, details[-2], area, movements, session_type])
+                         formatProteinExportNumber(weight, 2), int(is_reference)]
+                        + ohms + [context, details[-2], area, movements, session_type, int(ignored)])
     return output.getvalue()
 
 
@@ -1215,7 +1231,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
     writer.writerow(['date', 'timestamp', 'source', 'raw_weight_kg', 'corrected_weight_kg', 'impedance_ohms',
                      'daily_reference', 'reference_weight_kg', 'evacuation_delta_kg', 'adjusted_reference_kg',
                      'linked_checkpoint_id', 'reading_count', 'impedance_count', 'checkpoint_id', 'scale',
-                     'context', 'workout_area', 'workout_movements', 'session_type'])
+                     'context', 'workout_area', 'workout_movements', 'session_type', 'ignored'])
     for date in sorted(readings_by_date.keys() | events_by_date.keys()):
         readings = readings_by_date.get(date, {})
         events = activeProteinMassEvents(events_by_date.get(date) or [], deleted_ids)
@@ -1281,6 +1297,8 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
             corrected_grams = reading['corrected_grams'] if is_mean else scaleAdjustedGrams(reading, records)
             corrected_weight = formatProteinExportNumber(corrected_grams/1000, 3)
             context, area, movements, session_type = weighInLabels(reading, records)
+            ignored = reading['source'] == 'bluetooth' and scaleReadingIgnored(
+                reading['id'], records, reading.get('suspected_reset'))
             writer.writerow([
                 date, reading['timestamp'], reading['source'], formatProteinExportNumber(reading['raw_weight_kg'], 3),
                 corrected_weight, formatProteinExportNumber(impedance, 1) if is_mean and impedance != None else impedance,
@@ -1288,7 +1306,7 @@ def buildProteinWeighInsCSV(payload, bluetooth, raw=False):
                 (reference_weight or corrected_weight) if is_reference else '',
                 delta if is_reference else '', adjusted if is_reference else '', linked_checkpoints.get(reading['id'], ''),
                 reading.get('reading_count', 1), reading.get('impedance_count', int(impedance != None)),
-                checkpoint_id, weighInScale(reading), context, area, movements, session_type
+                checkpoint_id, weighInScale(reading), context, area, movements, session_type, int(ignored)
             ])
     return output.getvalue()
 

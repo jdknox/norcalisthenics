@@ -42,6 +42,8 @@ def main(chrome):
     assert 'group_id' not in uneven_batch[-1]
     mixed_session = {'source':'bluetooth_average', 'readings':[{'id':'a', 'context':'pre_workout'}, {'id':'b', 'context':'pre_workout'}]}
     assert server_code['weighInLabels'](mixed_session, {'session_type:b':'cardio'}) == ('pre_workout', '', '', 'mixed')
+    assert server_code['scaleReadingIgnored']('a', {}, suspected_reset=True)
+    assert not server_code['scaleReadingIgnored']('a', {'include:a':True}, suspected_reset=True)
     harness = runpy.run_path('tests/protein-offline-cache.py')
     cdp = harness['cdp']
     evaluate = harness['evaluate']
@@ -166,6 +168,16 @@ def main(chrome):
     assert evaluate(browser, session, '''document.querySelector('.scale-group-row [data-a="scale-reading-include"]:not([data-include])').click();
       let shrunk = scaleRecordsForDate(g_view_date).impedance_reference;
       shrunk.reading_count == 2 && document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)';''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    ignored_timestamp = '2026-12-06T07:05:00-06:00'
+    impedance = exportRows(connection, '/api/cs10e-impedance.csv')
+    ignored = next(row for row in impedance if row['timestamp'] == ignored_timestamp)
+    assert ignored['ignored'] == '1' and ignored['daily_reference'] == '0'
+    raw_rows = exportRows(connection, '/api/protein-weigh-ins.csv?raw=1')
+    assert next(row for row in raw_rows if row['timestamp'] == ignored_timestamp)['ignored'] == '1'
+    assert not any(row['timestamp'] == ignored_timestamp for row in exportRows(connection, '/api/protein-weigh-ins.csv'))
+    connection.request('GET', '/api/protein-weigh-ins')
+    assert next(row for row in json.load(connection.getresponse()) if row['timestamp'] == ignored_timestamp)['ignored'] == True
     # Bringing it back as the reference, then grouping it, hands the reference to the group.
     assert evaluate(browser, session, '''document.querySelector('#scale-ignored-readings [data-a="scale-reading-include"]').click();
       document.querySelector('[data-a="scale-reference-options"][data-reference="impedance_reference"]').click();
@@ -214,7 +226,8 @@ def main(chrome):
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
     # Every reading in the reference group is flagged; the artifact averages them like the site.
     # The step-on without a measurement has no row.
-    assert [(row['daily_reference'], row['context']) for row in rows] == [('1', ''), ('1', 'test'), ('1', 'pre_workout')]
+    assert [(row['daily_reference'], row['context'], row['ignored']) for row in rows] == [
+        ('1', '', '0'), ('1', 'test', '0'), ('1', 'pre_workout', '0')]
     assert rows[0]['timestamp'] == '2026-12-06T07:05:00-06:00' and rows[0]['z_20k_la'] == '295.0' and rows[0]['z_100k_tr'] == '22.3'
     weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-06']
     assert [(row['scale'], row['source'], row['daily_reference']) for row in weigh_ins] == [
@@ -346,6 +359,9 @@ def main(chrome):
       save();''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     with open(fixture.name + '/cs10e_step_ons.csv', 'a', encoding='utf-8') as handle:
+        low_weight_time = '2026-12-07T22:15:00-06:00'
+        low_weight_seconds = int(datetime.fromisoformat(low_weight_time).timestamp())
+        handle.write(f'{low_weight_seconds},{low_weight_time},70.900,,B1,{ohms},,,b1\n')
         for timestamp, context in zip(bedtime, ('night_reference', '')):
             seconds = int(datetime.fromisoformat(timestamp).timestamp())
             handle.write(f'{seconds},{timestamp},77.900,,B1,{ohms},{context},,b1\n')
@@ -371,9 +387,14 @@ def main(chrome):
       return earlier_day && next_day_empty && opened && !massScaleForDate('2026-12-08').grouping.visible.length;
     }})()''')
     waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
+    evaluate(browser, session, f'''let earlier_reference = g_bluetooth_weigh_ins.find(reading => reading.id == {json.dumps(ids[0])});
+      appendScaleRecord('2026-12-06', 'impedance_reference', earlier_reference);
+      save();''')
+    waitFor(browser, session, '!readUnsyncedFlag() && !g_sync_in_flight')
     rows = exportRows(connection, '/api/cs10e-impedance.csv')
-    assert [(row['date'], row['timestamp'], row['context']) for row in rows[-2:]] == [
-        ('2026-12-07', timestamp, 'night_reference') for timestamp in bedtime]
+    assert [(row['date'], row['timestamp'], row['context'], row['daily_reference']) for row in rows[-2:]] == [
+        ('2026-12-07', timestamp, 'night_reference', '0') for timestamp in bedtime]
+    assert next(row for row in rows if row['timestamp'] == low_weight_time)['ignored'] == '1'
     weigh_ins = [row for row in exportRows(connection, '/api/protein-weigh-ins.csv') if row['date'] == '2026-12-07']
     assert weigh_ins[-1]['reading_count'] == '2' and weigh_ins[-1]['context'] == 'night_reference'
     connection.request('GET', '/api/protein-weigh-ins')

@@ -10124,7 +10124,13 @@ function groupScaleReadings(readings, records, links)
       if (member.included) accepted.push(member.reading);
     }
     if (accepted.length > 1 && !records['split:' + id])
+    {
       visible.push(scaleMean(id, accepted, members, records));
+      for (let member of members)
+      {
+        if (!member.included) ignored.push(member.reading);
+      }
+    }
     else
     {
       for (let member of members)
@@ -10135,6 +10141,7 @@ function groupScaleReadings(readings, records, links)
       if (accepted.length > 1) regroup[accepted[0].id] = id;
     }
   }
+  ignored.sort(compareScaleReadingTimes);
   return {visible, ignored, regroup};
 }
 

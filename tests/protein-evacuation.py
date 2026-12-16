@@ -260,13 +260,15 @@ def main(chrome):
     assert group['source'] == 'bluetooth_average' and group['corrected_weight_kg'] == '77.900'
     assert group['reading_count'] == '3' and group['impedance_count'] == '2' and group['impedance_ohms'] == '522.5'
     raw_rows = exportRows(connection, '/api/protein-weigh-ins.csv?raw=1')
-    assert len(raw_rows) == 9 and any(row['raw_weight_kg'] == '80.000' and row['impedance_ohms'] == '900' for row in raw_rows)
+    assert len(raw_rows) == 9 and any(row['raw_weight_kg'] == '80.000' and row['impedance_ohms'] == '900' and
+                                      row['ignored'] == '1' for row in raw_rows)
     evaluate(browser, session, "g_view_date = '2026-12-05'; render(); refreshBluetoothWeighIns();")
     waitFor(browser, session, 'document.querySelector(".scale-group-row")')
     assert evaluate(browser, session, '''let group = document.querySelector('.scale-group-row');
       group.querySelector('.mass-event-title').textContent == '77.90 kg · 522.5 Ω' &&
       group.querySelector('summary').textContent == 'Mean of 3 readings · 2 with impedance' &&
-      group.textContent.includes('possible reset');''')
+      group.textContent.includes('possible reset') &&
+      document.querySelector('#scale-ignored-readings summary').textContent == 'Ignored Bluetooth readings (1)';''')
     assert evaluate(browser, session, '''document.querySelector('.scale-group-row summary').click();
       document.querySelector('.scale-group-row [data-a="scale-reading-include"]:not([data-include])').click();
       document.querySelector('.scale-group-row .mass-event-title').textContent.endsWith('525.0 Ω');''')
