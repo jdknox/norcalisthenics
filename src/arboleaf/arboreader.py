@@ -7,6 +7,8 @@ import select
 import struct
 import time
 
+import water
+
 # Linux only. Talks ATT directly over an L2CAP socket. No BLE library, no objects, no callbacks.
 
 AF_BLUETOOTH = 31
@@ -328,6 +330,7 @@ def readScale(fd, state):
 
     last_grams = None
     last_undecoded = {}
+    sip_tracker = {'before': None, 'lifted_at': None}
     while True:
         pdu = readPdu(fd, state)
         if len(pdu) == 0:
@@ -375,6 +378,7 @@ def readScale(fd, state):
         state['live_values'].append(reading)
         del state['live_values'][:-LIVE_LENGTH]
         # The big readout and the history of holds stay on stable gram readings.
+        hold = None
         if reading['unit'] == 'g' and reading['flags'] & 0x08:
             grams = reading['value']
             if grams != last_grams:
@@ -388,6 +392,8 @@ def readScale(fd, state):
             state['grams_sd'] = hold['sd']
             state['hold_start'] = hold['start']
             state['sample_time'] = now
+        if reading['unit'] == 'g':
+            water.trackSips(sip_tracker, reading['value'], hold, now)
         publishState(state)
 
 

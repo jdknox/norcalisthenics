@@ -2,10 +2,12 @@
 import http.server
 import json
 import os
+import threading
 import time
 
 import arboreader
 import cs10e_probe
+import water
 
 source_dir = __file__.rsplit('/', 1)[0]
 LIVE_SECONDS = 3
@@ -19,6 +21,40 @@ def readContext():
     if context == '':
         return {'context': '', 'expires_at': None}
     return {'context': context, 'expires_at': os.path.getmtime(cs10e_probe.context_path) + cs10e_probe.CONTEXT_SECONDS}
+
+
+WATER_SEND_SECONDS = 5
+water_status = {'send_error': ''}
+water_summary_cache = {'key': None, 'summary': None}
+
+
+def sendWaterForever():
+    # Sends the logger's sips and the dashboard's session events to the protein site, retrying
+    # every WATER_SEND_SECONDS while it is unreachable.
+    while True:
+        before = water_status['send_error']
+        try:
+            water_status['send_error'] = water.sendOutbox()
+        except (OSError, ValueError) as error:
+            water_status['send_error'] = str(error)
+        # Logged when it changes, not on every retry.
+        if water_status['send_error'] != before:
+            print('water: ' + (water_status['send_error'] or 'all events sent'), flush=True)
+        time.sleep(WATER_SEND_SECONDS)
+
+
+def readWater():
+    session = water.readSession()
+    summary = None
+    if session != None:
+        # The status is polled 4 times a second; re-read the event log only when it grows.
+        size = os.path.getsize(water.events_path) if os.access(water.events_path, os.F_OK) else 0
+        key = (session['session_id'], size)
+        if water_summary_cache['key'] != key:
+            water_summary_cache['key'] = key
+            water_summary_cache['summary'] = water.sessionSummary(session['session_id'])
+        summary = water_summary_cache['summary']
+    return {'session': session, 'summary': summary, 'unsent': water.unsentCount(), 'send_error': water_status['send_error']}
 
 
 def sendResponse(handler, code, body, content_type):
@@ -50,6 +86,7 @@ def readState():
     state['timeout_seconds'] = settings['timeout_seconds']
     state['keep_alive'] = settings['keep_alive']
     state['cs10e'] = readContext()
+    state['water'] = readWater()
     return state
 
 
@@ -109,6 +146,23 @@ def postContext(handler):
     return sendJson(handler, 202, readContext())
 
 
+def postWater(handler):
+    length = handler.headers.get('Content-Length')
+    if length == None or not length.isdecimal() or int(length) > 256:
+        return sendJson(handler, 400, {'error': 'Water body must be at most 256 bytes.'})
+    try:
+        body = json.loads(handler.rfile.read(int(length)))
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or body.get('action') not in ('start', 'end'):
+        return sendJson(handler, 400, {'error': 'Body must be {"action": "start" or "end"}.'})
+    if body['action'] == 'start':
+        water.startSession()
+    else:
+        water.endSession()
+    return sendJson(handler, 202, readWater())
+
+
 def postRequest(handler):
     # A custom header keeps cross-origin forms from changing the scale connection.
     if handler.headers.get('X-Arboleaf-Control') != 'dashboard':
@@ -117,6 +171,8 @@ def postRequest(handler):
         return postTimeout(handler)
     if handler.path == '/api/context':
         return postContext(handler)
+    if handler.path == '/api/water':
+        return postWater(handler)
     actions = {'/api/connect': True, '/api/disconnect': False}
     if handler.path not in actions:
         return sendJson(handler, 404, {'error': 'Not found.'})
@@ -144,6 +200,8 @@ def main():
     host = os.environ.get('ARBOLEAF_DASHBOARD_HOST', '0.0.0.0')
     port = int(os.environ.get('ARBOLEAF_DASHBOARD_PORT', '8012'))
     server = http.server.HTTPServer((host, port), DashboardHandler)
+    sender = threading.Thread(target=sendWaterForever, daemon=True)
+    sender.start()
     print(f'Kitchen scale dashboard: http://{host}:{port}', flush=True)
     server.serve_forever()
 

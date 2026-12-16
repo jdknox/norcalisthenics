@@ -107,6 +107,13 @@
             <span id="control-message" class="control-message"></span>
         </div>
     </div>
+    <h2>DESK WATER</h2>
+    <div class="context-buttons">
+        <button type="button" id="water-start" class="context-button">Start session</button>
+        <button type="button" id="water-end" class="context-button">End session</button>
+    </div>
+    <div id="water-detail" class="detail"></div>
+    <table><tbody id="water-sips"></tbody></table>
     <section id="live" class="live stale" hidden>
         <h2>LIVE FRAMES</h2>
         <ol id="live-values"></ol>
@@ -369,6 +376,7 @@ function renderStatus(state)
     document.getElementById('detail').textContent = detail;
     renderControl(state);
     renderContext(state.cs10e);
+    renderWater(state.water);
     renderLive(state.live_values, current);
     renderFlags(state.live_values);
     renderHistory(state.history);
@@ -695,6 +703,80 @@ function setupDebugSwitch()
         applyDebug(toggle.checked);
     });
 }
+
+// With a session open, each lift of the cup that leaves it lighter is a sip; the Pi sends them to
+// the protein site. Sessions stay open until ended here; the site may end them on its own.
+let water_pending = false;
+let water_error = '';
+
+function renderWater(water)
+{
+    let session = water.session;
+    let start = document.getElementById('water-start');
+    start.textContent = session ? 'New session' : 'Start session';
+    start.disabled = water_pending;
+    document.getElementById('water-end').disabled = water_pending || !session;
+    let detail = 'No session: cup lifts are not recorded.';
+    if (session)
+    {
+        let summary = water.summary;
+        detail = 'Session since ' + formatClock(session.started_at).slice(0, 5) + ' · ' + summary.count +
+            (summary.count == 1 ? ' sip · ' : ' sips · ') + formatGrams(summary.total_ml) + ' mL';
+    }
+    if (water.unsent > 0)
+    {
+        detail += ' · ' + (water.send_error || water.unsent + ' unsent');
+    }
+    if (water_error != '')
+    {
+        detail = water_error;
+    }
+    document.getElementById('water-detail').textContent = detail;
+    let body = document.getElementById('water-sips');
+    body.textContent = '';
+    let recent = session ? water.summary.recent : [];
+    for (let index = recent.length - 1; index >= 0; index -= 1)
+    {
+        let row = document.createElement('tr');
+        let time_cell = document.createElement('td');
+        let ml_cell = document.createElement('td');
+        time_cell.textContent = recent[index].timestamp.slice(11, 19);
+        ml_cell.className = 'grams';
+        ml_cell.textContent = formatGrams(recent[index].water_ml) + ' mL';
+        row.appendChild(time_cell);
+        row.appendChild(ml_cell);
+        body.appendChild(row);
+    }
+}
+
+function sendWater(action)
+{
+    water_pending = true;
+    water_error = '';
+    let request = new XMLHttpRequest();
+    request.open('POST', '/api/water');
+    request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+    request.setRequestHeader('Content-Type', 'application/json');
+    request.timeout = 3000;
+    request.onload = function ()
+    {
+        water_pending = false;
+        if (request.status != 202)
+        {
+            water_error = 'Request failed: ' + request.status + ' ' + request.responseText;
+        }
+    };
+    request.onerror = function ()
+    {
+        water_pending = false;
+        water_error = 'Request failed: Pi unreachable';
+    };
+    request.ontimeout = request.onerror;
+    request.send(JSON.stringify({action: action}));
+}
+
+document.getElementById('water-start').addEventListener('click', function () { sendWater('start'); });
+document.getElementById('water-end').addEventListener('click', function () { sendWater('end'); });
 
 // The hash keeps the chosen tab across reloads and makes each tab linkable.
 function showTab()
