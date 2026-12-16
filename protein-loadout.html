@@ -1262,7 +1262,6 @@ function foodWaterEvents(date)
         event_type:'water',
         food_water:true,
         water_volume_ml:ml,
-        mass_in_kg:0,
         note:name
       });
       ++index;
@@ -2309,7 +2308,7 @@ function loggedWaterMassBetween(events, start_event, end_event, date = g_view_da
     let t = massEventTimestampValue(event, date);
 
     if (t <= start_time || t > end_time) continue;
-    if (event.event_type == 'water' && !event.food_water) total += waterEventMassKg(event);
+    if (event.event_type == 'water') total += waterEventMassKg(event);
   }
 
   return total;
@@ -2348,7 +2347,7 @@ function computeMassLedger(date, scale_events = [])
       info.mass_in_kg = waterEventMassKg(event);
       totals.water_mass_in_kg += info.mass_in_kg;
       totals.water_in_ml += Number(event.water_volume_ml) || Math.round(info.mass_in_kg*1000);
-      if (event.food_water) totals.food_water_in_kg += Number(event.water_volume_ml)/1000;
+      if (event.food_water) totals.food_water_in_kg += info.mass_in_kg;
     }
     else if (event.event_type == 'food_mass')
     {
@@ -2448,11 +2447,9 @@ function computeMassLedger(date, scale_events = [])
     if (massEventCountsAsWaterLoss(cur.event)) totals.assumed_water_loss_kg += cur_info.mass_out_kg;
   }
 
-  totals.total_mass_in_kg = totals.water_mass_in_kg + totals.net_bracket_mass_in_kg + totals.pantry_mass_in_kg;
   // Food water is part of the logged pantry mass: transfer it between categories.
-  // Keep it out of timestamped drink mass used in meal/checkpoint calculations.
   totals.pantry_mass_in_kg -= totals.food_water_in_kg;
-  totals.water_mass_in_kg += totals.food_water_in_kg;
+  totals.total_mass_in_kg = totals.water_mass_in_kg + totals.net_bracket_mass_in_kg + totals.pantry_mass_in_kg;
   if (totals.first_mass_kg != null && totals.latest_mass_kg != null) totals.mass_change_kg = totals.latest_mass_kg - totals.first_mass_kg;
   // Pantry grams have no timestamps; daily out uses the whole day's intake and weight change.
   if (totals.checkpoint_count > 1) totals.inferred_mass_out_kg = totals.total_mass_in_kg - totals.mass_change_kg;

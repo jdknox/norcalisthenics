@@ -723,12 +723,11 @@ def writeProteinWaterMassDay(writer, date, events):
         elif kind == 'water':
             raw_ml = event.get('water_volume_ml')
             ml = float(raw_ml) if raw_ml != None and str(raw_ml).strip() else None
-            if not event.get('food_water'):
-                if ml != None and not event.get('session_id'):
-                    ml = roundProteinExportNumber(ml)
-                mass = float(event.get('mass_in_kg') or 0) if event.get('mass_in_kg') != None else (ml or 0)/1000
-                drinks.append((time, mass))
-                intakes.append((time, order, mass))
+            if ml != None and not event.get('food_water') and not event.get('session_id'):
+                ml = roundProteinExportNumber(ml)
+            mass = float(event.get('mass_in_kg') or 0) if event.get('mass_in_kg') != None else (ml or 0)/1000
+            drinks.append((time, mass))
+            intakes.append((time, order, mass))
             if ml != None:
                 readings.append((event, time, order, None, ml/1000))
         elif kind in labels and event.get('body_mass_kg') != None:
@@ -752,7 +751,7 @@ def writeProteinWaterMassDay(writer, date, events):
                 intakes.append((time, order, mass - pre_mass - water))
                 break
 
-    # Use the same checkpoint interval as the browser; food water is not separate intake.
+    # Use the same checkpoint interval as the browser.
     intakes.sort()
     previous = None
     for event, time, _, mass, water in readings:

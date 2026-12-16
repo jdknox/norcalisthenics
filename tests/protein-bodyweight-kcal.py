@@ -143,6 +143,9 @@ def main(chrome):
                 {'id': 'deleted-log', 'item_key': 'legacy', 'kcal': 200, 'grams': 100, 'delete_count': 1,
                  'water_sources': [{'water_ml': 500}]}
             ],
+            '2026-10-02': [{'id': 'yogurt', 'grams': 100, 'water_sources': [
+                {'timestamp': '2026-10-02T08:30', 'name': 'Yogurt', 'water_ml': 85}
+            ]}],
             '2026-10-05': {'legacy': 2},
             today: [{'id': 'deleted-today', 'item_key': 'legacy', 'kcal': 200, 'delete_count': 1}]
         },
@@ -199,7 +202,7 @@ def main(chrome):
     assert watch_status['steps_updated_at']
     expected = HEADER + (
         '2026-10-01,81.00,101,0.575,0.175,8780,,\n'
-        '2026-10-02,80.70,0,,,,,\n'
+        '2026-10-02,80.70,0,0.085,0.015,,,\n'
         '2026-10-03,80.50,0,,,,,\n'
         '2026-10-04,,0,,,124,9,2.13\n'
         '2026-10-05,,47,,0.120,,,\n'
@@ -220,7 +223,8 @@ def main(chrome):
         '2026-10-01T09:00,,0.050,Water,Soup,2026-10-01,,,50\n'
         '2026-10-01T09:00,,0.025,Water,"Juice, lime (Soup)",2026-10-01,,,25\n'
         '2026-10-02T08:00,82.00,,Pre meal,,2026-10-02,,,\n'
-        '2026-10-02T09:00,81.25,-0.750,Post latrine,,2026-10-02,,,\n'
+        '2026-10-02T08:30,,0.085,Water,Yogurt,2026-10-02,,,85\n'
+        '2026-10-02T09:00,81.25,-0.835,Post latrine,,2026-10-02,,,\n'
         '2026-10-03T00:00,81.00,,Checkpoint,,2026-10-03,,,\n'
     )
     connection.request('GET', WATER_MASS_PATH)

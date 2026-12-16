@@ -71,6 +71,18 @@ function runChecks()
     if (Math.abs(ledger.totals.pantry_mass_in_kg - 0.03) > 0.000001 || massSummaryForDate(g_view_date).food_mass_in_g != 30) throw Error('food mass excludes food water');
     if (Math.abs(ledger.totals.pantry_mass_in_kg + ledger.totals.water_mass_in_kg - ledger.totals.total_mass_in_kg) > 0.000001) throw Error('water plus food equals total intake');
     if (!foodWaterEvents(g_view_date)[0].note.includes('Yogurt')) throw Error('source note');
+    let original_timestamp = first_entry.water_sources[0].timestamp;
+    first_entry.water_sources[0].timestamp = g_view_date + 'T12:00';
+    let before = {id:'before', event_type:'checkpoint_weight', timestamp:g_view_date + 'T11:00', body_mass_kg:80};
+    let after = {id:'after', event_type:'post_restroom_weight', timestamp:g_view_date + 'T13:00', body_mass_kg:79.9};
+    ledger = computeMassLedger(g_view_date, [before, after]);
+    if (massOutText(ledger.event_info.after) != 'Mass out 270 g') throw Error('count pantry water between weigh-ins');
+    before.event_type = 'pre_meal_weight';
+    after.event_type = 'post_meal_weight';
+    after.body_mass_kg = 80.2;
+    ledger = computeMassLedger(g_view_date, [before, after]);
+    if (Math.abs(ledger.event_info.after.net_bracket_mass_kg - 0.03) > 0.000001 || massOutText(ledger.event_info.after)) throw Error('count pantry water once in a meal bracket');
+    first_entry.water_sources[0].timestamp = original_timestamp;
     g_scoop_items[0].water_content = 20;
     g_scoop_items[0].name = 'Changed';
     if (foodWaterEvents(g_view_date)[0].water_volume_ml != 170 || !foodWaterEvents(g_view_date)[0].note.includes('Yogurt')) throw Error('historic amount and source');
@@ -127,9 +139,6 @@ function runChecks()
     if (makeMassEventsExportPayload().mass_events[export_date].length != 4) throw Error('JSON backup keeps all events');
     let export_panel = renderMassExportPanel();
     if (export_panel.includes('mass-json-download') || !export_panel.includes('mass-csv-download') || !export_panel.includes('mass-import-file')) throw Error('panel hides JSON export but keeps CSV export and import');
-    let start = {timestamp:g_view_date + 'T00:00'};
-    let end = {timestamp:g_view_date + 'T23:59'};
-    if (loggedWaterMassBetween(foodWaterEvents(g_view_date), start, end) != 0) throw Error('food water excluded from separate drink subtraction');
     g_active_tab = 'mass';
     render();
   `);
