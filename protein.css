@@ -595,8 +595,9 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
   vertical-align:middle;
   transform:rotate(-40deg);
 }
-[data-watch-steps-status="match"] .watch-steps-match{display:inline-block;color:var(--green-hi)}
-[data-watch-steps-status="mismatch"] .watch-steps-mismatch{display:inline-block;color:var(--coral)}
+:is([data-watch-steps-status="match"],[data-bodyweight-reference-status="match"]) .watch-steps-match{display:inline-block;color:var(--green-hi)}
+:is([data-watch-steps-status="mismatch"],[data-bodyweight-reference-status="mismatch"]) .watch-steps-mismatch{display:inline-block;color:var(--coral)}
+[data-bodyweight-reference-status="missing"] .watch-steps-mismatch{display:inline-block;color:var(--muted)}
 .watch-steps-count{display:none;color:var(--muted)}
 [data-watch-steps-status="mismatch"] .watch-steps-count{display:inline}
 .smallbtn.watch-steps-relink{padding:2px 6px;font-size:0.9375rem;line-height:1;vertical-align:middle}

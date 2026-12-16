@@ -239,6 +239,42 @@ function runTests()
   check(cut_backup.ok && cut_backup.payload.cut_kcal == 110, 'existing backup field preserves the rounded cut');
   evaluate('g_bodyweight_kg = 0; g_bodyweight_by_date = {}; refreshProteinTarget();');
   check(app_document.getElementById('target-cut-weight-estimate').textContent == '—', 'estimate is unavailable without a weight baseline');
+  evaluate(`
+    clearBodyweightDirtyDates();
+    let date = todayISO();
+    let reference = {id:'test-weight-reference', date, source:'bluetooth', raw_weight_kg:80.15};
+    appendScaleRecord(date, 'reference', reference);
+    render();
+  `);
+  let weight = app_document.getElementById('bodyweight-input');
+  let reference_selector = '[data-bodyweight-reference-status]';
+  let indicator = app_document.querySelector(reference_selector);
+  check(weight.value == '80.00' && indicator.dataset.bodyweightReferenceStatus == 'match', 'bodyweight follows the corrected reference');
+  check(app_window.getComputedStyle(indicator.querySelector('.watch-steps-match')).display == 'inline-block', 'the matching link icon is visible');
+  check(evaluate('g_bodyweight_by_date[todayISO()] == null'), 'following the reference does not create a manual bodyweight');
+  evaluate(`
+    let records = scaleRecordsForDate(g_view_date);
+    appendScaleRecord(g_view_date, 'evacuation', {
+      reference:scaleReference(records),
+      before:{id:'test-before', source:'bluetooth', raw_weight_kg:80},
+      after:{id:'test-after', source:'bluetooth', raw_weight_kg:79.5}
+    });
+    refreshProteinKgScale();
+  `);
+  check(weight.value == '79.50', 'the reference fill includes a saved evacuation adjustment');
+  edit('bodyweight-input', '81.');
+  indicator = app_document.querySelector(reference_selector);
+  check(indicator.dataset.bodyweightReferenceStatus == 'mismatch' && indicator.title.includes('79.50 kg'), 'a manual mismatch shows the broken link and reference mass');
+  check(app_window.getComputedStyle(indicator.querySelector('.watch-steps-mismatch')).display == 'inline-block', 'the broken link icon is visible');
+  check(weight.value == '81.' && app_document.activeElement == weight, 'refreshing the link preserves an active bodyweight edit');
+  edit('bodyweight-input', '79.50');
+  check(app_document.querySelector(reference_selector).dataset.bodyweightReferenceStatus == 'match', 'manually matching the reference restores the green indicator');
+  evaluate("appendScaleRecord(g_view_date, 'reference', null); refreshProteinKgScale();");
+  indicator = app_document.querySelector(reference_selector);
+  check(indicator.dataset.bodyweightReferenceStatus == 'missing' && indicator.title == 'No weight reference set for this day',
+        'a missing reference has its own tooltip');
+  check(app_window.getComputedStyle(indicator.querySelector('.watch-steps-mismatch')).display == 'inline-block',
+        'the icon remains visible without a reference');
   let target_row = app_document.querySelector('.targetrow');
   check(target_row.scrollWidth <= target_row.clientWidth, 'target controls wrap without horizontal overflow');
   document.getElementById('result').textContent = 'PASS: ' + checks + ' checks for targets, linked cut inputs, predictions, input preservation, sync, reload, and backup/import';

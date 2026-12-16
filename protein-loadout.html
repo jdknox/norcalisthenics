@@ -5547,14 +5547,7 @@ function buildBodyweightKcalCSV()
     }
     if (date == today)
     {
-      let records = scaleRecordsForDate(date);
-      let reference = scaleReference(records);
-      if (reference)
-      {
-        let adjustment = savedEvacuationResult(records);
-        let reference_grams = adjustment ? adjustment.adjusted : correctedScaleGrams(reference, records);
-        bodyweight_kg = reference_grams/1000;
-      }
+      bodyweight_kg = referenceBodyweightForDate(date) ?? bodyweight_kg;
     }
     else if (bodyweight_kg == null && totals.kcal <= 0 && !has_mass_data) continue;
 
@@ -7276,10 +7269,18 @@ function setSyncOk()
   updateSyncChrome();
 }
 
+function referenceBodyweightForDate(date)
+{
+  let records = scaleRecordsForDate(date);
+  let reference = scaleReference(records);
+  if (!reference) return null;
+  let adjustment = savedEvacuationResult(records);
+  return (adjustment ? adjustment.adjusted : correctedScaleGrams(reference, records))/1000;
+}
+
 function bodyweightForDate(date)
 {
-  if (g_bodyweight_by_date[date] != null) return g_bodyweight_by_date[date];
-  return g_bodyweight_kg;
+  return g_bodyweight_by_date[date] ?? referenceBodyweightForDate(date) ?? g_bodyweight_kg;
 }
 
 function leanMassForDate(date)
@@ -7314,10 +7315,10 @@ function mergeHeight(remote)
   if (remote && remote.updated_at > g_height.updated_at) g_height = remote;
 }
 
-function bodyweightRawForDate(date)
+function bodyweightRawForDate(date, kg = bodyweightForDate(date))
 {
   if (g_bodyweight_raw_by_date[date] != null) return g_bodyweight_raw_by_date[date];
-  return bodyweightForDate(date).toFixed(2);
+  return kg.toFixed(2);
 }
 
 function setBodyweightForDate(date, kg, raw)
@@ -7363,7 +7364,8 @@ function refreshBodyweightFromShared()
       bodyweight_kg = payload.bodyweight_by_date[date];
     }
 
-    if (bodyweight_kg == null && date == todayISO() && payload && payload.bodyweight_kg != null)
+    if (bodyweight_kg == null && date == todayISO() && payload && payload.bodyweight_kg != null &&
+        referenceBodyweightForDate(date) == null)
     {
       bodyweight_kg = payload.bodyweight_kg;
     }
@@ -7408,6 +7410,12 @@ function pushBodyweightToShared()
 {
   if (!viewDateIsEditable()) return;
   let date = g_view_date;
+  if (g_bodyweight_by_date[date] == null && referenceBodyweightForDate(date) != null)
+  {
+    showBodyweightStatus(date, 'following weight reference');
+    save();
+    return;
+  }
   let bodyweight_kg = bodyweightForDate(date);
   let edit_version = g_bodyweight_edit_versions[date];
 
@@ -7873,6 +7881,9 @@ function migrateMassEvents()
 function mergeLoadedPayload(payload, fill_missing_nutrition = true)
 {
   if (!payload || typeof payload != 'object') return;
+  let weight_input = document.getElementById('bodyweight-input');
+  let prior_weight = weight_input ? bodyweightForDate(g_view_date) : null;
+  let prior_reference = weight_input ? referenceBodyweightForDate(g_view_date) : null;
   let active_date = todayISO();
   mergeMassEvents(payload.mass_events);
   applyLegacyDeletedMassEvents(payload.deleted_mass_event_ids);
@@ -7897,6 +7908,8 @@ function mergeLoadedPayload(payload, fill_missing_nutrition = true)
   applyLegacyDeletedLogEntries(payload.deleted_log_entry_ids, payload.deleted_log_entries);
   mergeDailyActivityFromSync(payload.daily_activity);
   refreshProteinTarget();
+  if (weight_input && (prior_weight != bodyweightForDate(g_view_date) || prior_reference != referenceBodyweightForDate(g_view_date)))
+    refreshProteinKgScale();
 }
 
 function saveLocalText(key, value)
@@ -8497,6 +8510,21 @@ function bodyCompositionProjection()
   return {averages:averages, mass:mass, lean:lean, fat:fat, bodyfat:bodyfat, daily_change:daily_change, predictions:predictions};
 }
 
+function renderBodyweightReferenceIndicator(reference_kg, bodyweight_kg)
+{
+  let status = 'missing';
+  let label = 'No weight reference set for this day';
+  if (reference_kg != null)
+  {
+    status = fmt2(bodyweight_kg) == fmt2(reference_kg) ? 'match' : 'mismatch';
+    label = (status == 'match' ? 'Matches' : 'Differs from') + ' the ' + fmt2(reference_kg) + ' kg weight reference';
+  }
+  return `<span data-bodyweight-reference-status="${status}" role="img" aria-label="${label}" title="${label}">
+    <span class="watch-steps-icon watch-steps-match" aria-hidden="true"></span>
+    <span class="watch-steps-icon watch-steps-mismatch" aria-hidden="true"></span>
+  </span>`;
+}
+
 function renderProteinKgScale(logged_protein)
 {
   let disabled = !viewDateIsEditable() ? ' disabled' : '';
@@ -8504,7 +8532,8 @@ function renderProteinKgScale(logged_protein)
   let scale_max = 1.8;
   let scale_target = 1.666;
   let bodyweight_kg = bodyweightForDate(g_view_date);
-  let bodyweight_raw = bodyweightRawForDate(g_view_date);
+  let bodyweight_raw = bodyweightRawForDate(g_view_date, bodyweight_kg);
+  let reference = renderBodyweightReferenceIndicator(referenceBodyweightForDate(g_view_date), bodyweight_kg);
   let projection = bodyCompositionProjection();
   let {mean_protein, mean_kcal, mean_bodyweight_kg} = projection.averages;
   let ratio = bodyweight_kg > 0 ? logged_protein/bodyweight_kg : 0;
@@ -8531,6 +8560,7 @@ function renderProteinKgScale(logged_protein)
       <span class="protein-kg-controls">
         <label for="bodyweight-input" class="body-weight-muted">kg</label>
         <input type="text" inputmode="decimal" id="bodyweight-input" class="body-weight" value="${bodyweight_raw}"${disabled}>
+        ${reference}
         <button class="smallbtn bodyweight-refresh" data-a="bodyweight-pull" title="pull bodyweight from shared storage" aria-label="pull bodyweight from shared storage">↓</button>
         <button class="smallbtn bodyweight-refresh" data-a="bodyweight-push" title="push bodyweight to shared storage" aria-label="push bodyweight to shared storage"${disabled}>↑</button>
         <strong>${ratio_text} g/kg</strong>
@@ -8570,6 +8600,12 @@ function refreshProteinKgScale()
   let template = document.createElement('template');
   template.innerHTML = renderProteinKgScale(dayTotals(g_view_date).protein);
   let updated = template.content.querySelector('.protein-kg-scale');
+  let weight = scale.querySelector('#bodyweight-input');
+  let updated_weight = updated.querySelector('#bodyweight-input');
+  if (weight != document.activeElement && weight.value != updated_weight.value) weight.value = updated_weight.value;
+  let indicator = scale.querySelector('[data-bodyweight-reference-status]');
+  let updated_indicator = updated.querySelector('[data-bodyweight-reference-status]');
+  if (indicator.title != updated_indicator.title) indicator.replaceWith(updated_indicator);
   scale.className = updated.className;
   scale.querySelector('strong').textContent = updated.querySelector('strong').textContent;
   let marker = scale.querySelector('.protein-kg-marker');
