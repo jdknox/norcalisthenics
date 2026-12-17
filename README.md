@@ -93,8 +93,11 @@ only the test files that would block the pull.
 Use `./deploy.sh --git -f` to clean up a matching direct deploy automatically.
 It checks only Pi paths the incoming commit could replace, leaving unrelated
 files alone. If the affected files match the local commit, it stashes the
-tracked changes and removes matching untracked copies before the usual Git
-deploy. An affected mismatch stops the deploy before any cleanup or push.
+tracked changes and moves matching untracked files to a private backup under
+`~/protein-deploy-backups/`. After the pull, it deletes each backup copy only
+if the installed file matches its original hash and mode. Mismatches or a failed
+pull leave copies available for recovery. A preflight mismatch stops the deploy
+before any cleanup or push.
 
 The Git deploy pushes `forgejo` first, runs
 `ssh -t rpi 'cd dev/norcalisthenics && git pull --ff-only'`, then pushes every

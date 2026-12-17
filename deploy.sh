@@ -165,6 +165,7 @@ runGitDeployCommand()
     {
         line_end = sub(/\r$/, "") ? "\r\n" : "\n"
         if ($0 ~ /^Deploy refused:/) color = "31"
+        else if ($0 ~ /^Moved matching untracked file:/) color = "33"
         else if ($0 ~ /^(remote: )?(error:|fatal:|Aborting)/) color = "38;5;208"
         else if ($0 ~ /^(remote: )?(hint:|advice:|Please )/) color = 36
         else color = 0
@@ -176,23 +177,22 @@ runGitDeployCommand()
     exit "$command_status"
 )
 
-preflightGitDeploy()
-(
-    manifest=$(mktemp)
-    trap 'rm -f "$manifest"' EXIT
-    git -C "$repo_dir" ls-tree -r -z HEAD > "$manifest"
+sendDeployHelper()
+{
     helper=$repo_dir/deploy-preflight.py
-    printf '%s\n' 'Checking Pi changes against the local commit...'
-    # Send the helper and manifest over stdin without writing test files on the Pi.
-    {
-        wc -c < "$helper"
-        cat "$helper" "$manifest"
-    } | runGitDeployCommand ssh $ssh_options -o BatchMode=yes -T rpi "$server_setup
-python3 -c 'import sys; exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))'"
-)
+    wc -c < "$helper"
+    cat "$helper" "$@"
+}
 
 if [ "$#" -eq 2 ]; then
-    preflightGitDeploy
+    deploy_temp=$(mktemp -d "${TMPDIR:-/tmp}/protein-git-deploy.XXXXXXXX")
+    trap 'rm -f "$deploy_temp/manifest"; rmdir "$deploy_temp"' EXIT
+    backup_id=${deploy_temp##*/}
+    git -C "$repo_dir" ls-tree -r -z HEAD > "$deploy_temp/manifest"
+    helper_command="python3 -c 'import sys; exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))'"
+    printf '%s\n' 'Checking Pi changes against the local commit...'
+    sendDeployHelper "$deploy_temp/manifest" | runGitDeployCommand ssh $ssh_options -o BatchMode=yes -T rpi "$server_setup
+$helper_command prepare $backup_id"
 fi
 
 # git pushall also gets its push list from git remote.
@@ -203,10 +203,19 @@ printf '%s\n' 'Pushing to Forgejo...'
 runGitDeployCommand git -C "$repo_dir" -c color.ui=always push forgejo
 
 printf '%s\n' 'Pulling on rpi...'
-runGitDeployCommand ssh $ssh_options -t rpi "$server_setup
+server_pull="
 export GIT_SSH_COMMAND='ssh $ssh_options'
-git -c color.ui=always -c color.diff=always pull --ff-only
+git -c color.ui=always -c color.diff=always pull --ff-only"
+if [ "$#" -eq 2 ]; then
+    sendDeployHelper | runGitDeployCommand ssh $ssh_options -o BatchMode=yes -T rpi "$server_setup
+$server_pull </dev/null
+$helper_command verify $backup_id
 $server_messages"
+else
+    runGitDeployCommand ssh $ssh_options -t rpi "$server_setup
+$server_pull
+$server_messages"
+fi
 
 push_status=0
 for remote in $remotes; do

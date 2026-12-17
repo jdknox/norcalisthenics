@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -47,8 +49,8 @@ def indexEntries(paths):
     return entries
 
 
-def workingEntry(path, status):
-    if b'D' in status:
+def workingEntry(path):
+    if not os.access(path, os.F_OK, follow_symlinks=False):
         return None
     mode = os.lstat(path).st_mode
     if stat.S_ISLNK(mode):
@@ -60,7 +62,41 @@ def workingEntry(path, status):
     return ()
 
 
-def main():
+def moveUntracked(backup, untracked):
+    if not untracked:
+        return
+    os.makedirs(backup.rpartition('/')[0], mode=0o700, exist_ok=True)
+    os.mkdir(backup, mode=0o700)
+    manifest = open(backup + '/manifest.json', 'w', encoding='utf-8')
+    json.dump(untracked, manifest)
+    manifest.close()
+
+    for path, _, _ in untracked:
+        saved = f'{backup}/files/{path}'
+        os.makedirs(saved.rpartition('/')[0], exist_ok=True)
+        os.rename(path, saved)
+        print(f'Moved matching untracked file: {path!r} -> {saved!r}', flush=True)
+
+
+def verifyUntracked(backup):
+    if not os.access(backup, os.F_OK):
+        return
+    manifest = open(backup + '/manifest.json', encoding='utf-8')
+    untracked = json.load(manifest)
+    manifest.close()
+    mismatches = 0
+    for path, mode, oid in untracked:
+        saved = f'{backup}/files/{path}'
+        if workingEntry(os.fsencode(path)) == (mode.encode(), oid.encode()):
+            os.unlink(saved)
+        else:
+            print(f'Warning: Git did not install an exact match for {path!r}. Kept {saved!r}.', file=sys.stderr)
+            mismatches += 1
+    if not mismatches:
+        shutil.rmtree(backup)
+
+
+def prepare(backup):
     target = treeEntries(sys.stdin.buffer.read())
     paths = affectedPaths(target)
     if not paths:
@@ -82,11 +118,13 @@ def main():
         if flags != b'??' and flags[0:1] != b' ' and index.get(path) != expected:
             mismatches.append(path)
             continue
-        if workingEntry(path, flags) != expected:
+        entry = None if b'D' in flags else workingEntry(path)
+        if entry != expected:
             mismatches.append(path)
             continue
         if flags == b'??':
-            untracked.append(path)
+            mode, oid = entry
+            untracked.append((os.fsdecode(path), mode.decode(), oid.decode()))
         else:
             tracked.append(path)
 
@@ -100,11 +138,13 @@ def main():
     if tracked:
         subprocess.run(['git', '--literal-pathspecs', 'stash', 'push', '-m',
                         'Matching Pi changes before deploy', '--', *tracked], check=True)
-    for path in untracked:
-        os.unlink(path)
-        print(f'Removed matching untracked file: {os.fsdecode(path)!r}')
+    moveUntracked(backup, untracked)
     return 0
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    backup_dir = os.environ['HOME'] + '/protein-deploy-backups/' + sys.argv[2]
+    if sys.argv[1] == 'verify':
+        verifyUntracked(backup_dir)
+    else:
+        sys.exit(prepare(backup_dir))
