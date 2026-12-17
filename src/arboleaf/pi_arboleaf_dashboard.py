@@ -63,10 +63,10 @@ def savedSips(dates):
 
 
 def readWater(history=None):
-    # One row per session started today, plus an open one from earlier: its times, sip count and
-    # volume. Sips come from the saved holds and the hold still in progress.
+    # One row per session that ended today or is still open: its times, sip count and volume.
+    # Sips come from the saved holds and the hold still in progress.
     sessions = [session for session in water.readSessions()
-                if localDate(session['started_at']) == localDate(time.time()) or session['ended_at'] == None]
+                if session['ended_at'] == None or localDate(session['ended_at']) == localDate(time.time())]
     dates = set()
     for session in sessions:
         day = session['started_at']

@@ -52,6 +52,7 @@
         td.hold-length { text-align: right; color: #85968d; }
         td.hold-sip { text-align: right; color: #6f7d76; }
         td.hold-sip.sent { color: #6cb6ff; }
+        tr.session-mark td { padding: 5px 0; color: #c9f785; font-size: 13px; }
         .spread { display: inline-block; width: 6ch; text-align: right; color: #85968d; font-size: 13px; }
         .cs10e table { font-size: 13px; }
         .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
@@ -290,11 +291,51 @@ const HOLDS_POLL_MS = 3000;
 let today_holds = [];
 let today_holds_key = '';
 let last_unsent_ids = null;
+let last_marks = [];
 let holds_text = '';
 
-function renderTodayHolds(unsent_ids)
+// Today's water session starts and ends, newest first, shown between the holds.
+function sessionMarks(sessions)
 {
-    let key = today_holds.length + ':' + unsent_ids.join(',');
+    let midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    let since = midnight.getTime()/1000;
+    let marks = [];
+    for (let index = 0; index < sessions.length; index += 1)
+    {
+        let session = sessions[index];
+        if (session.started_at >= since)
+        {
+            marks.push({time: session.started_at, text: 'water session started'});
+        }
+        if (session.ended_at != null && session.ended_at >= since)
+        {
+            let count = session.sips + (session.sips == 1 ? ' sip' : ' sips');
+            marks.push({time: session.ended_at, text: 'water session ended · ' + count + ' · ' + formatGrams(session.total_ml) + ' mL'});
+        }
+    }
+    marks.sort(function (a, b) { return b.time - a.time; });
+    return marks;
+}
+
+function sessionMarkRow(mark)
+{
+    let row = document.createElement('tr');
+    let time_cell = document.createElement('td');
+    let text_cell = document.createElement('td');
+    row.className = 'session-mark';
+    time_cell.textContent = formatClock(mark.time);
+    text_cell.colSpan = 3;
+    text_cell.textContent = mark.text;
+    row.appendChild(time_cell);
+    row.appendChild(text_cell);
+    return row;
+}
+
+// marks holds only the ones older than the hold in progress; newer ones show above that hold.
+function renderTodayHolds(unsent_ids, marks)
+{
+    let key = today_holds.length + ':' + unsent_ids.join(',') + ':' + JSON.stringify(marks);
     if (key == today_holds_key)
     {
         return;
@@ -302,24 +343,40 @@ function renderTodayHolds(unsent_ids)
     today_holds_key = key;
     let body = document.getElementById('history');
     body.textContent = '';
+    let mark_index = 0;
     for (let index = today_holds.length - 1; index >= 0; index -= 1)
     {
+        while (mark_index < marks.length && marks[mark_index].time >= today_holds[index].start)
+        {
+            body.appendChild(sessionMarkRow(marks[mark_index]));
+            mark_index += 1;
+        }
         body.appendChild(holdRow(today_holds[index], unsent_ids));
+    }
+    for (; mark_index < marks.length; mark_index += 1)
+    {
+        body.appendChild(sessionMarkRow(marks[mark_index]));
     }
 }
 
-function renderHistory(history, unsent_ids)
+function renderHistory(history, water)
 {
     let body = document.getElementById('history-current');
     body.textContent = '';
     let hold = history.length > 0 ? history[history.length - 1] : null;
     let last_saved = today_holds.length > 0 ? today_holds[today_holds.length - 1].start : 0;
+    let marks = sessionMarks(water.sessions);
     if (hold && !hold.closed && hold.start > last_saved + 0.5)
     {
-        body.appendChild(holdRow(hold, unsent_ids));
+        while (marks.length > 0 && marks[0].time >= hold.start)
+        {
+            body.appendChild(sessionMarkRow(marks.shift()));
+        }
+        body.appendChild(holdRow(hold, water.unsent_ids));
     }
-    last_unsent_ids = unsent_ids;
-    renderTodayHolds(unsent_ids);
+    last_unsent_ids = water.unsent_ids;
+    last_marks = marks;
+    renderTodayHolds(water.unsent_ids, marks);
 }
 
 function parseHolds(text)
@@ -357,7 +414,7 @@ function pollHolds()
             today_holds_key = '';
             if (last_unsent_ids)
             {
-                renderTodayHolds(last_unsent_ids);
+                renderTodayHolds(last_unsent_ids, last_marks);
             }
         }
         window.setTimeout(pollHolds, HOLDS_POLL_MS);
@@ -472,7 +529,7 @@ function renderStatus(state)
     renderWater(state.water);
     renderLive(state.live_values, current);
     renderFlags(state.live_values);
-    renderHistory(state.history, state.water.unsent_ids);
+    renderHistory(state.history, state.water);
 }
 
 function renderUnreachable()
