@@ -698,6 +698,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .scale-reference-adjusted{color:var(--muted);font-size:.8em;font-weight:400}
 .scale-impedance{color:var(--kcal-protein-ratio)}
 .scale-water{color:var(--coral)}
+.cs10e-limb-water{white-space:nowrap}
+.cs10e-total-water{font-size:.85em;font-weight:400;white-space:nowrap}
 .scale-contact-warning{color:var(--search-hi)}
 .cs10e-segments{margin-top:4px;border-collapse:collapse;font-family:var(--mono);font-size:0.75rem}
 .cs10e-segments :is(th,td){padding:2px 0 2px 14px;text-align:right;font-weight:normal}

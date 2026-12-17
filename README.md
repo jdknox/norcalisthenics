@@ -122,6 +122,46 @@ For analysis, skip rows with `ignored=1`. The flag follows Hydration's ignore
 and include choices and automatic scale exclusions. The JSON weigh-in feed
 uses a boolean `ignored` field.
 
+### CS10E water estimates
+
+The CS10E measures impedance `Z` in Ω at 20 and 100 kHz for each arm, each leg,
+and the trunk. Whole-body impedance approximates a hand-to-foot path by adding
+the trunk impedance to the mean arm impedance and mean leg impedance.
+
+- **Whole-body water (L)** uses the men's equation from
+  [Sun et al. (2003)](https://doi.org/10.1093/ajcn/77.2.331), with height `H`
+  in cm and corrected body mass `W` in kg. Interpolate each segment to 50 kHz
+  before combining the five segment values. Use the resulting impedance as an
+  approximation of the equation's 50 kHz resistance input. The `±` on grouped
+  readings shows the standard error across repeated step-ons.
+
+  ```text
+  a = ln(50/20) / ln(100/20)
+  Z50_segment = Z20_segment^(1 − a) · Z100_segment^a
+  TBW = 1.203 + 0.449 · H²/Z50_whole_body + 0.176 · W
+  ```
+
+- **Impedance ratio** shows the change in the unitless whole-body ratio
+  `Z100/Z20` from the mean of the baseline ratios. Frequency ratios can track
+  changes in how the body conducts current and are sensitive to posture.
+  [De Lorenzo et al. used 5 and 100 kHz to study fluid shifts](https://doi.org/10.1159/000177974).
+  Their [extracellular water equation](https://doi.org/10.1152/jappl.1997.82.5.1542)
+  requires zero-frequency resistance, which the CS10E's two impedance
+  magnitudes cannot determine on their own.
+- **Arms and legs** show relative changes in the conducting volume index
+  `segment_length²/Z100`. With length held constant, each side's change is
+  `100 · (mean baseline Z100 / current Z100 − 1)`. The log averages the two
+  sides for each limb pair. Published models for absolute segment volumes
+  use measured lengths and segment-specific resistivity.
+  [Zhu et al. (2006)](https://doi.org/10.1152/japplphysiol.00669.2005)
+
+The baseline uses up to the earliest seven logging days with a complete,
+user-selected morning impedance reference. The morning reading must be before
+local noon and outside the night reference context. Each day counts once.
+The readouts show changes as soon as one reference qualifies. After seven
+qualify, newer references leave the baseline in place. Editing or backfilling
+one of the earliest qualifying references recalculates it.
+
 ### Log water from a LAN service
 
 Send `text/csv` to `POST /api/water-intake` using the Pi's normal LAN URL.

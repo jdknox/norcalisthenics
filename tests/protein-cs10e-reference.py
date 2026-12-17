@@ -5,6 +5,7 @@ import csv
 import http.client
 import io
 import json
+import math
 import os
 import runpy
 import subprocess
@@ -111,10 +112,12 @@ def main(chrome):
       hidden && revealed && !document.querySelector(candidate);''')
     # CS10E rows show body water from the segments and the Etekcity weight, not the CS10E's own weight.
     weight = (78000 - evaluate(browser, session, 'SCALE_CLOTHING_GRAMS'))/1000
-    whole_100 = (262 + 262)/2 + 22.3 + (235 + 234)/2
-    whole_20 = (297 + 297)/2 + 26.5 + (270 + 269)/2
-    total = 1.203 + 0.449*188*188/whole_100 + 0.176*weight
-    extracellular = 0.307*(188*188*weight**0.5/whole_20)**(2/3)
+    a = math.log(50/20)/math.log(100/20)
+    left_arm, right_arm, trunk, left_leg, right_leg = [
+        low**(1 - a)*high**a for low, high in [(297, 262), (297, 262), (26.5, 22.3), (270, 235), (269, 234)]
+    ]
+    whole_50 = (left_arm + right_arm)/2 + trunk + (left_leg + right_leg)/2
+    total = 1.203 + 0.449*188*188/whole_50 + 0.176*weight
     read_row = '''(() => {
       let row = document.querySelector(ROW);
       return [row.querySelector('.mass-event-title').textContent,
@@ -122,29 +125,35 @@ def main(chrome):
         Array.from(row.querySelectorAll('.cs10e-segments tr'), tr => Array.from(tr.cells, cell => cell.textContent.trim()).join('|'))];
     })()'''
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-log-row:not(.scale-group-row)[data-reading^=\"cs10e:\"]'"))
-    assert title == f'≈{total:.1f} L water', title
-    assert detail == f'CS10E · {round(100*extracellular/total)}% outside cells', detail
+    assert title == f'Arms 0.0% · Legs 0.0% · ≈{total:.1f} L water', title
+    assert detail == 'CS10E · Impedance ratio Δ −0.001', detail
+    assert evaluate(browser, session, 'document.querySelector(".cs10e-baseline-status").textContent') == \
+        'CS10E baseline · 1 of 7 morning references'
     assert evaluate(browser, session, f'''document.querySelector('{single_row} .scale-context-badge').textContent''') == 'Pre-workout'
     # A group's body water shows the standard error of its mean; for two readings that is half their gap.
     group_title, _, _ = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
-    assert group_title == f'≈{total:.1f} ± 0.0 L water', group_title
-    assert evaluate(browser, session, '''(() => {
+    assert group_title == f'Arms 0.0% · Legs 0.0% · ≈{total:.1f} ± 0.0 L water', group_title
+    single_total, spread_ok = evaluate(browser, session, '''(() => {
       let records = scaleRecordsForDate(g_view_date);
-      let first = g_bluetooth_weigh_ins.find(reading => reading.id.startsWith('cs10e:1796562300:'));
+      let first = g_bluetooth_weigh_ins.find(function findSingleCs10e(reading) { return reading.timestamp == '2026-12-06T07:30:00-06:00'; });
       let second = {...first, ohms:{...first.ohms, T100:42.3}};
-      let gap = Math.abs(cs10eBodyWater(first, records).total_l - cs10eBodyWater(second, records).total_l);
-      return gap > 0.5 && Math.abs(cs10eWaterError([first, second], records) - gap/2) < 1e-9 &&
-        cs10eWaterError([first], records) == null;
+      let no_contact = {...first, ohms:{...first.ohms, LH100:0}};
+      let total = cs10eBodyWater(first, records);
+      let gap = total - cs10eBodyWater(second, records);
+      let error_difference = cs10eWaterError([first, second], records) - gap/2;
+      return [total, gap > 0.5 && error_difference**2 < 1e-18 &&
+        cs10eWaterError([first], records) == null && cs10eBodyWater(no_contact, records) == null];
     })()''')
+    assert abs(single_total - total) < 1e-9 and spread_ok, (single_total, total, spread_ok)
     # A group's segments show how far its readings spread: L arm 20 kHz reads 295 and 296 Ω, the rest agree.
     lh20 = (0.5**0.5)/295.5
     _, _, group_segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
-    assert group_segments == ['|20 kHz|100 kHz|vs 28-day ref|CV', f'L arm|296|262|–|±{100*lh20/2**0.5:.1f}%',
-                              'R arm|297|262|–|±0.0%', 'Trunk|26.5|22.3|–|±0.0%', 'L leg|270|235|–|±0.0%', 'R leg|269|234|–|±0.0%'], group_segments
+    assert group_segments == ['|20 kHz|100 kHz|vs baseline|CV', f'L arm|296|262|0.0%|±{100*lh20/2**0.5:.1f}%',
+                              'R arm|297|262|0.0%|±0.0%', 'Trunk|26.5|22.3|–|±0.0%', 'L leg|270|235|0.0%|±0.0%', 'R leg|269|234|0.0%|±0.0%'], group_segments
     assert evaluate(browser, session, '''document.querySelector('.scale-group-row [id^="cs10e-segments:"] summary').textContent''') == \
         f'Segments · ±{100*lh20/10**0.5:.1f}% CV'
-    assert segments == ['|20 kHz|100 kHz|vs 28-day ref', 'L arm|297|262|–', 'R arm|297|262|–',
-                        'Trunk|26.5|22.3|–', 'L leg|270|235|–', 'R leg|269|234|–'], segments
+    assert segments == ['|20 kHz|100 kHz|vs baseline', 'L arm|297|262|0.0%', 'R arm|297|262|0.0%',
+                        'Trunk|26.5|22.3|–', 'L leg|270|235|0.0%', 'R leg|269|234|0.0%'], segments
     # A single reading joins any group, even the reference one, and the reference follows the group.
     join = f'''(() => {{
       editScaleRow('{single_row}');
@@ -191,20 +200,36 @@ def main(chrome):
       let picks = document.querySelectorAll('[data-reading*="cs10e:"] [data-a="evacuation-pick"]').length;
       document.querySelector('[data-a="evacuation-cancel"]').click();
       picks == 0 && hydrationMassLedger(g_view_date, massScaleForDate(g_view_date)).totals.checkpoint_count == 0;''')
-    # After 7 days of impedance references, segments show their change against the 28-day mean.
+    # The baseline uses the earliest seven valid morning references even when entries arrive out of order.
     evaluate(browser, session, '''(() => {
       let reference = scaleRecordsForDate(g_view_date).impedance_reference;
-      let ohms = {...reference.ohms, LH100:reference.ohms.LH100*1.01, LF100:reference.ohms.LF100*0.99};
-      for (let offset = 1; offset <= 7; ++offset)
+      for (let offset = 41; offset >= 35; --offset)
       {
         let date = shiftDateISO(g_view_date, -offset);
-        appendScaleRecord(date, 'impedance_reference', {...reference, id:'mean:reference-' + offset, date, ohms});
+        let ohms = {...reference.ohms, LH100:reference.ohms.LH100*1.01, LF100:reference.ohms.LF100*0.99, T20:reference.ohms.T20 + offset - 35};
+        appendScaleRecord(date, 'impedance_reference', {...reference, id:'mean:reference-' + offset, date, timestamp:date + 'T07:00', ohms});
       }
+      let date = shiftDateISO(g_view_date, -42);
+      appendScaleRecord(date, 'impedance_reference', {...reference, date, timestamp:date + 'T13:00'});
+      date = shiftDateISO(g_view_date, -43);
+      appendScaleRecord(date, 'impedance_reference', {...reference, date, timestamp:date + 'T06:00', ohms:{...reference.ohms, LH100:0}});
+      date = shiftDateISO(g_view_date, -44);
+      appendScaleRecord(date, 'impedance_reference', {...reference, date, timestamp:date + 'T01:00', context:'night_reference'});
       render();
     })()''')
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
-    assert title.startswith('≈') and 'outside cells' in detail
+    assert title.startswith('Arms +0.5% · Legs −0.5% · ≈'), title
+    assert 'Impedance ratio Δ +0.004' in detail, detail
     assert [row.split('|')[3] for row in segments[1:]] == ['+1.0%', '0.0%', '–', '−1.0%', '0.0%'], segments
+    assert evaluate(browser, session, '''(() => {
+      let baseline = cs10eFixedBaseline();
+      let date = shiftDateISO(g_view_date, 1);
+      let reading = scaleRecordsForDate(g_view_date).impedance_reference;
+      appendScaleRecord(date, 'impedance_reference', {...reading, date, timestamp:date + 'T07:00', ohms:{...reading.ohms, RF100:450}});
+      let after = cs10eFixedBaseline();
+      appendScaleRecord(date, 'impedance_reference', null);
+      return baseline.ratio == after.ratio && baseline.ohms.RF100 == after.ohms.RF100;
+    })()''')
     # Poor contact is flagged, not dropped: zeros, left/right pairs over 30% apart, segments over 30% off the group's median.
     assert evaluate(browser, session, '''(() => {
       let base = scaleRecordsForDate(g_view_date).impedance_reference.ohms;
