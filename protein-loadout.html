@@ -4293,12 +4293,12 @@ function openScaleEdit(key, context, last_entry)
   render();
 }
 
-function closeScaleEdit()
+function closeScaleEdit(preserve_pantry_position = false)
 {
   g_scale_item_key = null;
   g_scale_context = null;
   g_scale_draft = null;
-  render();
+  render(preserve_pantry_position);
 }
 
 function resetScaleDraft()
@@ -4461,11 +4461,20 @@ function logScaledEntry()
   protein_g = d.protein_g_raw.trim() === '' ? null : d.protein_g;
   kcal = d.kcal_raw.trim() === '' ? null : parseFloat(d.kcal_raw);
 
+  let entry_count = g_log[g_view_date]?.length || 0;
+  let preserve_pantry_position = g_scale_context != 'quick-log';
   let message = pushLogEntry(g_scale_item_key, isNaN(grams) ? null : grams, isNaN(protein_g) ? null : protein_g, isNaN(kcal) ? null : kcal, d.scale);
 
-  if (g_scale_context != 'quick-log') resetScaleDraft();
-  render(g_scale_context != 'quick-log');
-  if (!g_recipe_draft) save();
+  if (g_recipe_draft)
+  {
+    if (preserve_pantry_position) resetScaleDraft();
+    render(preserve_pantry_position);
+  }
+  else if (g_log[g_view_date]?.length > entry_count)
+  {
+    closeScaleEdit(preserve_pantry_position);
+    save();
+  }
   return message;
 }
 
