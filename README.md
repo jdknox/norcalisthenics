@@ -96,8 +96,9 @@ Changes to `shared-server.py` also require restarting that server process.
 
 For a quick test on the live site without a commit, push, or pull, run
 `./deploy.sh --working-tree`. It backs up the Pi's live storage, scale readings,
-and desk-water state under `~/protein-deploy-backups/`, then copies the current
-working files with `rsync`. It saves replaced files alongside the data archive
+and desk-water state under `~/protein-deploy-backups/`, then copies only files
+that differ from local `HEAD` and new, non-ignored files. Committed changes are
+not sent by this mode. It saves replaced files alongside the data archive
 and does not upload live data or propagate deletions. The live site still uses
 its regular database, so actions taken while testing can change it.
 
