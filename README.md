@@ -74,13 +74,23 @@ from JSON storage to TSV storage.
 
 ## Publish the served checkout
 
-Commit the files you want to publish, then run [deploy.sh](deploy.sh):
+For a quick deploy to the live Pi, run [deploy.sh](deploy.sh):
 
 ```sh
 ./deploy.sh
 ```
 
-The script pushes `forgejo` first, runs
+It backs up the Pi's live storage, scale readings, and desk-water state under
+`~/protein-deploy-backups/`, then applies tracked changes relative to `HEAD`,
+including deletions and staged additions. Untracked files are skipped. It saves
+replaced and removed files with the backup and protects runtime data. It doesn't
+commit, push, or pull. The live site still uses its regular database.
+
+For a Git deploy, commit locally, then run `./deploy.sh --git`. If you used
+the direct deploy first, review `git status` on the Pi and stash or restore
+only the test files that would block the pull.
+
+The Git deploy pushes `forgejo` first, runs
 `ssh -t rpi 'cd dev/norcalisthenics && git pull --ff-only'`, then pushes every
 other remote. Like `git pushall`, it reads the push list from `git remote` and
 uses short SSH timeouts for Git pushes, so configured remotes stay in sync.
@@ -90,22 +100,8 @@ failure status. Git handles local changes and branch divergence normally,
 without automatic stashing or resetting. The script also works when invoked
 from another local directory.
 
-This publishes committed changes across the repository. The protein and workout
-pages use the server checkout directly, so reload the browser after deployment.
-Changes to `shared-server.py` also require restarting that server process.
-
-For a quick test on the live site without a commit, push, or pull, run
-`./deploy.sh --working-tree`. It backs up the Pi's live storage, scale readings,
-and desk-water state under `~/protein-deploy-backups/`, then copies only files
-that differ from local `HEAD` and new, non-ignored files. Committed changes are
-not sent by this mode. It saves replaced files alongside the data archive
-and does not upload live data or propagate deletions. The live site still uses
-its regular database, so actions taken while testing can change it.
-
-This mode leaves uncommitted changes in the Pi checkout. Before returning to a
-normal deploy, review `git status` on the Pi and stash or restore only the test
-files that would block the pull. A local commit and push do not clean up the
-Pi's working tree.
+Both modes tell you to reload the site and warn when the running Python server
+needs a restart. Neither mode restarts it automatically.
 
 The protein server exposes the filtered water/mass export at
 `https://protein.proovd.com/api/protein-water-mass.csv`, alongside

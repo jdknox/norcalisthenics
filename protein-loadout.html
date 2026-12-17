@@ -171,7 +171,7 @@ const MOBILE_FONT_SIZE_KEY = 'protein-loadout:mobile-font-size';
 const NFC_TEST_ENABLED_KEY = 'protein-loadout:nfc-test-enabled';
 const DESK_WATER_NFC_KEY = 'protein-loadout:desk-water-nfc';
 const DESK_WATER_TAP_INTERVAL = 1500;
-const DESK_WATER_STATUS_INTERVAL = 500;
+const DESK_WATER_STATUS_INTERVAL = 5000;
 const DESK_WATER_STATUS_RETRY = 10000;
 const MOBILE_FONT_SIZE_DEFAULT = 20;
 const MOBILE_FONT_SIZE_MIN = 16;
@@ -11461,7 +11461,7 @@ function startNfcScan(mode)
   {
     if (g_nfc_scan != scan) return;
     saveLocalText(preference, '1');
-    setNfcScanStatus(mode, mode == 'desk' ? 'Tap a desk-water tag.' : 'Hold an NFC tag near your phone.');
+    setNfcScanStatus(mode, mode == 'desk' ? '' : 'Hold an NFC tag near your phone.');
     if (mode == 'desk') requestDeskWater({action:'status', tag:g_desk_water_state?.tag || ''});
   }, function nfcScanFailed(error)
   {
