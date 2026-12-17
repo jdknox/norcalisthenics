@@ -213,7 +213,7 @@ tfoot td{border-top:2px solid var(--line2);font-family:var(--mono);font-weight:6
 .reset{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 10px;background:var(--panel);cursor:pointer}
 .reset:hover{color:var(--text);border-color:var(--line2)}
 .app-navigation{position:sticky;top:env(safe-area-inset-top,0px);z-index:10;background:var(--page-bg,var(--bg));padding-bottom:12px}
-.apptabs{display:flex;gap:6px;border-bottom:1px solid var(--line);margin:0 0 8px}
+.apptabs{display:flex;gap:6px;border-bottom:1px solid var(--desk-water-signal,var(--line));margin:0 0 8px}
 #tab-top{scroll-margin-top:env(safe-area-inset-top,0px)}
 body.admin-mode .app-navigation{top:calc(58px + env(safe-area-inset-top,0px))}
 body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0px))}
@@ -223,7 +223,6 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 body[data-desk-water-indicator="recording"]{--desk-water-signal:var(--blue)}
 body[data-desk-water-indicator="prompt"]{--desk-water-signal:var(--search-hi)}
 body[data-desk-water-indicator="error"]{--desk-water-signal:var(--red)}
-body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .tabbtn[data-tab="mass"]{box-shadow:inset 0 0 0 2px var(--desk-water-signal)}
 .apptabs .tab-jump{margin-left:auto;flex:none;padding-inline:5px;font-size:1rem}
 [data-tab-bottom]{scroll-margin-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
 .smallbtn{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 9px;background:var(--panel);cursor:pointer}
@@ -257,7 +256,16 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .tabbtn[data
 .datecore-nav{display:inline-flex;align-items:center;gap:10px}
 .dateweekday{text-align:center;font-family:var(--mono);font-size:0.75rem;color:var(--faint)}
 .desk-water-drop{display:grid;place-items:center;flex:none;width:1.25rem;height:1.65rem;color:var(--desk-water-signal,var(--faint))}
+.desk-water-drop::before,.desk-water-drop::after{grid-area:1/1}
 .desk-water-drop::before{content:'';width:.8rem;height:.8rem;border:2px solid currentColor;border-radius:0 55% 55% 55%;transform:rotate(45deg)}
+.desk-water-drop::after{
+  content:'';
+  width:1.25rem;
+  height:1.25rem;
+  background:linear-gradient(45deg,transparent 47%,currentColor 47% 53%,transparent 53%),
+    linear-gradient(-45deg,transparent 47%,currentColor 47% 53%,transparent 53%);
+}
+body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-drop::after{content:none}
 .datejump{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px;}
 .datejump .smallbtn{padding:0px 6px;color:var(--line2)}
 .datejumpbtn[data-dir="back"]::before{content:'‹';font-size:1em;margin-left:-5px}
