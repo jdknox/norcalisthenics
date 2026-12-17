@@ -94,6 +94,18 @@ This publishes committed changes across the repository. The protein and workout
 pages use the server checkout directly, so reload the browser after deployment.
 Changes to `shared-server.py` also require restarting that server process.
 
+For a quick test on the live site without a commit, push, or pull, run
+`./deploy.sh --working-tree`. It backs up the Pi's live storage, scale readings,
+and desk-water state under `~/protein-deploy-backups/`, then copies the current
+working files with `rsync`. It saves replaced files alongside the data archive
+and does not upload live data or propagate deletions. The live site still uses
+its regular database, so actions taken while testing can change it.
+
+This mode leaves uncommitted changes in the Pi checkout. Before returning to a
+normal deploy, review `git status` on the Pi and stash or restore only the test
+files that would block the pull. A local commit and push do not clean up the
+Pi's working tree.
+
 The protein server exposes the filtered water/mass export at
 `https://protein.proovd.com/api/protein-water-mass.csv`, alongside
 `/api/protein-weigh-ins.csv` and `/api/protein-bodyweight-kcal.csv`.

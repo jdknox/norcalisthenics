@@ -1,12 +1,60 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 0 ]; then
-    printf '%s\n' 'Usage: deploy.sh' >&2
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != '--working-tree' ]; }; then
+    printf '%s\n' 'Usage: deploy.sh [--working-tree]' >&2
     exit 2
 fi
 
 repo_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
+
+if [ "$#" -eq 1 ]; then
+    file_list=$(mktemp)
+    trap 'rm -f "$file_list"' EXIT
+    git -C "$repo_dir" ls-files -z --cached --others --exclude-standard > "$file_list"
+
+    backup_dir=$(ssh rpi '
+set -eu
+umask 077
+cd "$HOME"
+site_data=dev/norcalisthenics/data
+test -f "$site_data/shared-storage.json"
+mkdir -p "$HOME/protein-deploy-backups"
+backup=$(mktemp -d "$HOME/protein-deploy-backups/$(date +%Y%m%d-%H%M%S)-XXXXXX")
+set --
+for path in "$site_data"/shared-storage.json* "$site_data"/restored-scale \
+    "$site_data"/workout-data.tsv* "$site_data"/workout-library.tsv* \
+    "$site_data"/wii/wiiboard_weights.csv* \
+    .local/share/norcalisthenics/bia/*.csv* \
+    .local/share/norcalisthenics/arboleaf/*.csv* \
+    .local/share/norcalisthenics/arboleaf/cs10e-context.txt \
+    .local/share/norcalisthenics/kitchen-scale \
+    .local/state/norcalisthenics-arboleaf
+do
+    if [ -e "$path" ]; then
+        set -- "$@" "$path"
+    fi
+done
+tar -czf "$backup/site-data.tar.gz" "$@"
+tar -tzf "$backup/site-data.tar.gz" >/dev/null
+printf "%s\n" "$backup"
+')
+    printf 'Pi data backup: %s\n' "$backup_dir/site-data.tar.gz"
+
+    rsync -a --from0 --files-from="$file_list" --ignore-missing-args --delay-updates \
+        --backup --backup-dir="$backup_dir/replaced-files" \
+        --exclude='/.git/***' --exclude='/.aws/***' --exclude='/.env*' \
+        --exclude='/.agents/***' --exclude='/.claude/***' --exclude='/.codex/***' \
+        --exclude='/data/backups/***' --exclude='/shared-storage.json*' \
+        --exclude='/data/shared-storage.json*' --exclude='/data/restored-scale/***' \
+        --exclude='/data/workout-data.tsv*' --exclude='/data/workout-library.tsv*' \
+        --exclude='/data/wii/wiiboard_weights.csv*' \
+        "$repo_dir/" rpi:dev/norcalisthenics/
+    printf '%s\n' 'Working files are live. Reload the site.' \
+        'If shared-server.py changed, restart protein.service on the Pi.'
+    exit 0
+fi
+
 # git pushall also gets its push list from git remote.
 remotes=$(git -C "$repo_dir" remote)
 export GIT_SSH_COMMAND='ssh -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 -o TCPKeepAlive=yes'
