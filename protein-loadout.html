@@ -9421,10 +9421,11 @@ function waterIntakeSessionKey(event)
   return JSON.stringify([event.source, event.session_id]);
 }
 
-function renderWaterGroup(events, event_info, session = '')
+function renderWaterGroup(events, event_info, session = '', latest_session_group = false)
 {
   let first = events[0];
-  let id = session ? 'water-session:' + g_view_date + ':' + session : 'water-group:' + first.id;
+  let last = events.at(-1);
+  let id = (session ? 'water-session:' : 'water-group:') + first.id;
   let open = document.getElementById(id)?.open || events.some(event => event.id == g_mass_edit_id);
   let volume_ml = 0;
   let rows = '';
@@ -9434,12 +9435,14 @@ function renderWaterGroup(events, event_info, session = '')
     if (!session || open) rows += renderMassEventRow(event, event_info[event.id] || {});
   }
   let time = massEventDisplayTime(first);
-  let last_time = massEventDisplayTime(events.at(-1));
+  let last_time = massEventDisplayTime(last);
   if (session && time != last_time) time += ' – ' + last_time;
   let title = session ? first.source : 'Water';
   let count = events.length + (session ? (events.length == 1 ? ' sip' : ' sips') : ' entries');
-  let ongoing = session && g_view_date == todayISO() ? ' · Ongoing' : '';
-  let session_attribute = session ? ` data-water-session="${esc(session)}"` : '';
+  let ongoing = latest_session_group && g_view_date == todayISO() ? ' · Ongoing' : '';
+  let session_attribute = session
+    ? ` data-water-session="${esc(session)}" data-water-first="${esc(first.id)}" data-water-last="${esc(last.id)}"`
+    : '';
   return `<details class="mass-water-group" id="${esc(id)}"${session_attribute}${open ? ' open' : ''}>
     <summary class="mass-event" data-mass-event-type="water">
       <span class="mass-event-time">${esc(time)}</span>
@@ -9454,14 +9457,18 @@ function renderWaterGroup(events, event_info, session = '')
 
 document.addEventListener('toggle', function showWaterIntakeSips(event)
 {
-  let session = event.target;
-  if (!session.dataset.waterSession || !session.open || !session.isConnected || session.children.length > 1) return;
+  let group = event.target;
+  if (!group.dataset.waterSession || !group.open || !group.isConnected || group.children.length > 1) return;
   let rows = '';
+  let in_group = false;
   for (let sip of sortedVisibleMassEvents(g_view_date))
   {
-    if (waterIntakeSessionKey(sip) == session.dataset.waterSession) rows += renderMassEventRow(sip, {});
+    if (sip.id == group.dataset.waterFirst) in_group = true;
+    if (!in_group) continue;
+    if (waterIntakeSessionKey(sip) == group.dataset.waterSession) rows += renderMassEventRow(sip, {});
+    if (sip.id == group.dataset.waterLast) break;
   }
-  session.insertAdjacentHTML('beforeend', rows);
+  group.insertAdjacentHTML('beforeend', rows);
 }, true);
 
 function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydrationMassLedger(g_view_date, scale))
@@ -9508,13 +9515,11 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
       </div>
     </div>`;
 
-  let sessions = {};
+  let last_session_sip = {};
   for (let event of events)
   {
     let session = waterIntakeSessionKey(event);
-    if (!session) continue;
-    if (!sessions[session]) sessions[session] = [];
-    sessions[session].push(event);
+    if (session) last_session_sip[session] = event;
   }
   for (let i = 0; i < events.length; ++i)
   {
@@ -9522,11 +9527,11 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
     let session = waterIntakeSessionKey(event);
     if (session)
     {
-      if (sessions[session][0] == event)
-      {
-        h += renderWaterGroup(sessions[session], ledger.event_info, session);
-        ++rendered_count;
-      }
+      let end = i + 1;
+      while (end < events.length && waterIntakeSessionKey(events[end]) == session) ++end;
+      h += renderWaterGroup(events.slice(i, end), ledger.event_info, session, events[end - 1] == last_session_sip[session]);
+      i = end - 1;
+      ++rendered_count;
       continue;
     }
     let reading = scale_rows[isMassCheckpoint(event) ? 'checkpoint:' + event.id : event.id];

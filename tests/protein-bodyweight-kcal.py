@@ -85,14 +85,35 @@ def checkWaterIntake(connection, browser, session, evaluate, waitFor):
       let group = groups[0];
       let events = massEventsForDate(g_view_date).filter(event => event.session_id == 'desk');
       let backup = parseBackupTSV(buildBackupTSV().text);
-      return groups.length == 1 && group.children.length == 1 && group.textContent.includes('Desk water') &&
-        group.textContent.includes('2 sips') && group.textContent.includes('+16 mL') &&
+      return groups.length == 2 && group.children.length == 1 && groups[1].children.length == 1 &&
+        group.textContent.includes('Desk water') && group.textContent.includes('1 sip') &&
+        group.textContent.includes('+12 mL') && groups[1].textContent.includes('+4 mL') &&
+        group.nextElementSibling.classList.contains('scale-log-row') && groups[1].previousElementSibling == group.nextElementSibling &&
         events[0].water_volume_ml == 12.125 && computeMassLedger(g_view_date).totals.water_in_ml == 15.875 &&
         backup.ok && backup.payload.mass_events[g_view_date].some(event => event.source == 'Desk water' && event.water_volume_ml == 12.125);
     })()''')
-    evaluate(browser, session, 'document.querySelector("[data-water-session] summary").click();')
-    waitFor(browser, session, 'document.querySelectorAll("[data-water-session] .mass-event[data-mass-event-type=water]").length == 3')
-    assert evaluate(browser, session, 'document.querySelector("[data-water-session]").textContent.includes("+12.125 mL")')
+    evaluate(browser, session, 'document.querySelectorAll("[data-water-session] summary")[1].click();')
+    waitFor(browser, session, 'document.querySelectorAll("[data-water-session]")[1].children.length == 2')
+    assert evaluate(browser, session, '''(() => {
+      let groups = document.querySelectorAll('[data-water-session]');
+      return groups[0].children.length == 1 && groups[1].textContent.includes('+3.75 mL') &&
+        !groups[1].textContent.includes('+12.125 mL');
+    })()''')
+    assert evaluate(browser, session, '''(() => {
+      let id = document.querySelectorAll('[data-water-session]')[1].id;
+      let events = g_mass_events[g_view_date];
+      events.push(
+        {id:'hidden-context', event_type:'scale_record', timestamp:'2026-10-10T01:42:00',
+         scale_data:{key:'context:missing', value:''}},
+        {id:'following-sip', event_type:'water', timestamp:'2026-10-10T01:50:00',
+         source:'Desk water', session_id:'desk', water_volume_ml:8}
+      );
+      render();
+      let group = document.getElementById(id);
+      return document.querySelectorAll('[data-water-session]').length == 2 &&
+        group.open && group.children.length == 3 && group.textContent.includes('2 sips') &&
+        group.textContent.includes('+3.75 mL') && group.textContent.includes('+8 mL');
+    })()''')
     evaluate(browser, session, 'g_view_date = todayISO(); render();')
     timestamp = datetime.now(ZoneInfo('America/Mexico_City')).isoformat(timespec='milliseconds')
     csv_body = csv_header + f'current,{timestamp},5.25\r\n'
