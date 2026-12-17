@@ -90,6 +90,12 @@ For a Git deploy, commit locally, then run `./deploy.sh --git`. If you used
 the direct deploy first, review `git status` on the Pi and stash or restore
 only the test files that would block the pull.
 
+Use `./deploy.sh --git -f` to clean up a matching direct deploy automatically.
+It checks only Pi paths the incoming commit could replace, leaving unrelated
+files alone. If the affected files match the local commit, it stashes the
+tracked changes and removes matching untracked copies before the usual Git
+deploy. An affected mismatch stops the deploy before any cleanup or push.
+
 The Git deploy pushes `forgejo` first, runs
 `ssh -t rpi 'cd dev/norcalisthenics && git pull --ff-only'`, then pushes every
 other remote. Like `git pushall`, it reads the push list from `git remote` and

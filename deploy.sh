@@ -1,13 +1,14 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != '--git' ]; }; then
-    printf '%s\n' 'Usage: deploy.sh [--git]' >&2
-    exit 2
-fi
+case "$#:$*" in
+    0:|1:--git|'2:--git -f'|'2:-f --git') ;;
+    *) printf '%s\n' 'Usage: deploy.sh [--git [-f]]' >&2; exit 2 ;;
+esac
 
 repo_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 
+ssh_options='-o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=2'
 use_color=0
 if [ -t 1 ]; then
     use_color=1
@@ -59,7 +60,7 @@ listWorkingFiles()
 }
 
 if [ "$#" -eq 0 ]; then
-    ssh_command='ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=2'
+    ssh_command="ssh -o BatchMode=yes $ssh_options"
     temp_dir=$(mktemp -d)
     trap 'rm -f "$temp_dir/files" "$temp_dir/status"; rmdir "$temp_dir"' EXIT
     file_list=$temp_dir/files
@@ -148,14 +149,63 @@ $server_messages"
     exit 0
 fi
 
+runGitDeployCommand()
+(
+    if [ "$use_color" -eq 0 ]; then
+        exec "$@"
+    fi
+
+    status_file=$(mktemp) || exit 1
+    trap 'rm -f "$status_file"' EXIT
+    (
+        command_status=0
+        "$@" || command_status=$?
+        printf '%s\n' "$command_status" > "$status_file"
+    ) 2>&1 | awk '
+    {
+        line_end = sub(/\r$/, "") ? "\r\n" : "\n"
+        if ($0 ~ /^Deploy refused:/) color = "31"
+        else if ($0 ~ /^(remote: )?(error:|fatal:|Aborting)/) color = "38;5;208"
+        else if ($0 ~ /^(remote: )?(hint:|advice:|Please )/) color = 36
+        else color = 0
+        if (color) printf "\033[%sm%s\033[0m%s", color, $0, line_end
+        else printf "%s%s", $0, line_end
+        fflush()
+    }' || exit "$?"
+    read -r command_status < "$status_file" || exit 1
+    exit "$command_status"
+)
+
+preflightGitDeploy()
+(
+    manifest=$(mktemp)
+    trap 'rm -f "$manifest"' EXIT
+    git -C "$repo_dir" ls-tree -r -z HEAD > "$manifest"
+    helper=$repo_dir/deploy-preflight.py
+    printf '%s\n' 'Checking Pi changes against the local commit...'
+    # Send the helper and manifest over stdin without writing test files on the Pi.
+    {
+        wc -c < "$helper"
+        cat "$helper" "$manifest"
+    } | runGitDeployCommand ssh $ssh_options -o BatchMode=yes -T rpi "$server_setup
+python3 -c 'import sys; exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))'"
+)
+
+if [ "$#" -eq 2 ]; then
+    preflightGitDeploy
+fi
+
 # git pushall also gets its push list from git remote.
 remotes=$(git -C "$repo_dir" remote)
 export GIT_SSH_COMMAND='ssh -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 -o TCPKeepAlive=yes'
 
-git -C "$repo_dir" push forgejo
+printf '%s\n' 'Pushing to Forgejo...'
+runGitDeployCommand git -C "$repo_dir" -c color.ui=always push forgejo
 
-ssh -t rpi "$server_setup
-git pull --ff-only
+printf '%s\n' 'Pulling on rpi...'
+runGitDeployCommand ssh $ssh_options -t rpi "$server_setup
+export GIT_SSH_COMMAND='ssh $ssh_options'
+git -c color.ui=always -c color.diff=always pull --ff-only
 $server_messages"
 
 push_status=0
@@ -164,7 +214,7 @@ for remote in $remotes; do
         continue
     fi
     printf 'Pushing %s\n' "$remote"
-    if git -C "$repo_dir" push "$remote"; then
+    if runGitDeployCommand git -C "$repo_dir" -c color.ui=always push "$remote"; then
         :
     else
         printf 'Push failed: %s\n' "$remote" >&2
