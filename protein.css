@@ -663,6 +663,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .mass-summary,.mass-summary-top{margin-bottom:10px}
 #mass-summary-details>summary{width:fit-content;margin:0 0 8px}
 .mass-summary-top .cell:first-child{flex:none}
+.mass-desk-water-subtotal{color:var(--muted);letter-spacing:0;text-transform:none}
 .mass-summary-top .mass-burn-cell{min-width:0}
 [data-mass-burn-date]{white-space:nowrap}
 .mass-fat-change{color:var(--body-weight-muted)}

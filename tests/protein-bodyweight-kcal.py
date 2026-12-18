@@ -80,6 +80,8 @@ def checkWaterIntake(connection, browser, session, evaluate, waitFor):
     evaluate(browser, session, '''g_view_date = '2026-10-09';
       document.querySelector('[data-tab="mass"]').click();''')
     waitFor(browser, session, 'document.querySelector("[data-water-session]") && !g_load_in_flight')
+    assert evaluate(browser, session, '''document.querySelector('.mass-desk-water-subtotal').textContent == '(16 mL desk)' &&
+      document.querySelector('.mass-summary-top .val.water').textContent.trim() == '16 mL' ''')
     assert evaluate(browser, session, '''(() => {
       let groups = document.querySelectorAll('[data-water-session]');
       let group = groups[0];
@@ -106,13 +108,18 @@ def checkWaterIntake(connection, browser, session, evaluate, waitFor):
         {id:'hidden-context', event_type:'scale_record', timestamp:'2026-10-10T01:42:00',
          scale_data:{key:'context:missing', value:''}},
         {id:'following-sip', event_type:'water', timestamp:'2026-10-10T01:50:00',
-         source:'Desk water', session_id:'desk', water_volume_ml:8}
+         source:'Desk water', session_id:'desk', water_volume_ml:8},
+        {id:'manual-water', event_type:'water', timestamp:'2026-10-09T20:00:00', water_volume_ml:250},
+        {id:'deleted-sip', event_type:'water', timestamp:'2026-10-09T19:00:00',
+         source:'Desk water', session_id:'desk', water_volume_ml:60, delete_count:1}
       );
       render();
       let group = document.getElementById(id);
       return document.querySelectorAll('[data-water-session]').length == 2 &&
         group.open && group.children.length == 3 && group.textContent.includes('2 sips') &&
-        group.textContent.includes('+3.75 mL') && group.textContent.includes('+8 mL');
+        group.textContent.includes('+3.75 mL') && group.textContent.includes('+8 mL') &&
+        document.querySelector('.mass-desk-water-subtotal').textContent == '(24 mL desk)' &&
+        document.querySelector('.mass-summary-top .val.water').textContent.trim() == '274 mL';
     })()''')
     evaluate(browser, session, 'g_view_date = todayISO(); render();')
     timestamp = datetime.now(ZoneInfo('America/Mexico_City')).isoformat(timespec='milliseconds')

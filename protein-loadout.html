@@ -2344,6 +2344,7 @@ function computeMassLedger(date, scale_events = [])
     food_water_in_kg:0,
     water_mass_in_kg:0,
     water_in_ml:0,
+    desk_water_ml:0,
     net_bracket_mass_in_kg:0,
     total_mass_in_kg:0,
     inferred_mass_out_kg:0,
@@ -2365,7 +2366,9 @@ function computeMassLedger(date, scale_events = [])
     {
       info.mass_in_kg = waterEventMassKg(event);
       totals.water_mass_in_kg += info.mass_in_kg;
-      totals.water_in_ml += Number(event.water_volume_ml) || Math.round(info.mass_in_kg*1000);
+      let water_ml = Number(event.water_volume_ml) || Math.round(info.mass_in_kg*1000);
+      totals.water_in_ml += water_ml;
+      if (event.source == 'Desk water') totals.desk_water_ml += water_ml;
       if (event.food_water) totals.food_water_in_kg += info.mass_in_kg;
     }
     else if (event.event_type == 'food_mass')
@@ -9246,8 +9249,11 @@ function refreshMassBurnEstimates()
 
 function renderMassSummaryTop(totals)
 {
+  let desk_water = totals.desk_water_ml > 0
+    ? ` <span class="mass-desk-water-subtotal">(${Math.round(totals.desk_water_ml)} mL desk)</span>`
+    : '';
   return `<div class="summary mass-summary-top">
-    <div class="cell"><div class="lab">water in</div><div class="val water">
+    <div class="cell"><div class="lab">water in${desk_water}</div><div class="val water">
       ${Math.round(totals.water_in_ml)} mL</div></div>
     <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn (kcal)</div>
       <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
