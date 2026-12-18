@@ -235,6 +235,26 @@ def waitConnected(fd, state):
     return value.value
 
 
+# Every PDU sent or received since the logger started, one row per distinct message, most recently
+# seen first, with how often it came; the dashboard's debug panel lists them.
+MESSAGES_LENGTH = 40
+messages = []
+
+
+def recordMessage(direction, pdu):
+    text = direction + ' ' + pdu.hex(' ')
+    now = time.time()
+    for index in range(len(messages)):
+        if messages[index]['text'] == text:
+            message = messages.pop(index)
+            message['count'] += 1
+            message['last'] = now
+            messages.insert(0, message)
+            return
+    messages.insert(0, {'text': text, 'count': 1, 'first': now, 'last': now})
+    del messages[MESSAGES_LENGTH:]
+
+
 def readPdu(fd, state):
     # The scale streams repeated frames, so the heartbeat can't wait for an idle socket.
     while True:
@@ -245,11 +265,16 @@ def readPdu(fd, state):
             publishState(state)
         readable, unused_write, unused_error = select.select([fd], [], [], 1.0)
         if readable:
-            return os.read(fd, 64)
+            pdu = os.read(fd, 64)
+            if pdu:
+                recordMessage('rx', pdu)
+            return pdu
 
 
 def attWrite(fd, opcode, handle, value):
-    os.write(fd, struct.pack('<BH', opcode, handle) + value)
+    pdu = struct.pack('<BH', opcode, handle) + value
+    recordMessage('tx', pdu)
+    os.write(fd, pdu)
 
 
 def decodeWeightFrame(frame):
@@ -432,7 +457,7 @@ def stopOnSignal(number, frame):
 def main():
     state = {'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
              'battery_percent': None, 'battery_time': None, 'timeout_sent_at': None, 'keep_alive_paused': False,
-             'error': '', 'history': [], 'live_values': []}
+             'error': '', 'history': [], 'live_values': [], 'messages': messages}
     # A cup lifted before a power-off or restart is still tracked when it comes back.
     sip_tracker = water.newTracker()
     # systemd stops the logger with SIGTERM; save the hold in progress so today's list keeps it.
