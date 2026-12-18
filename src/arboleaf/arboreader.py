@@ -110,7 +110,8 @@ RETRY_SECONDS = 1
 #
 # Other messages:
 #   15 04 01 1A      tare button pressed (type 0x15, event 01); not a charger signal
-#   20 04 01 25      unknown, arrives about every 2 s while connected
+#   20 04 01 25      acknowledges the 19 auto-off command: 2-3 copies about 0.44 s apart after each
+#                    one (on connect, keep-alive resend, dashboard change); none after a battery read
 # Battery: the Battery Level read always answers 100%, even seconds before the scale shows "Lo" and
 # powers off (2026-12-18), and no frame bit changed; no charger plug/unplug message found yet.
 #
