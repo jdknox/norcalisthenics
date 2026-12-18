@@ -239,9 +239,10 @@ def waitConnected(fd, state):
 
 # Every PDU sent or received since the logger started, newest first, for the dashboard's debug
 # panel: received weight frames, other received messages and sent messages in separate lists, each
-# in order of arrival. A PDU identical to the one just before it in its list adds to that row's
-# count instead of a new row.
-MESSAGES_LENGTH = 60
+# in order of arrival. Only a weight frame identical to the one just before it adds to that row's
+# count instead of a new row; every other message gets its own row. At about one message every
+# 2 s, MESSAGES_LENGTH rows of received messages cover about 5 minutes.
+MESSAGES_LENGTH = 150
 messages = []
 frames = []
 sent = []
@@ -256,7 +257,7 @@ def recordMessage(direction, pdu):
         rows = sent
     elif is_frame:
         rows = frames
-    if rows and rows[0]['text'] == text:
+    if is_frame and rows and rows[0]['text'] == text:
         rows[0]['count'] += 1
         rows[0]['last'] = now
         return
