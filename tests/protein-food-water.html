@@ -182,6 +182,35 @@ function runChecks()
   check(app.eval(`g_mass_events[g_view_date].find(event => event.event_type == 'water').timestamp == g_view_date + 'T08:59' &&
     foodWaterEvents(g_view_date)[0].timestamp == g_view_date + 'T09:00' &&
     computeMassLedger(g_view_date).totals.water_in_ml == 225`), 'manual time saves independently of recipe water and hydration totals');
+  let food_id = app.eval('foodWaterEvents(g_view_date)[0].id');
+  let food_edit = '[data-a="mass-event-edit"][data-event="' + food_id + '"]';
+  app.eval('window.old_water_log = JSON.parse(JSON.stringify(g_log));');
+  let food_edit_button = doc.querySelector(food_edit);
+  check(food_edit_button && !food_edit_button.disabled, 'recipe water can be edited in Hydration');
+  food_edit_button.click();
+  inputField('[data-massedit="timestamp"]', '09:15');
+  inputField('[data-massedit="duration_minutes"]', '30');
+  doc.querySelector('[data-a="mass-event-save"]').click();
+  check(doc.querySelector(food_edit).closest('.mass-event').textContent.includes('30 min'), 'Hydration shows the saved duration');
+  check(app.eval(`(() => {
+    let entry = g_log[g_view_date][0];
+    let backup = parseBackupTSV(buildBackupTSV().text);
+    let restored = backup.payload.log[g_view_date][0];
+    return entry.timestamp == g_view_date + 'T09:15' && entry.water_sources[0].timestamp == entry.timestamp &&
+      entry.water_sources[0].duration_minutes == 30 && computeMassLedger(g_view_date).totals.water_in_ml == 225 &&
+      buildMassEventsCSV().includes(',125,30\\n') && restored.water_edited_at == entry.water_edited_at &&
+      restored.water_sources[0].duration_minutes == 30;
+  })()`), 'start and duration update the Pantry log, CSV, and backup');
+  check(app.eval(`(() => {
+    let edited_log = JSON.parse(JSON.stringify(g_log));
+    g_log = old_water_log;
+    mergeLogEntries(edited_log);
+    return g_log[g_view_date][0].timestamp == g_view_date + 'T09:15' && g_log[g_view_date][0].water_sources[0].duration_minutes == 30;
+  })()`), 'newer water timing replaces a stale copy during sync');
+  doc.querySelector(food_edit).click();
+  inputField('[data-massedit="duration_minutes"]', '');
+  doc.querySelector('[data-a="mass-event-save"]').click();
+  check(app.eval('foodWaterEvents(g_view_date)[0].duration_minutes == null'), 'blank duration clears the drinking window');
   app.eval("g_active_tab = 'pantry'; g_recipe_draft = null; g_scoop_add_draft = {name:'Drink', brand:'', barcode:'', tags:'', scoop_g:'200', macro_mode:'100g', macro_protein:'0', macro_kcal:'0', water_content:''}; render(); window.writes_before = test_writes;");
   inputField('[data-adddraft="water_content"]', '90');
   check(doc.querySelector('[data-water-preview="add"]').textContent.includes('180.0 g'), 'new pantry item preview');

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 PATH = '/api/protein-bodyweight-kcal.csv'
 HEADER = 'date,body_mass_kg,daily_kcal,water_in_kg,mass_in_kg,steps,ebike_minutes,ebike_km\n'
 WATER_MASS_PATH = '/api/protein-water-mass.csv'
-WATER_MASS_HEADER = 'timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml\n'
+WATER_MASS_HEADER = 'timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml,duration_minutes\n'
 
 
 def checkWaterIntake(connection, browser, session, evaluate, waitFor):
@@ -172,7 +172,7 @@ def main(chrome):
                  'water_sources': [{'water_ml': 500}]}
             ],
             '2026-10-02': [{'id': 'yogurt', 'grams': 100, 'water_sources': [
-                {'timestamp': '2026-10-02T08:30', 'name': 'Yogurt', 'water_ml': 85}
+                {'timestamp': '2026-10-02T08:30', 'name': 'Yogurt', 'water_ml': 85, 'duration_minutes': 30}
             ]}],
             '2026-10-05': {'legacy': 2},
             today: [{'id': 'deleted-today', 'item_key': 'legacy', 'kcal': 200, 'delete_count': 1}]
@@ -245,15 +245,15 @@ def main(chrome):
     assert 'no-store' in response.getheader('Cache-Control')
     assert response.read().decode() == expected
     expected_water_mass = WATER_MASS_HEADER + (
-        '2026-10-01T00:00,81.00,,Checkpoint,,2026-10-01,,,\n'
-        '2026-10-01T00:00,,0.500,Water,,2026-10-01,,,500\n'
-        '2026-10-01T00:00,83.00,,Post meal,,2026-10-01,,,\n'
-        '2026-10-01T09:00,,0.050,Water,Soup,2026-10-01,,,50\n'
-        '2026-10-01T09:00,,0.025,Water,"Juice, lime (Soup)",2026-10-01,,,25\n'
-        '2026-10-02T08:00,82.00,,Pre meal,,2026-10-02,,,\n'
-        '2026-10-02T08:30,,0.085,Water,Yogurt,2026-10-02,,,85\n'
-        '2026-10-02T09:00,81.25,-0.835,Post latrine,,2026-10-02,,,\n'
-        '2026-10-03T00:00,81.00,,Checkpoint,,2026-10-03,,,\n'
+        '2026-10-01T00:00,81.00,,Checkpoint,,2026-10-01,,,,\n'
+        '2026-10-01T00:00,,0.500,Water,,2026-10-01,,,500,\n'
+        '2026-10-01T00:00,83.00,,Post meal,,2026-10-01,,,,\n'
+        '2026-10-01T09:00,,0.050,Water,Soup,2026-10-01,,,50,\n'
+        '2026-10-01T09:00,,0.025,Water,"Juice, lime (Soup)",2026-10-01,,,25,\n'
+        '2026-10-02T08:00,82.00,,Pre meal,,2026-10-02,,,,\n'
+        '2026-10-02T08:30,,0.085,Water,Yogurt,2026-10-02,,,85,30\n'
+        '2026-10-02T09:00,81.25,-0.835,Post latrine,,2026-10-02,,,,\n'
+        '2026-10-03T00:00,81.00,,Checkpoint,,2026-10-03,,,,\n'
     )
     connection.request('GET', WATER_MASS_PATH)
     response = connection.getresponse()

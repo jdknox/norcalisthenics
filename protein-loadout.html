@@ -1256,6 +1256,33 @@ function foodWaterRecipeName(entry)
   return '';
 }
 
+function foodWaterEventId(entry_id, index)
+{
+  return 'food-water:' + entry_id + ':' + index;
+}
+
+function findFoodWaterSource(date, event_id)
+{
+  for (let entry of g_log[date] || [])
+  {
+    if (logEntryIsDeleted(entry)) continue;
+    let sources = entry.water_sources || [];
+    for (let index = 0; index < sources.length; ++index)
+    {
+      let source = sources[index];
+      if (source.water_ml > 0 && foodWaterEventId(entry.id, index) == event_id)
+      {
+        return (
+        {
+          entry,
+          source
+        });
+      }
+    }
+  }
+  return null;
+}
+
 function foodWaterEvents(date)
 {
   let events = [];
@@ -1263,9 +1290,10 @@ function foodWaterEvents(date)
   {
     if (logEntryIsDeleted(entry)) continue;
     let entry_recipe_name = foodWaterRecipeName(entry);
-    let index = 0;
-    for (let source of entry.water_sources || [])
+    let sources = entry.water_sources || [];
+    for (let index = 0; index < sources.length; ++index)
     {
+      let source = sources[index];
       let ml = Number(source.water_ml);
       if (!(ml > 0)) continue;
       let name = source.name;
@@ -1276,14 +1304,14 @@ function foodWaterEvents(date)
       }
       events.push(
       {
-        id:'food-water:' + entry.id + ':' + index,
-        timestamp:source.timestamp,
+        id:foodWaterEventId(entry.id, index),
+        timestamp:source.timestamp || entry.timestamp,
+        duration_minutes:source.duration_minutes,
         event_type:'water',
         food_water:true,
         water_volume_ml:ml,
         note:name
       });
-      ++index;
     }
   }
   return events;
@@ -2203,20 +2231,36 @@ function findMassEvent(date, event_id)
 
 function openMassEventEdit(event_id)
 {
+  if (!viewDateIsEditable()) return;
   let event = findMassEvent(g_view_date, event_id);
+  let food = event ? null : findFoodWaterSource(g_view_date, event_id);
 
-  if (!event || massEventIsDeleted(event) || !viewDateIsEditable()) return;
+  if ((!event && !food) || massEventIsDeleted(event)) return;
 
   g_mass_edit_id = event_id;
-  g_mass_edit_draft = {
-    timestamp:massEventTimeText(event),
-    event_type:event.event_type,
-    body_mass_raw:event.body_mass_kg != null ? fmt2(Number(event.body_mass_kg)) : '',
-    mass_in_raw:event.mass_in_kg != null && event.event_type == 'food_mass' ? String(Math.round(Number(event.mass_in_kg)*1000)) : '',
-    water_volume_raw:event.water_volume_ml != null ? String(event.water_volume_ml) : '',
-    water_loss:massEventCountsAsWaterLoss(event),
-    anchor_reset:!!event.anchor_reset
-  };
+  if (food)
+  {
+    g_mass_edit_draft =
+    {
+      food_water:true,
+      timestamp:massEventTimeText({timestamp:food.source.timestamp || food.entry.timestamp}),
+      duration_minutes:food.source.duration_minutes == null ? '' : String(food.source.duration_minutes),
+      error:''
+    };
+  }
+  else
+  {
+    g_mass_edit_draft =
+    {
+      timestamp:massEventTimeText(event),
+      event_type:event.event_type,
+      body_mass_raw:event.body_mass_kg != null ? fmt2(Number(event.body_mass_kg)) : '',
+      mass_in_raw:event.mass_in_kg != null && event.event_type == 'food_mass' ? String(Math.round(Number(event.mass_in_kg)*1000)) : '',
+      water_volume_raw:event.water_volume_ml != null ? String(event.water_volume_ml) : '',
+      water_loss:massEventCountsAsWaterLoss(event),
+      anchor_reset:!!event.anchor_reset
+    };
+  }
 
   render();
 }
@@ -2230,19 +2274,54 @@ function cancelMassEventEdit()
   render();
 }
 
+function editedMassEventTimestamp(event, time)
+{
+  if (!time || time == massEventTimeText(event)) return event.timestamp;
+  let date = event.timestamp?.includes('T') ? event.timestamp.slice(0, 10) : g_view_date;
+  return date + 'T' + time;
+}
+
+function updateFoodWaterTiming(entry, source, draft)
+{
+  let minutes = Number(draft.duration_minutes);
+  if (draft.duration_minutes != '' && (!(minutes > 0 && minutes <= 9007199254740991) || minutes%1 != 0))
+  {
+    draft.error = 'Enter a positive whole number of minutes or leave duration blank.';
+    render();
+    return false;
+  }
+
+  let previous = source.timestamp || entry.timestamp;
+  let timestamp = editedMassEventTimestamp({timestamp:previous}, draft.timestamp);
+  for (let ingredient of entry.water_sources)
+  {
+    if ((ingredient.timestamp || entry.timestamp) != previous) continue;
+    ingredient.timestamp = timestamp;
+    if (minutes) ingredient.duration_minutes = minutes;
+    else delete ingredient.duration_minutes;
+  }
+  if (timestamp != previous) entry.timestamp = timestamp;
+  return true;
+}
+
 function saveMassEventEdit()
 {
-  let event = findMassEvent(g_view_date, g_mass_edit_id);
   let d = g_mass_edit_draft;
-  let num;
+  if (!d || !viewDateIsEditable()) return;
+  let food = d.food_water ? findFoodWaterSource(g_view_date, g_mass_edit_id) : null;
+  let event = food ? food.source : findMassEvent(g_view_date, g_mass_edit_id);
 
-  if (!event || !d || !viewDateIsEditable()) return;
+  if (!event || massEventIsDeleted(event)) return;
   if (g_scale_edit_draft && !validScaleEdit()) return;
-  if ((event.event_type == 'water' || isMassCheckpoint(event)) && !document.querySelector('[data-massedit="timestamp"]').reportValidity()) return;
+  if ((food || event.event_type == 'water' || isMassCheckpoint(event)) && !document.querySelector('[data-massedit="timestamp"]').reportValidity()) return;
 
-  if (event.event_type == 'water')
+  if (food)
   {
-    num = parseFloat(d.water_volume_raw);
+    if (!updateFoodWaterTiming(food.entry, food.source, d)) return;
+  }
+  else if (event.event_type == 'water')
+  {
+    let num = parseFloat(d.water_volume_raw);
     if (!event.session_id) num = Math.round(num);
     if (!Number.isFinite(num) || num <= 0) return;
 
@@ -2251,14 +2330,14 @@ function saveMassEventEdit()
   }
   else if (event.event_type == 'food_mass')
   {
-    num = Math.round(parseFloat(d.mass_in_raw));
+    let num = Math.round(parseFloat(d.mass_in_raw));
     if (isNaN(num) || num <= 0) return;
 
     event.mass_in_kg = num/1000;
   }
   else
   {
-    num = parseFloat(d.body_mass_raw);
+    let num = parseFloat(d.body_mass_raw);
     if (isNaN(num) || num <= 0) return;
 
     event.body_mass_kg = Math.round(num*100)/100;
@@ -2266,12 +2345,10 @@ function saveMassEventEdit()
     if (event.event_type == 'checkpoint_weight') event.anchor_reset = !!d.anchor_reset;
   }
 
-  if (d.timestamp && d.timestamp != massEventTimeText(event))
-  {
-    let date = event.timestamp?.includes('T') ? event.timestamp.slice(0, 10) : g_view_date;
-    event.timestamp = date + 'T' + d.timestamp;
-  }
-  event.edited_at = new Date(Math.max(Date.now(), timestampMillis(event.edited_at) + 1)).toISOString();
+  if (!food && d.timestamp) event.timestamp = editedMassEventTimestamp(event, d.timestamp);
+  let edited = food ? food.entry : event;
+  let version = food ? 'water_edited_at' : 'edited_at';
+  edited[version] = new Date(Math.max(Date.now(), timestampMillis(edited[version]) + 1)).toISOString();
   g_mass_edit_id = null;
   g_mass_edit_draft = null;
   if (g_scale_edit_draft)
@@ -5185,7 +5262,7 @@ function buildBackupTSV()
     }
   }
 
-  pushBackupTsvSection(lines, 'log_entries', ['date', 'id', 'item_key', 'grams', 'protein_g', 'kcal', 'scale', 'note', 'deleted_at', 'delete_count', 'buried_at', 'restored_at', 'recipe_snapshot', 'water_sources', 'timestamp'], state);
+  pushBackupTsvSection(lines, 'log_entries', ['date', 'id', 'item_key', 'grams', 'protein_g', 'kcal', 'scale', 'note', 'deleted_at', 'delete_count', 'buried_at', 'restored_at', 'recipe_snapshot', 'water_sources', 'timestamp', 'water_edited_at'], state);
   for (let date in g_log)
   {
     let day = g_log[date];
@@ -5195,7 +5272,7 @@ function buildBackupTSV()
     {
       let entry = day[i];
       let recipe_snapshot = entry.recipe_snapshot ? JSON.stringify(entry.recipe_snapshot) : '';
-      pushBackupTsvRow(lines, [date, entry.id, entry.item_key, entry.grams, entry.protein_g, entry.kcal, entry.scale, entry.note, entry.deleted_at, entry.delete_count, entry.buried_at, entry.restored_at, recipe_snapshot, entry.water_sources ? JSON.stringify(entry.water_sources) : '', entry.timestamp], state);
+      pushBackupTsvRow(lines, [date, entry.id, entry.item_key, entry.grams, entry.protein_g, entry.kcal, entry.scale, entry.note, entry.deleted_at, entry.delete_count, entry.buried_at, entry.restored_at, recipe_snapshot, entry.water_sources ? JSON.stringify(entry.water_sources) : '', entry.timestamp, entry.water_edited_at], state);
     }
   }
 
@@ -5269,7 +5346,7 @@ function massEventExportTimestamp(date, event)
 function buildMassEventsCSV()
 {
   let dates = [];
-  let lines = ['timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml'];
+  let lines = ['timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml,duration_minutes'];
 
   for (let date in g_mass_events)
   {
@@ -5313,7 +5390,8 @@ function buildMassEventsCSV()
         + ',' + csvCell(water_delta)
         + ',' + csvCell(massEventLabel(event.event_type))
         + ',' + csvCell(event.note || '') + ',' + csvCell(date)
-        + ',' + csvCell(event.source) + ',' + csvCell(event.session_id) + ',' + csvCell(event.water_volume_ml));
+        + ',' + csvCell(event.source) + ',' + csvCell(event.session_id) + ',' + csvCell(event.water_volume_ml)
+        + ',' + csvCell(event.duration_minutes));
     }
   }
 
@@ -6055,6 +6133,7 @@ function parseBackupTSV(text)
       setIfText(entry, 'buried_at', row.buried_at);
       setIfText(entry, 'restored_at', row.restored_at);
       setIfText(entry, 'timestamp', row.timestamp);
+      setIfText(entry, 'water_edited_at', row.water_edited_at);
       if (row.recipe_snapshot) entry.recipe_snapshot = JSON.parse(row.recipe_snapshot);
       if (row.water_sources) entry.water_sources = JSON.parse(row.water_sources);
 
@@ -7639,9 +7718,15 @@ function mergeLogEntryState(local_entry, remote_entry)
 
   if (remote_entry.note && !local_entry.note && !g_lognote_dirty_ids[local_entry.id]) local_entry.note = remote_entry.note;
 
-  if (!local_entry.water_sources && remote_entry.water_sources)
+  let newer_water_timing = timestampMillis(remote_entry.water_edited_at) > timestampMillis(local_entry.water_edited_at);
+  if (remote_entry.water_sources && (!local_entry.water_sources || newer_water_timing))
   {
     local_entry.water_sources = JSON.parse(JSON.stringify(remote_entry.water_sources));
+  }
+  if (newer_water_timing)
+  {
+    local_entry.timestamp = remote_entry.timestamp;
+    local_entry.water_edited_at = remote_entry.water_edited_at;
   }
 
   if (!local_entry.recipe_snapshot && remote_entry.recipe_snapshot)
@@ -9306,7 +9391,17 @@ function renderMassEventEditRow(event)
   h += `<div class="mass-event-edit${scale_edit ? ' scale-edit-card' : ''}">`;
   if (!scale_edit && !water_edit) h += time_input;
 
-  if (water_edit)
+  if (event.food_water)
+  {
+    h += `<div class="mass-water-edit-fields">
+      <label class="hint">Start ${time_input}</label>
+      <label class="hint">Duration (min)
+        <input type="text" inputmode="numeric" data-massedit="duration_minutes" value="${esc(d.duration_minutes)}" placeholder="Optional">
+      </label>
+    </div>`;
+    if (d.error) h += `<span class="hint" role="alert">${esc(d.error)}</span>`;
+  }
+  else if (water_edit)
   {
     h += `<div class="mass-water-edit-fields">
       ${time_input}
@@ -9365,7 +9460,7 @@ function renderMassEventRow(event, info)
   let detail = '';
   let extra = massOutText(info);
   let edit = !is_deleted && g_mass_edit_id == event.id ? renderMassEventEditRow(event) : '';
-  let disabled = !viewDateIsEditable() || is_deleted || event.food_water ? ' disabled' : '';
+  let disabled = !viewDateIsEditable() || is_deleted ? ' disabled' : '';
   let deleted_class = is_deleted ? ' deleted' : '';
   let restore_button = '';
 
@@ -9380,6 +9475,7 @@ function renderMassEventRow(event, info)
     let ml = Number(event.water_volume_ml) || 0;
     primary = '+' + (event.session_id ? ml : Math.round(ml)) + ' mL';
     detail = event.food_water ? event.note : '+' + formatMassKg(waterEventMassKg(event), false);
+    if (event.duration_minutes) detail += ' · ' + event.duration_minutes + ' min';
   }
   else if (event.event_type == 'food_mass')
   {
@@ -12572,7 +12668,8 @@ function renderLoggedFoodMain(entry, is_today)
 
   if (g_logged_food_details_open)
   {
-    detail_line = `<span class="logged-food-detail">${loggedEntryDetail(entry)}</span>`;
+    let time = entry.water_edited_at && entry.timestamp ? massEventDisplayTime(entry) + ' · ' : '';
+    detail_line = `<span class="logged-food-detail">${esc(time)}${loggedEntryDetail(entry)}</span>`;
   }
 
   if (entry.recipe_snapshot && entry.recipe_snapshot.ingredients && entry.recipe_snapshot.ingredients.length)
@@ -13494,6 +13591,7 @@ document.addEventListener('input', function(ev)
     }
     if (target.dataset.massedit == 'mass_in') g_mass_edit_draft.mass_in_raw = target.value;
     if (target.dataset.massedit == 'water_volume') g_mass_edit_draft.water_volume_raw = target.value;
+    if (target.dataset.massedit == 'duration_minutes') g_mass_edit_draft.duration_minutes = target.value;
     if (target.dataset.massedit == 'water_loss') g_mass_edit_draft.water_loss = !!target.checked;
     if (target.dataset.massedit == 'anchor_reset') g_mass_edit_draft.anchor_reset = !!target.checked;
     return;

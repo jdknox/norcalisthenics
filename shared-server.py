@@ -703,8 +703,9 @@ def proteinFoodWaterEvents(entries, deleted_ids):
                 recipe = snapshot.get('name')
             if recipe and recipe != name:
                 name = recipe if name.strip().lower() == 'water' else f'{name} ({recipe})'
-            events.append({'event_type': 'water', 'timestamp': source.get('timestamp'),
-                           'water_volume_ml': ml, 'food_water': True, 'note': name})
+            events.append({'event_type': 'water', 'timestamp': source.get('timestamp') or entry.get('timestamp'),
+                           'water_volume_ml': ml, 'food_water': True, 'note': name,
+                           'duration_minutes': source.get('duration_minutes')})
     return events
 
 
@@ -770,7 +771,7 @@ def writeProteinWaterMassDay(writer, date, events):
             volume_ml = int(volume_ml)
         writer.writerow([proteinMassEventTimestamp(event, date), formatProteinExportNumber(mass, 2) if mass != None else '',
                          water_kg, labels[kind], event.get('note') or '', date, event.get('source') or '',
-                         event.get('session_id') or '', volume_ml])
+                         event.get('session_id') or '', volume_ml, event.get('duration_minutes')])
 
 
 def buildProteinWaterMassCSV(payload):
@@ -780,7 +781,7 @@ def buildProteinWaterMassCSV(payload):
     deleted_mass_ids = payload.get('deleted_mass_event_ids') or {}
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
-    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note', 'date', 'source', 'session_id', 'water_ml'])
+    writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note', 'date', 'source', 'session_id', 'water_ml', 'duration_minutes'])
     for date in sorted(log.keys() | mass_events.keys()):
         events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
         entries = log.get(date)

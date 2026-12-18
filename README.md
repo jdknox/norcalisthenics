@@ -117,6 +117,13 @@ The protein server exposes the filtered water/mass export at
 `/api/protein-weigh-ins.csv` and `/api/protein-bodyweight-kcal.csv`.
 These read-only feeds use the last synced data.
 
+For pantry-derived water, use the Hydration row's edit button to set the start
+time and an optional duration in minutes. The start time also updates the
+pantry log. The water/mass CSV can then carry `timestamp`, `water_ml`, and
+`duration_minutes` on one row. To estimate intake over time, distribute the
+water evenly from `timestamp` through the specified duration. With a blank
+duration, treat it as a single intake at `timestamp`.
+
 `/api/cs10e-impedance.csv` and `/api/protein-weigh-ins.csv?raw=1` retain individual readings.
 For analysis, skip rows with `ignored=1`. The flag follows Hydration's ignore
 and include choices and automatic scale exclusions. The JSON weigh-in feed
