@@ -53,6 +53,8 @@
         td.hold-sip { text-align: right; color: #6f7d76; }
         td.hold-sip.sent { color: #6cb6ff; }
         tr.session-mark td { padding: 5px 0; color: #c9f785; font-size: 13px; }
+        .day-nav { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: #c8d3cc; font-size: 14px; font-variant-numeric: tabular-nums; }
+        .day-nav span { min-width: 10ch; text-align: center; }
         .spread { display: inline-block; width: 6ch; text-align: right; color: #85968d; font-size: 13px; }
         .cs10e table { font-size: 13px; }
         .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
@@ -116,12 +118,17 @@
         <button type="button" id="water-end" class="context-button">End session</button>
     </div>
     <div id="water-detail" class="detail"></div>
+    <div class="day-nav">
+        <button type="button" id="day-prev" class="context-button" aria-label="Previous day">‹</button>
+        <span id="day-label">Today</span>
+        <button type="button" id="day-next" class="context-button" aria-label="Next day" disabled>›</button>
+    </div>
     <table><tbody id="water-sessions"></tbody></table>
     <section id="live" class="live stale" hidden>
         <h2>LIVE FRAMES</h2>
         <ol id="live-values"></ol>
     </section>
-    <h2>TODAY'S HOLDS · MEAN ± SD</h2>
+    <h2 id="holds-heading">TODAY'S HOLDS · MEAN ± SD</h2>
     <table><tbody id="history-current"></tbody><tbody id="history"></tbody></table>
     </div>
     <div id="tab-body" hidden>
@@ -293,22 +300,52 @@ let today_holds_key = '';
 let last_unsent_ids = null;
 let last_marks = [];
 let holds_text = '';
+// The day the desk water sessions and holds show: '' is today, otherwise YYYY-MM-DD.
+let view_date = '';
+let past_sessions = [];
+let holds_poll = 0;
+let holds_timer = 0;
 
-// Today's water session starts and ends, newest first, shown between the holds.
-function sessionMarks(sessions)
+function localDateText(date)
 {
-    let midnight = new Date();
-    midnight.setHours(0, 0, 0, 0);
-    let since = midnight.getTime()/1000;
+    return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+}
+
+// Local midnight of a YYYY-MM-DD date shifted by days, as a Date.
+function dayDate(text, days)
+{
+    let parts = text.split('-');
+    return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + days);
+}
+
+function showDay(date)
+{
+    view_date = date == localDateText(new Date()) ? '' : date;
+    past_sessions = [];
+    holds_text = '';
+    today_holds = [];
+    today_holds_key = '';
+    document.getElementById('day-label').textContent = view_date || 'Today';
+    document.getElementById('day-next').disabled = view_date == '';
+    document.getElementById('holds-heading').textContent = (view_date ? 'HOLDS ON ' + view_date : "TODAY'S HOLDS") + ' · MEAN ± SD';
+    window.clearTimeout(holds_timer);
+    pollHolds();
+}
+
+// One day's water session starts and ends, newest first, shown between the holds.
+function sessionMarks(sessions, date)
+{
+    let since = dayDate(date, 0).getTime()/1000;
+    let until = dayDate(date, 1).getTime()/1000;
     let marks = [];
     for (let index = 0; index < sessions.length; index += 1)
     {
         let session = sessions[index];
-        if (session.started_at >= since)
+        if (session.started_at >= since && session.started_at < until)
         {
             marks.push({time: session.started_at, text: 'water session started'});
         }
-        if (session.ended_at != null && session.ended_at >= since)
+        if (session.ended_at != null && session.ended_at >= since && session.ended_at < until)
         {
             let count = session.sips + (session.sips == 1 ? ' sip' : ' sips');
             marks.push({time: session.ended_at, text: 'water session ended · ' + count + ' · ' + formatGrams(session.total_ml) + ' mL'});
@@ -324,7 +361,7 @@ function sessionMarkRow(mark)
     let time_cell = document.createElement('td');
     let text_cell = document.createElement('td');
     row.className = 'session-mark';
-    time_cell.textContent = formatClock(mark.time);
+    time_cell.textContent = mark.time == null ? '' : formatClock(mark.time);
     text_cell.colSpan = 3;
     text_cell.textContent = mark.text;
     row.appendChild(time_cell);
@@ -357,15 +394,27 @@ function renderTodayHolds(unsent_ids, marks)
     {
         body.appendChild(sessionMarkRow(marks[mark_index]));
     }
+    if (view_date != '' && today_holds.length == 0 && marks.length == 0)
+    {
+        body.appendChild(sessionMarkRow({time: null, text: holds_text == '' ? 'loading…' : 'no holds this day'}));
+    }
 }
 
 function renderHistory(history, water)
 {
     let body = document.getElementById('history-current');
     body.textContent = '';
+    if (view_date != '')
+    {
+        // Past days have no hold in progress.
+        last_unsent_ids = water.unsent_ids;
+        last_marks = sessionMarks(past_sessions, view_date);
+        renderTodayHolds(water.unsent_ids, last_marks);
+        return;
+    }
     let hold = history.length > 0 ? history[history.length - 1] : null;
     let last_saved = today_holds.length > 0 ? today_holds[today_holds.length - 1].start : 0;
-    let marks = sessionMarks(water.sessions);
+    let marks = sessionMarks(water.sessions, localDateText(new Date()));
     if (hold && !hold.closed && hold.start > last_saved + 0.5)
     {
         while (marks.length > 0 && marks[0].time >= hold.start)
@@ -400,13 +449,22 @@ function parseHolds(text)
     return holds;
 }
 
+// Polls the shown day's holds, and for a past day its water sessions too. Changing the day starts a
+// new poll; replies to an older one are ignored and don't schedule another.
 function pollHolds()
 {
+    holds_poll += 1;
+    let poll = holds_poll;
+    let query = view_date == '' ? '' : '?date=' + view_date;
     let request = new XMLHttpRequest();
-    request.open('GET', '/api/holds');
+    request.open('GET', '/api/holds' + query);
     request.timeout = 5000;
     request.onload = function ()
     {
+        if (poll != holds_poll)
+        {
+            return;
+        }
         if (request.status == 200 && request.responseText != holds_text)
         {
             holds_text = request.responseText;
@@ -417,14 +475,32 @@ function pollHolds()
                 renderTodayHolds(last_unsent_ids, last_marks);
             }
         }
-        window.setTimeout(pollHolds, HOLDS_POLL_MS);
+        holds_timer = window.setTimeout(pollHolds, HOLDS_POLL_MS);
     };
     request.onerror = function ()
     {
-        window.setTimeout(pollHolds, HOLDS_POLL_MS);
+        if (poll == holds_poll)
+        {
+            holds_timer = window.setTimeout(pollHolds, HOLDS_POLL_MS);
+        }
     };
     request.ontimeout = request.onerror;
     request.send();
+    if (view_date == '')
+    {
+        return;
+    }
+    let sessions_request = new XMLHttpRequest();
+    sessions_request.open('GET', '/api/water-sessions' + query);
+    sessions_request.timeout = 5000;
+    sessions_request.onload = function ()
+    {
+        if (poll == holds_poll && sessions_request.status == 200)
+        {
+            past_sessions = JSON.parse(sessions_request.responseText).sessions;
+        }
+    };
+    sessions_request.send();
 }
 
 function formatLiveClock(seconds)
@@ -875,12 +951,13 @@ function renderWater(water)
         detail = water_error;
     }
     document.getElementById('water-detail').textContent = detail;
-    // One row per session today, newest first; the sips themselves show in the holds list.
+    // One row per session on the shown day, newest first; the sips themselves show in the holds list.
+    let sessions = view_date == '' ? water.sessions : past_sessions;
     let body = document.getElementById('water-sessions');
     body.textContent = '';
-    for (let index = water.sessions.length - 1; index >= 0; index -= 1)
+    for (let index = sessions.length - 1; index >= 0; index -= 1)
     {
-        let session = water.sessions[index];
+        let session = sessions[index];
         let row = document.createElement('tr');
         let time_cell = document.createElement('td');
         let count_cell = document.createElement('td');
@@ -926,6 +1003,14 @@ function sendWater(action)
 
 document.getElementById('water-start').addEventListener('click', function () { sendWater('start'); });
 document.getElementById('water-end').addEventListener('click', function () { sendWater('end'); });
+document.getElementById('day-prev').addEventListener('click', function ()
+{
+    showDay(localDateText(dayDate(view_date || localDateText(new Date()), -1)));
+});
+document.getElementById('day-next').addEventListener('click', function ()
+{
+    showDay(localDateText(dayDate(view_date, 1)));
+});
 
 // The hash keeps the chosen tab across reloads and makes each tab linkable.
 function showTab()

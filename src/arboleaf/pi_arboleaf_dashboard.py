@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+import urllib.parse
 
 import arboreader
 import cs10e_probe
@@ -62,33 +63,53 @@ def savedSips(dates):
     return sips
 
 
-def readWater(history=None):
-    # One row per session that ended today or is still open: its times, sip count and volume.
-    # Sips come from the saved holds and the hold still in progress.
-    sessions = [session for session in water.readSessions()
-                if session['ended_at'] == None or localDate(session['ended_at']) == localDate(time.time())]
+def sessionDates(sessions):
+    # Every local date the sessions span, for finding their sips in the hold files.
     dates = set()
     for session in sessions:
         day = session['started_at']
         while localDate(day) <= localDate(session['ended_at'] or time.time()):
             dates.add(localDate(day))
             day += 86400
+    return sorted(dates)
+
+
+def sessionRows(sessions, sips):
+    # Each session's times, sip count and volume.
+    rows = []
+    for session in sessions:
+        ended_at = session['ended_at'] or float('inf')
+        volumes = [ml for start, ml in sips if session['started_at'] <= start <= ended_at]
+        if session['manual_ml']:
+            volumes.append(session['manual_ml'])
+        rows.append({'started_at': session['started_at'], 'ended_at': session['ended_at'],
+                     'sips': len(volumes), 'total_ml': round(sum(volumes), 1)})
+    return rows
+
+
+def waterSessionsOn(date):
+    # Sessions that overlap a past local date (YYYY-MM-DD), for the dashboard's day view.
+    day_start = time.mktime(time.strptime(date, '%Y-%m-%d'))
+    day_end = time.mktime(time.strptime(localDate(day_start + 36*3600), '%Y-%m-%d'))
+    sessions = [session for session in water.readSessions()
+                if session['started_at'] < day_end and (session['ended_at'] == None or session['ended_at'] >= day_start)]
+    return sessionRows(sessions, savedSips(sessionDates(sessions)))
+
+
+def readWater(history=None):
+    # One row per session that ended today or is still open.
+    # Sips come from the saved holds and the hold still in progress.
+    sessions = [session for session in water.readSessions()
+                if session['ended_at'] == None or localDate(session['ended_at']) == localDate(time.time())]
+    dates = sessionDates(sessions)
     current = history[-1] if history else None
     current_sip = (current['start'], current['sip_ml']) if current and not current.get('closed') and current.get('sip_id') else None
     # The status is polled 4 times a second; recount only when a file grows or the current hold changes.
-    key = (fileSize(water.sessions_path), tuple((date, fileSize(f'{arboreader.holds_dir}/holds-{date}.csv')) for date in sorted(dates)), current_sip)
+    key = (fileSize(water.sessions_path), tuple((date, fileSize(f'{arboreader.holds_dir}/holds-{date}.csv')) for date in dates), current_sip)
     if water_sessions_cache['key'] != key:
-        sips = savedSips(sorted(dates)) + ([current_sip] if current_sip else [])
-        rows = []
-        for session in sessions:
-            ended_at = session['ended_at'] or float('inf')
-            volumes = [ml for start, ml in sips if session['started_at'] <= start <= ended_at]
-            if session['manual_ml']:
-                volumes.append(session['manual_ml'])
-            rows.append({'started_at': session['started_at'], 'ended_at': session['ended_at'],
-                         'sips': len(volumes), 'total_ml': round(sum(volumes), 1)})
+        sips = savedSips(dates) + ([current_sip] if current_sip else [])
         water_sessions_cache['key'] = key
-        water_sessions_cache['sessions'] = rows
+        water_sessions_cache['sessions'] = sessionRows(sessions, sips)
     unsent_ids = water.unsentIds()
     return {'open': water.readSession() != None, 'sessions': water_sessions_cache['sessions'], 'unsent': len(unsent_ids),
             'unsent_ids': unsent_ids, 'send_error': water_status['send_error']}
@@ -127,13 +148,30 @@ def readState():
     return state
 
 
+def requestDate(handler):
+    # The request's ?date=YYYY-MM-DD, today when there is none, or None when it isn't a real date.
+    query = urllib.parse.parse_qs(handler.path.partition('?')[2])
+    date = query.get('date', [localDate(time.time())])[0]
+    try:
+        time.strptime(date, '%Y-%m-%d')
+    except ValueError:
+        return None
+    return date if len(date) == 10 else None
+
+
 def getRequest(handler):
     path = handler.path.split('?', 1)[0]
     if path == '/api/status':
         return sendJson(handler, 200, readState())
+    if path in ('/api/holds', '/api/water-sessions'):
+        date = requestDate(handler)
+        if date == None:
+            return sendJson(handler, 400, {'error': 'Use ?date=YYYY-MM-DD.'})
+    if path == '/api/water-sessions':
+        return sendJson(handler, 200, {'sessions': waterSessionsOn(date)})
     if path == '/api/holds':
-        # Today's finished kitchen scale holds, as the logger saved them.
-        holds_path = arboreader.holdsPath(time.time())
+        # One day's finished kitchen scale holds, as the logger saved them.
+        holds_path = f'{arboreader.holds_dir}/holds-{date}.csv'
         text = ','.join(arboreader.HOLD_COLUMNS) + '\n'
         if os.access(holds_path, os.F_OK):
             handle = open(holds_path)
