@@ -352,7 +352,7 @@ function sortedScoopItems()
 {
   let copy = g_scoop_items.slice();
 
-  copy.sort(function(a, b)
+  copy.sort(function compareScoopItemNames(a, b)
   {
     let an = a.name.toLowerCase();
     let bn = b.name.toLowerCase();
@@ -456,7 +456,7 @@ function distinctTagNames()
     }
   }
 
-  out.sort(function(a, b)
+  out.sort(function compareTagNames(a, b)
   {
     return a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0;
   });
@@ -486,7 +486,7 @@ function distinctDisplayTagNames()
     }
   }
 
-  out.sort(function(a, b)
+  out.sort(function compareDisplayTagNames(a, b)
   {
     return a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0;
   });
@@ -533,10 +533,13 @@ function updateTagSuggestions(el)
     return;
   }
 
-  list.innerHTML = matches.map(function(n)
+  let buttons = '';
+  for (let name of matches)
   {
-    return '<button type="button" class="tagsuggestitem" data-a="tag-suggest-pick" data-tag="' + esc(n) + '">' + esc(n) + '</button>';
-  }).join('');
+    let label = esc(name);
+    buttons += '<button type="button" class="tagsuggestitem" data-a="tag-suggest-pick" data-tag="' + label + '">' + label + '</button>';
+  }
+  list.innerHTML = buttons;
   list.classList.add('open');
 }
 
@@ -701,7 +704,7 @@ function sortedGroupMembersForDisplay(group)
   let members = group.members.slice();
   let has_search = scoopSearchTerm() != '';
 
-  members.sort(function(a, b)
+  members.sort(function compareGroupMembers(a, b)
   {
     let a_matches = has_search && itemMatchesSearch(a);
     let b_matches = has_search && itemMatchesSearch(b);
@@ -770,7 +773,7 @@ function groupedNodes()
     nodes.push({ type:'group', group:groups[key], sortname:(g_active_tags[key] ? '0_' : '1_') + groups[key].name.toLowerCase() });
   }
 
-  nodes.sort(function(a, b)
+  nodes.sort(function comparePantryNodes(a, b)
   {
     let a_is_group = a.type == 'group';
     let b_is_group = b.type == 'group';
@@ -1256,7 +1259,7 @@ function showAddFeedback(bounds, message)
   node.style.left = left + 'px';
   node.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px';
   node.classList.add('visible');
-  g_add_feedback_timer = setTimeout(function()
+  g_add_feedback_timer = setTimeout(function hideAddFeedback()
   {
     node.classList.remove('visible');
   }, 1000);
@@ -1793,7 +1796,7 @@ function sortedMassEvents(date, scale_events = [])
     day.push({ event:source[i], index:i });
   }
 
-  day.sort(function(a, b)
+  day.sort(function compareLedgerEventTimes(a, b)
   {
     let at = massEventTimestampValue(a.event, date);
     let bt = massEventTimestampValue(b.event, date);
@@ -1821,7 +1824,7 @@ function sortedVisibleMassEvents(date)
     if (g_admin_mode || !massEventIsBuried(source[i])) day.push({ event:source[i], index:i });
   }
 
-  day.sort(function(a, b)
+  day.sort(function compareVisibleEventTimes(a, b)
   {
     let at = massEventTimestampValue(a.event, date);
     let bt = massEventTimestampValue(b.event, date);
@@ -3785,14 +3788,15 @@ function recipeWouldCycle(recipe_key, ingredient_key)
 {
   if (!recipe_key) return false;
   let pending = [ingredient_key];
-  let visited = new Set();
+  let visited = {};
 
   while (pending.length)
   {
     let key = pending.pop();
     if (key == recipe_key) return true;
-    if (visited.has(key)) continue;
-    visited.add(key);
+    let visited_key = ':' + key;
+    if (visited[visited_key]) continue;
+    visited[visited_key] = true;
     let item = findScoopItem(key);
     if (!item || !Array.isArray(item.ingredients)) continue;
     for (let ingredient of item.ingredients) pending.push(ingredient.item_key);
@@ -4900,43 +4904,42 @@ function offProductResult(product)
   };
 }
 
-/* low-level OFF lookup, callback-style to match the rest of this file's .then()
-   chains. calls onResult with either { found:true, name, brand, protein_100g,
+/* low-level OFF lookup. calls onResult with either { found:true, name, brand, protein_100g,
    kcal_100g } or { found:false, reason }. never throws — network/parse errors
    are reported through onResult instead. */
 function fetchOFFProduct(barcode, onResult)
 {
   let url = 'https://world.openfoodfacts.org/api/v2/product/' + barcode + '.json';
+  let request = new XMLHttpRequest();
+  request.open('GET', url);
+  request.responseType = 'json';
+  request.timeout = 12000;
+  request.onload = receiveProduct;
+  request.onerror = searchFallback;
+  request.ontimeout = searchFallback;
+  request.send();
 
-  try
+  function receiveProduct()
   {
-    fetch(url, { headers: { 'User-Agent':'protein-loadout-tracker/1.0 (personal local tool)' } }).then(function(resp)
+    let data = request.response;
+    if (!data || data.status == 0 || !data.product)
     {
-      return resp.json();
-    }).then(function(data)
-    {
-      if (!data || data.status == 0 || !data.product)
-      {
-        /* genuinely not on O.F.F. — try the broader web-search fallback rather
-           than giving up, same as manually searching elsewhere would */
-        fetchViaClaudeWebSearch(barcode, onResult);
-        return;
-      }
-
-      onResult(offProductResult(data.product));
-    }).catch(function()
-    {
-      /* direct fetch blocked (e.g. artifact sandbox CSP) — fall back */
-      fetchViaClaudeWebSearch(barcode, onResult);
-    });
+      /* genuinely not on O.F.F. — try the broader web-search fallback rather
+         than giving up, same as manually searching elsewhere would */
+      searchFallback();
+      return;
+    }
+    onResult(offProductResult(data.product));
   }
-  catch (e)
+
+  function searchFallback()
   {
+    /* direct request blocked (e.g. artifact sandbox CSP) — fall back */
     fetchViaClaudeWebSearch(barcode, onResult);
   }
 }
 
-/* fallback for when direct fetch() to a third-party domain is blocked (the
+/* fallback for when a direct request to a third-party domain is blocked (the
    artifact sandbox only allows the artifact to call api.anthropic.com itself)
    or when O.F.F. genuinely doesn't have the barcode. Asks a fresh Claude
    instance, with web search enabled, to look the barcode up and return
@@ -5004,68 +5007,65 @@ function fetchViaClaudeWebSearch(barcode, onResult)
     + 'Shape: {"found":true,"name":"...","brand":"...","protein_100g":<number or null>,"kcal_100g":<number or null>} '
     + 'or {"found":false} if you cannot find reliable data. Do not guess or estimate — only report numbers found from an actual source.';
 
-  try
+  let request = new XMLHttpRequest();
+  request.open('POST', 'https://api.anthropic.com/v1/messages');
+  request.responseType = 'json';
+  request.timeout = 30000;
+  request.setRequestHeader('Content-Type', 'application/json');
+  request.onload = receiveSearchResult;
+  request.onerror = failSearch;
+  request.ontimeout = failSearch;
+  request.send(JSON.stringify({
+    model: 'claude-sonnet-4-6',
+    max_tokens: 1000,
+    messages: [{ role:'user', content: prompt }],
+    tools: [{ type:'web_search_20250305', name:'web_search' }]
+  }));
+
+  function receiveSearchResult()
   {
-    fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'Content-Type':'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-6',
-        max_tokens: 1000,
-        messages: [{ role:'user', content: prompt }],
-        tools: [{ type:'web_search_20250305', name:'web_search' }]
-      })
-    }).then(function(resp)
+    let data = request.response;
+    if (!data || !Array.isArray(data.content))
     {
-      return resp.json();
-    }).then(function(data)
+      g_last_lookup_debug = 'unexpected response shape from api.anthropic.com:\n\n' + summarizeAPIResponse(data);
+      onResult({ found:false, reason:'lookup unavailable — O.F.F. unreachable and the web-search fallback returned nothing usable (see debug box)' });
+      return;
+    }
+
+    let lines = [];
+    for (let block of data.content)
     {
-      let text;
-      let parsed;
-
-      if (!data || !Array.isArray(data.content))
-      {
-        g_last_lookup_debug = 'unexpected response shape from api.anthropic.com:\n\n' + summarizeAPIResponse(data);
-        onResult({ found:false, reason:'lookup unavailable — O.F.F. unreachable and the web-search fallback returned nothing usable (see debug box)' });
-        return;
-      }
-
-      text = data.content.filter(function(block) { return block.type == 'text'; }).map(function(block) { return block.text; }).join('\n');
-      text = text.replace(/```json|```/g, '').trim();
-
-      try
-      {
-        parsed = JSON.parse(extractJSONObject(text));
-      }
-      catch (e)
-      {
-        g_last_lookup_debug = 'could not find a valid JSON object in the response:\n\n' + summarizeAPIResponse(data);
-        onResult({ found:false, reason:'lookup unavailable — O.F.F. unreachable, web-search fallback returned an unparseable response (see debug box)' });
-        return;
-      }
-
-      if (!parsed.found)
-      {
-        onResult({ found:false, reason:'not found on O.F.F. or via web search' });
-        return;
-      }
-
-      onResult({
-        found: true,
-        source: 'ai_search',
-        name: parsed.name || null,
-        brand: parsed.brand || null,
-        protein_100g: parsed.protein_100g != null ? parsed.protein_100g : null,
-        kcal_100g: parsed.kcal_100g != null ? parsed.kcal_100g : null
-      });
-    }).catch(function(e)
+      if (block.type == 'text') lines.push(block.text);
+    }
+    let text = lines.join('\n').replace(/```json|```/g, '').trim();
+    let parsed = parseOptionalJson(extractJSONObject(text));
+    if (!parsed)
     {
-      onResult({ found:false, reason:'lookup failed — O.F.F. and the web-search fallback both failed (' + e.message + ')' });
+      g_last_lookup_debug = 'could not find a valid JSON object in the response:\n\n' + summarizeAPIResponse(data);
+      onResult({ found:false, reason:'lookup unavailable — O.F.F. unreachable, web-search fallback returned an unparseable response (see debug box)' });
+      return;
+    }
+
+    if (!parsed.found)
+    {
+      onResult({ found:false, reason:'not found on O.F.F. or via web search' });
+      return;
+    }
+
+    onResult({
+      found: true,
+      source: 'ai_search',
+      name: parsed.name || null,
+      brand: parsed.brand || null,
+      protein_100g: parsed.protein_100g != null ? parsed.protein_100g : null,
+      kcal_100g: parsed.kcal_100g != null ? parsed.kcal_100g : null
     });
   }
-  catch (e)
+
+  function failSearch(event)
   {
-    onResult({ found:false, reason:'lookup failed to start — ' + e.message });
+    let detail = event.type == 'timeout' ? 'web-search request timed out' : 'web-search network request failed';
+    onResult({ found:false, reason:'lookup failed — O.F.F. and the web-search fallback both failed (' + detail + ')' });
   }
 }
 
@@ -5431,7 +5431,13 @@ function buildBackupTSV()
   if (scale_rows)
   {
     let count = SCALE_BACKUP_COLUMNS.length;
-    let has_cs10e = scale_rows.some(row => row.length > count);
+    let has_cs10e = false;
+    for (let row of scale_rows)
+    {
+      if (row.length <= count) continue;
+      has_cs10e = true;
+      break;
+    }
     let columns = has_cs10e ? [...SCALE_BACKUP_COLUMNS, CS10E_BACKUP_COLUMN] : SCALE_BACKUP_COLUMNS;
     pushBackupTsvSection(lines, 'scale_readings', columns, state);
     for (let row of scale_rows)
@@ -6016,11 +6022,21 @@ function parseBackupTSV(text)
       {
         let details = parseOptionalJson(cs10e_data);
         // Source, ten impedance channels, context, notes and raw packet.
-        if (filename != CS10E_BACKUP_FILE || !Array.isArray(details) || details.length != 14
-            || !details.every(cell => typeof cell == 'string') || !['B1', 'B4', 'none'].includes(details[0]))
+        if (filename != CS10E_BACKUP_FILE || !Array.isArray(details) || details.length != 14 ||
+            !['B1', 'B4', 'none'].includes(details[0]))
           return {ok:false, error:'invalid CS10E data in scale_readings', payload:null};
-        let ohms = details.slice(1, -3);
-        if (ohms.some(Boolean) && !ohms.every(value => /^[0-9]{1,8}(?:\.[0-9]{1,6})?$/.test(value)))
+        for (let cell of details)
+        {
+          if (typeof cell != 'string') return {ok:false, error:'invalid CS10E data in scale_readings', payload:null};
+        }
+        let has_ohms = false;
+        let invalid_ohms = false;
+        for (let i = 1; i < details.length - 3; ++i)
+        {
+          if (details[i]) has_ohms = true;
+          if (!/^[0-9]{1,8}(?:\.[0-9]{1,6})?$/.test(details[i])) invalid_ohms = true;
+        }
+        if (has_ohms && invalid_ohms)
           return {ok:false, error:'invalid CS10E impedance in scale_readings', payload:null};
         cells.push(...details);
       }
@@ -6480,11 +6496,12 @@ function importDailyActivityChangeStats(import_activity, replace)
 
 function importTrainingChangeStats(import_activity, replace)
 {
-  let dates = new Set(Object.keys(g_daily_activity));
-  for (let date in import_activity) dates.add(date);
+  let dates = {};
+  for (let date in g_daily_activity) dates[date] = true;
+  for (let date in import_activity) dates[date] = true;
 
   let result = { total:0, added:0, updated:0, removed:0 };
-  for (let date of dates)
+  for (let date in dates)
   {
     let before = dailyActivityForDate(date).training_minutes;
     let incoming = dailyActivityFromValue(import_activity[date]);
@@ -7018,41 +7035,17 @@ function readMassImportFile(file)
 
 function copyText(text)
 {
-  function fallback()
-  {
-    let temp = document.createElement('textarea');
-    temp.value = text;
-    temp.style.position = 'fixed';
-    temp.style.opacity = '0';
-    document.body.appendChild(temp);
-    temp.focus();
-    temp.select();
-
-    try
-    {
-      document.execCommand('copy');
-      g_copy_status = 'copied ✓';
-    }
-    catch (e)
-    {
-      g_copy_status = 'copy failed — select the text manually';
-    }
-
-    document.body.removeChild(temp);
-    render();
-  }
-
-  if (navigator.clipboard && navigator.clipboard.writeText)
-  {
-    navigator.clipboard.writeText(text).then(function()
-    {
-      g_copy_status = 'copied ✓';
-      render();
-    }, fallback);
-    return;
-  }
-
-  fallback();
+  let temp = document.createElement('textarea');
+  temp.value = text;
+  temp.style.position = 'fixed';
+  temp.style.opacity = '0';
+  document.body.appendChild(temp);
+  temp.focus();
+  temp.select();
+  let copied = typeof document.execCommand == 'function' && document.execCommand('copy');
+  document.body.removeChild(temp);
+  g_copy_status = copied ? 'copied ✓' : 'copy failed — select the text manually';
+  render();
 }
 
 function downloadText(filename, mime, text)
@@ -7575,6 +7568,11 @@ function setBodyweightForDate(date, kg, raw)
   g_bodyweight_refresh_status = '';
 }
 
+function proteinStorageAvailable()
+{
+  return typeof getProteinStorage == 'function' && typeof setProteinStorage == 'function';
+}
+
 function refreshBodyweightFromShared()
 {
   let date = g_view_date;
@@ -7582,14 +7580,16 @@ function refreshBodyweightFromShared()
 
   showBodyweightStatus(date, 'pulling...');
 
-  if (!window.storage || !window.storage.get)
+  if (!proteinStorageAvailable())
   {
     showBodyweightStatus(date, 'shared unavailable');
     setSyncFailed('local only / shared storage unavailable');
     return;
   }
 
-  window.storage.get(g_storage_key).then(function receiveBodyweight(result)
+  getProteinStorage(g_storage_key, receiveBodyweight, failBodyweightPull);
+
+  function receiveBodyweight(result)
   {
     let payload;
     let bodyweight_kg;
@@ -7600,7 +7600,12 @@ function refreshBodyweightFromShared()
       return;
     }
 
-    payload = storagePayloadFromValue(result.value);
+    payload = parseOptionalJson(result.value);
+    if (!payload || typeof payload != 'object')
+    {
+      failBodyweightPull({message:'shared storage returned invalid protein data'});
+      return;
+    }
     bodyweight_kg = null;
 
     if (payload && payload.bodyweight_by_date && typeof payload.bodyweight_by_date == 'object')
@@ -7636,11 +7641,13 @@ function refreshBodyweightFromShared()
     saveLocalJson(JSON.stringify(makeSavePayload()));
     if (input && date == g_view_date) input.value = bodyweightRawForDate(date);
     showBodyweightStatus(date, 'pulled ' + fmt2(bodyweight_kg) + ' kg');
-  }).catch(function failBodyweightPull(error)
+  }
+
+  function failBodyweightPull(error)
   {
     showBodyweightStatus(date, 'pull failed');
     setSyncFailed('local only / sync failed', error);
-  });
+  }
 }
 
 function showBodyweightStatus(date, status)
@@ -7665,19 +7672,25 @@ function pushBodyweightToShared()
 
   showBodyweightStatus(date, 'pushing...');
 
-  if (!window.storage || !window.storage.get || !window.storage.set)
+  if (!proteinStorageAvailable())
   {
     showBodyweightStatus(date, 'shared unavailable');
     setSyncFailed('local only / shared storage unavailable');
     return;
   }
 
-  window.storage.get(g_storage_key).then(function sendBodyweight(result)
+  getProteinStorage(g_storage_key, sendBodyweight, failBodyweightPush);
+
+  function sendBodyweight(result)
   {
-    let payload = result && result.value ? storagePayloadFromValue(result.value) : makeSavePayload();
+    let payload = result && result.value ? parseOptionalJson(result.value) : makeSavePayload();
     let json_text;
 
-    if (!payload || typeof payload != 'object') payload = makeSavePayload();
+    if (!payload || typeof payload != 'object')
+    {
+      failBodyweightPush({message:'shared storage returned invalid protein data'});
+      return;
+    }
     if (!payload.bodyweight_by_date || typeof payload.bodyweight_by_date != 'object') payload.bodyweight_by_date = {};
 
     payload.bodyweight_by_date[date] = bodyweight_kg;
@@ -7685,9 +7698,10 @@ function pushBodyweightToShared()
 
     json_text = JSON.stringify(payload);
 
-    if (result && result.revision) return window.storage.set(g_storage_key, json_text, result.revision);
-    return window.storage.set(g_storage_key, json_text);
-  }).then(function finishBodyweightPush()
+    setProteinStorage(g_storage_key, json_text, result?.revision, finishBodyweightPush, failBodyweightPush);
+  }
+
+  function finishBodyweightPush()
   {
     if (g_bodyweight_edit_versions[date] != edit_version)
     {
@@ -7697,11 +7711,13 @@ function pushBodyweightToShared()
     delete g_bodyweight_dirty_dates[date];
     saveLocalJson(JSON.stringify(makeSavePayload()));
     showBodyweightStatus(date, 'pushed ' + fmt2(bodyweight_kg) + ' kg');
-  }).catch(function failBodyweightPush(error)
+  }
+
+  function failBodyweightPush(error)
   {
     showBodyweightStatus(date, 'push failed');
     setSyncFailed('local only / sync failed', error);
-  });
+  }
 }
 
 function mergeBodyweightByDate(remote_bodyweight_by_date)
@@ -8256,7 +8272,7 @@ function scheduleSyncRetry()
 {
   if (g_sync_retry_timer != null) return;
 
-  g_sync_retry_timer = setTimeout(function()
+  g_sync_retry_timer = setTimeout(function retrySharedSync()
   {
     g_sync_retry_timer = null;
     resumeSync();
@@ -8269,7 +8285,7 @@ function syncPendingChanges()
   if (!g_authoritative_replace_sync && mergePendingPantryLinkItems().length) g_unsynced_changes = true;
   if (!g_unsynced_changes) return;
 
-  if (!window.storage || !window.storage.get || !window.storage.set)
+  if (!proteinStorageAvailable())
   {
     setSyncFailed('local only / shared storage unavailable');
     scheduleSyncRetry();
@@ -8280,7 +8296,9 @@ function syncPendingChanges()
   if (g_sync_failed) ++g_sync_retry_count;
   updateSyncChrome();
 
-  window.storage.get(g_storage_key).then(function(result)
+  getProteinStorage(g_storage_key, receiveSharedChanges, failSharedSync);
+
+  function receiveSharedChanges(result)
   {
     let merged_json_text;
     let write_revision;
@@ -8292,25 +8310,49 @@ function syncPendingChanges()
       return;
     }
 
-    if (!result || !result.revision) throw new Error('shared storage does not support safe revision checks');
+    if (!result || !result.revision)
+    {
+      failSharedSync({message:'shared storage does not support safe revision checks'});
+      return;
+    }
     let scale_restore_count = g_scale_restores.length;
     if (scale_restore_count && !result.scale_restore_supported)
-      throw new Error('this server cannot restore the scale section');
+    {
+      failSharedSync({message:'this server cannot restore the scale section'});
+      return;
+    }
     let watch_steps_restore = {...g_watch_steps_restore};
     let has_watch_steps_restore = Object.keys(watch_steps_restore).length > 0;
     if (has_watch_steps_restore && !result.watch_steps_restore_supported)
-      throw new Error('this server cannot restore the watch steps section');
+    {
+      failSharedSync({message:'this server cannot restore the watch steps section'});
+      return;
+    }
     let body_comp_restore = g_body_comp_restore;
     if (body_comp_restore && !result.body_comp_restore_supported)
-      throw new Error('this server cannot restore the desktop estimates section');
-    if (result.value && !g_authoritative_replace_sync) mergeLoadedPayload(storagePayloadFromValue(result.value));
+    {
+      failSharedSync({message:'this server cannot restore the desktop estimates section'});
+      return;
+    }
+    if (result.value && !g_authoritative_replace_sync)
+    {
+      let payload = parseOptionalJson(result.value);
+      if (!payload || typeof payload != 'object')
+      {
+        failSharedSync({message:'shared storage returned invalid protein data'});
+        return;
+      }
+      mergeLoadedPayload(payload);
+    }
 
     let pantry_link_keys = g_authoritative_replace_sync ? [] : mergePendingPantryLinkItems();
     merged_json_text = JSON.stringify(makeSavePayload());
     saveLocalJson(merged_json_text);
     write_revision = g_local_revision;
 
-    return window.storage.set(g_storage_key, merged_json_text, result.revision).then(function(saved)
+    setProteinStorage(g_storage_key, merged_json_text, result.revision, saveSharedChangesComplete, failSharedSync);
+
+    function saveSharedChangesComplete(saved)
     {
       g_shared_storage_revision = saved?.revision || '';
       g_sync_in_flight = false;
@@ -8348,8 +8390,10 @@ function syncPendingChanges()
       clearDailyActivityDirtyDates();
       setSyncOk();
       syncAfterTabSwitch();
-    });
-  }).catch(function(error)
+    }
+  }
+
+  function failSharedSync(error)
   {
     g_sync_in_flight = false;
 
@@ -8357,8 +8401,18 @@ function syncPendingChanges()
     {
       if (error.result && error.result.value && !g_authoritative_replace_sync)
       {
-        mergeLoadedPayload(storagePayloadFromValue(error.result.value));
-        saveLocalJson(JSON.stringify(makeSavePayload()));
+        let payload = parseOptionalJson(error.result.value);
+        if (payload && typeof payload == 'object')
+        {
+          mergeLoadedPayload(payload);
+          saveLocalJson(JSON.stringify(makeSavePayload()));
+        }
+        else
+        {
+          setSyncFailed('local only / sync failed', {message:'shared storage conflict returned invalid protein data'});
+          scheduleSyncRetry();
+          return;
+        }
       }
       syncPendingChanges();
       return;
@@ -8366,7 +8420,7 @@ function syncPendingChanges()
 
     setSyncFailed('local only / sync failed', error);
     scheduleSyncRetry();
-  });
+  }
 }
 
 function save()
@@ -8520,12 +8574,15 @@ function load(save_after_load = true)
     }
   }
 
-  if (window.storage && window.storage.get)
+  if (proteinStorageAvailable())
   {
     g_load_in_flight = true;
     if (g_sync_failed) ++g_sync_retry_count;
     updateSyncChrome();
-    window.storage.get(g_storage_key).then(function(result)
+    getProteinStorage(g_storage_key, loadSharedData, failInitialSync);
+    return;
+
+    function loadSharedData(result)
     {
       g_load_in_flight = false;
       if (app_ready && isTextInputFocused())
@@ -8533,17 +8590,22 @@ function load(save_after_load = true)
         g_tab_sync_pending = true;
         return;
       }
+      let shared_payload = result && result.value ? parseOptionalJson(result.value) : null;
+      if (result && result.value && (!shared_payload || !Array.isArray(shared_payload.foods)))
+      {
+        failInitialSync({message:'shared storage returned invalid protein data'});
+        return;
+      }
       if (load_revision != g_local_revision)
       {
-        if (result && result.value && !g_authoritative_replace_sync) mergeLoadedPayload(storagePayloadFromValue(result.value));
+        if (shared_payload && !g_authoritative_replace_sync) mergeLoadedPayload(shared_payload);
         save();
         return;
       }
       let local_payload = readLocalJson(g_storage_key);
 
-      if (result && result.value)
+      if (shared_payload)
       {
-        let shared_payload = storagePayloadFromValue(result.value);
         if (g_unsynced_changes && local_payload)
         {
           applyLoaded(local_payload);
@@ -8574,7 +8636,9 @@ function load(save_after_load = true)
         saveLocalJson(JSON.stringify(makeSavePayload()));
         setSyncOk();
       }
-    }, function failInitialSync(error)
+    }
+
+    function failInitialSync(error)
     {
       g_load_in_flight = false;
       setSyncFailed('local only / sync failed', error);
@@ -8585,12 +8649,7 @@ function load(save_after_load = true)
       }
       if (cached_vitamins_changed) save();
       scheduleSyncRetry();
-    }).catch(function(error)
-    {
-      g_load_in_flight = false;
-      renderStartupError('Could not load protein data', error);
-    });
-    return;
+    }
   }
 
   if (!app_ready)
@@ -9663,7 +9722,11 @@ function renderWaterGroup(events, event_info, session = '', latest_session_group
   let first = events[0];
   let last = events.at(-1);
   let id = (session ? 'water-session:' : 'water-group:') + first.id;
-  let open = document.getElementById(id)?.open || events.some(event => event.id == g_mass_edit_id);
+  let open = document.getElementById(id)?.open;
+  for (let event of events)
+  {
+    if (event.id == g_mass_edit_id) open = true;
+  }
   let volume_ml = 0;
   let rows = '';
   for (let event of events)
@@ -9836,9 +9899,17 @@ function renderMassDailySummaries(view_ledger = hydrationMassLedger(g_view_date,
   {
     let records = scaleRecordsForDate(date);
     if (massEventsForDate(date).length || savedEvacuationResult(records) || scaleReference(records)?.source == 'bluetooth_average' ||
-        records.impedance_reference?.source == 'bluetooth_average' ||
-        Object.keys(records).some(key => key.startsWith('group:')))
+        records.impedance_reference?.source == 'bluetooth_average')
+    {
       dates[date] = true;
+      continue;
+    }
+    for (let key in records)
+    {
+      if (!key.startsWith('group:')) continue;
+      dates[date] = true;
+      break;
+    }
   }
   for (let date in g_log)
   {
@@ -10049,10 +10120,17 @@ function refreshBluetoothWeighIns()
     saveLocalText(BLUETOOTH_WEIGH_INS_KEY, text);
     let date = todayISO();
     let days = loggingDays();
-    if (g_view_date == date &&
-        g_bluetooth_weigh_ins.some(reading => (days.length ? loggingDateForTimestamp(reading.timestamp, days) :
-          todayISO(new Date(loggingTimestampValue(reading.timestamp)))) == date) &&
-        startLoggingDay(date)) save();
+    if (g_view_date == date)
+    {
+      for (let reading of g_bluetooth_weigh_ins)
+      {
+        let reading_date = days.length ? loggingDateForTimestamp(reading.timestamp, days) :
+          todayISO(new Date(loggingTimestampValue(reading.timestamp)));
+        if (reading_date != date) continue;
+        if (startLoggingDay(date)) save();
+        break;
+      }
+    }
     let panel = document.getElementById('mass-event-log');
     if (panel && !g_mass_edit_draft && g_scale_edit_draft?.date != g_view_date && g_scale_label_edit?.date != g_view_date && g_evacuation_draft?.date != g_view_date)
     {
@@ -10095,7 +10173,12 @@ function legacyBedtimeReading(reading, records, days)
   {
     if (key.startsWith('link:')) saved.push(records[key]);
   }
-  return !saved.some(snapshot => snapshot?.id == reading.id || snapshot?.readings?.some(member => member.id == reading.id));
+  for (let snapshot of saved)
+  {
+    if (!snapshot) continue;
+    if (snapshot.id == reading.id || findScaleReadingById(snapshot.readings || [], reading.id)) return false;
+  }
+  return true;
 }
 
 function scaleRecordsForDate(date)
@@ -10185,8 +10268,9 @@ function closeLoggingDay(timestamp = localLoggingTimestamp())
   {
     if (!logEntryIsDeleted(entry) && entry.timestamp) entries.push(entry);
   }
-  if (entries.some(entry => entry.timestamp && massEventTimestampValue(entry) > closed_at))
+  for (let entry of entries)
   {
+    if (!entry.timestamp || massEventTimestampValue(entry) <= closed_at) continue;
     g_logging_day_status = 'There are entries after that time. Choose a later weigh-in or use End day.';
     return false;
   }
@@ -10394,20 +10478,51 @@ function scaleMean(group_id, accepted, members, records)
   };
 }
 
+function cs10eMeasuredReadings(readings)
+{
+  let measured = [];
+  for (let reading of readings)
+  {
+    if (reading.ohms) measured.push(reading);
+  }
+  return measured;
+}
+
 // The CS10E's segment impedances, by channel (LH20 ... T100), averaged over the readings that have them.
 function meanCs10eOhms(readings)
 {
-  let measured = readings.filter(reading => reading.ohms);
+  let measured = cs10eMeasuredReadings(readings);
   if (!measured.length) return null;
   let ohms = {};
   for (let channel in measured[0].ohms)
-    ohms[channel] = measured.reduce((total, reading) => total + reading.ohms[channel], 0)/measured.length;
+  {
+    let total = 0;
+    for (let reading of measured) total += reading.ohms[channel];
+    ohms[channel] = total/measured.length;
+  }
   return ohms;
+}
+
+function findScaleReadingById(readings, id)
+{
+  for (let reading of readings)
+  {
+    if (reading.id == id) return reading;
+  }
+  return null;
 }
 
 function scaleReadingGroup(id, visible)
 {
-  return visible.find(group => group.source == 'bluetooth_average' && group.members.some(member => member.included && member.reading.id == id));
+  for (let group of visible)
+  {
+    if (group.source != 'bluetooth_average') continue;
+    for (let member of group.members)
+    {
+      if (member.included && member.reading.id == id) return group;
+    }
+  }
+  return null;
 }
 
 // A reference, checkpoint link or evacuation keeps its own copy of the reading or mean it uses,
@@ -10422,17 +10537,31 @@ function replaceScaleReadingUses(records, old_id, reading)
   }
   let adjustment = records.evacuation;
   let roles = ['reference', 'before', 'after'];
-  if (!adjustment || !roles.some(role => adjustment[role]?.id == old_id)) return;
+  if (!adjustment) return;
   let replaced = {};
-  for (let role of roles) replaced[role] = adjustment[role]?.id == old_id ? snapshot : adjustment[role];
-  appendScaleRecord(g_view_date, 'evacuation', replaced);
+  let changed = false;
+  for (let role of roles)
+  {
+    replaced[role] = adjustment[role];
+    if (adjustment[role]?.id != old_id) continue;
+    replaced[role] = snapshot;
+    changed = true;
+  }
+  if (changed) appendScaleRecord(g_view_date, 'evacuation', replaced);
+}
+
+function includedScaleMembers(readings)
+{
+  let members = [];
+  for (let reading of readings) members.push({reading, included:true});
+  return members;
 }
 
 // A group the user changes keeps exactly the chosen readings, even while it is a reference.
 function rebuildScaleGroup(group, accepted, records)
 {
   accepted.sort(compareScaleReadingTimes);
-  let members = accepted.map(reading => ({reading, included:true}));
+  let members = includedScaleMembers(accepted);
   let replacement = accepted.length > 1 ? scaleMean(group.group_id, accepted, members, records) : accepted[0];
   replaceScaleReadingUses(records, group.id, replacement);
   return replacement;
@@ -10455,7 +10584,7 @@ function createScaleGroup(selection)
   let group_id = 'manual-group:' + uid();
   for (let member of accepted) appendScaleRecord(g_view_date, 'group:' + member.id, group_id);
   let records = scaleRecordsForDate(g_view_date);
-  let mean = scaleMean(group_id, accepted, accepted.map(member => ({reading:member, included:true})), records);
+  let mean = scaleMean(group_id, accepted, includedScaleMembers(accepted), records);
   for (let reading of selection) replaceScaleReadingUses(scaleRecordsForDate(g_view_date), reading.id, mean);
 }
 
@@ -10466,19 +10595,21 @@ function groupScaleReadings(readings, records, links)
   let regroup = {};
   let groups = {};
   let saved_means = savedScaleMeans(readings, records);
-  let saved_members = new Set();
+  let saved_members = {};
   for (let id in saved_means)
   {
     let mean = saved_means[id];
     let members = [];
+    let current_readings = [];
     for (let saved of mean.readings)
     {
       // Live readings match their saved copies but may carry newer fields, such as CS10E segments.
-      let reading = readings.find(candidate => candidate.id == saved.id) || saved;
+      let reading = findScaleReadingById(readings, saved.id) || saved;
       members.push({reading, included:true});
-      if (!records['split:' + id]) saved_members.add(reading.id);
+      current_readings.push(reading);
+      if (!records['split:' + id]) saved_members[':' + reading.id] = true;
     }
-    visible.push({...mean, ohms:mean.ohms || meanCs10eOhms(members.map(member => member.reading)), members});
+    visible.push({...mean, ohms:mean.ohms || meanCs10eOhms(current_readings), members});
   }
   for (let reading of readings)
   {
@@ -10487,7 +10618,7 @@ function groupScaleReadings(readings, records, links)
       visible.push(reading);
       continue;
     }
-    if (saved_members.has(reading.id)) continue;
+    if (saved_members[':' + reading.id]) continue;
     let included = scaleReadingIncluded(reading, records);
     let group_id = records['group:' + reading.id] || reading.group_id;
     if (group_id && !saved_means[group_id])
@@ -10564,14 +10695,14 @@ function scaleReadingForEdit()
 {
   if (g_scale_edit_draft?.date != g_view_date) return null;
   let readings = scaleReadingsForDate(g_view_date, scaleRecordsForDate(g_view_date));
-  return readings.find(reading => reading.id == g_scale_edit_draft.reading_id);
+  return findScaleReadingById(readings, g_scale_edit_draft.reading_id);
 }
 
 function openScaleReadingEdit(id)
 {
   g_scale_label_edit = null;
   let records = scaleRecordsForDate(g_view_date);
-  let reading = scaleReadingsForDate(g_view_date, records).find(reading => reading.id == id);
+  let reading = findScaleReadingById(scaleReadingsForDate(g_view_date, records), id);
   if (!reading) return;
   let clothing = scaleClothingGrams(reading, records);
   let linked = records['link:' + id] || null;
@@ -10636,10 +10767,10 @@ function writeScaleEdit()
     appendScaleRecord(g_view_date, 'link:' + reading.id, draft.linked ? scaleReadingSnapshot(draft.linked) : null);
   // Group changes come last, so the group's mean uses this edit's clothing and takes over its reference.
   let groups = selectableScaleReadings(records);
-  let target = groups.find(group => group.id == draft.add_to_group);
+  let target = findScaleReadingById(groups, draft.add_to_group);
   if (target?.source == 'bluetooth_average') addScaleReadingToGroup(reading, target, scaleRecordsForDate(g_view_date));
   else if (target) createScaleGroup([reading, target]);
-  let group = groups.find(group => group.id == draft.group_id);
+  let group = findScaleReadingById(groups, draft.group_id);
   if (group && clothing != scaleClothingGrams(reading, records)) rebuildScaleGroup(group, group.readings.slice(), scaleRecordsForDate(g_view_date));
 }
 
@@ -10718,7 +10849,11 @@ function saveScaleLabels(readings, records, edit)
 function scaleLabelsText(labels)
 {
   if (labels.context == 'mixed') return 'Mixed';
-  let context = SCALE_CONTEXTS.find(([value]) => value == labels.context)?.[1] || labels.context;
+  let context = labels.context;
+  for (let [value, label] of SCALE_CONTEXTS)
+  {
+    if (value == labels.context) context = label;
+  }
   if (!workoutScaleContext(labels.context)) return context;
   if (labels.session_type == 'cardio') context += ' · Cardio';
   else if (labels.session_type == 'mixed') context += ' · Mixed session types';
@@ -10730,8 +10865,12 @@ function scaleLabelsText(labels)
     if (movements.includes(key)) names.push(label);
   }
   if (names.length) return context + ' · ' + names.join(' + ');
-  let area = labels.workout_area == 'mixed' ? 'Mixed' : WORKOUT_AREAS.find(([value]) => value == labels.workout_area)?.[1];
-  return area ? context + ' · ' + area : context;
+  if (labels.workout_area == 'mixed') return context + ' · Mixed';
+  for (let [value, label] of WORKOUT_AREAS)
+  {
+    if (value == labels.workout_area) return context + ' · ' + label;
+  }
+  return context;
 }
 
 function renderScaleLabelOptions(value, choices, empty_label)
@@ -10788,7 +10927,7 @@ function priorWorkoutMovements(reading, records)
 function openScaleLabelEdit(id)
 {
   let records = scaleRecordsForDate(g_view_date);
-  let reading = selectableScaleReadings(records).find(reading => reading.id == id);
+  let reading = findScaleReadingById(selectableScaleReadings(records), id);
   if (!reading) return;
   let readings = reading.source == 'bluetooth_average' ? reading.readings : [reading];
   let labels = scaleGroupLabels(readings, records);
@@ -10900,7 +11039,7 @@ function renderScaleReadingEdit(show_raw = true)
       let mean = candidate.source == 'bluetooth_average' ? ' · mean of ' + candidate.reading_count : '';
       options += `<option value="${esc(candidate.id)}"${draft.linked?.id == candidate.id ? ' selected' : ''}>${esc(candidate.timestamp.slice(11, 16) + ' · ' + fmt2(candidate.raw_weight_kg) + ' kg' + impedance + mean)}</option>`;
     }
-    if (draft.linked && !readings.some(candidate => candidate.id == draft.linked.id))
+    if (draft.linked && !findScaleReadingById(readings, draft.linked.id))
       options += `<option value="${esc(draft.linked.id)}" selected>Saved Bluetooth reading</option>`;
     if (options) h += `<label class="scale-edit-link">Bluetooth reading <select data-scale-edit="link"><option value="">None</option>${options}</select></label>`;
     if (draft.linked)
@@ -10921,7 +11060,12 @@ function scaleClockSeconds(reading, end = false)
 function evacuationPairRoles(readings, records)
 {
   let roles = {};
-  readings = readings.filter(scaleWeightIsUsable);
+  let usable = [];
+  for (let reading of readings)
+  {
+    if (scaleWeightIsUsable(reading)) usable.push(reading);
+  }
+  readings = usable;
   for (let i = 0; i < readings.length; ++i)
   {
     let before = readings[i];
@@ -10969,10 +11113,7 @@ function evacuationReading(role, readings)
     return {id:'draft:' + role, date:draft.date, timestamp:'', source:'manual', raw_weight_kg:weight, impedance_ohms:null};
   }
   if (draft.mean_picks[role]) return draft.mean_picks[role];
-  return readings.find(function matchesSelectedReading(reading)
-  {
-    return reading.id == draft[role];
-  });
+  return findScaleReadingById(readings, draft[role]);
 }
 
 function evacuationResult(adjustment, records)
@@ -11280,26 +11421,44 @@ function cs10eOhmsText(ohms)
   return ohms < 100 ? fmt1(ohms) : fmt0(ohms);
 }
 
+function poolCs10eVariations(variations, channels)
+{
+  let sum_squares = 0;
+  for (let channel of channels)
+  {
+    let variation = variations[channel];
+    if (variation == null) return null;
+    sum_squares += variation*variation;
+  }
+  return Math.sqrt(sum_squares/channels.length);
+}
+
 // How far a group's readings spread, relative to their mean: each channel's coefficient of variation
 // (sample SD / mean), pooled as a root mean square over a segment's two frequencies and over all ten
 // channels. A single reading has no spread.
 function cs10eSpread(readings)
 {
-  let measured = (readings || []).filter(reading => reading.ohms);
+  let measured = cs10eMeasuredReadings(readings || []);
   if (measured.length < 2) return null;
   let variations = {};
   for (let channel in measured[0].ohms)
   {
-    let values = measured.map(reading => reading.ohms[channel]);
-    let mean = values.reduce((total, value) => total + value, 0)/values.length;
-    let variance = values.reduce((total, value) => total + (value - mean)*(value - mean), 0)/(values.length - 1);
+    let total = 0;
+    for (let reading of measured) total += reading.ohms[channel];
+    let mean = total/measured.length;
+    let sum_squares = 0;
+    for (let reading of measured)
+    {
+      let difference = reading.ohms[channel] - mean;
+      sum_squares += difference*difference;
+    }
+    let variance = sum_squares/(measured.length - 1);
     variations[channel] = mean > 0 ? Math.sqrt(variance)/mean : null;
   }
-  let pool = channels => channels.some(channel => variations[channel] == null) ? null :
-    Math.sqrt(channels.reduce((total, channel) => total + variations[channel]*variations[channel], 0)/channels.length);
   let segments = {};
-  for (let [, segment] of CS10E_SEGMENTS) segments[segment] = pool([segment + '20', segment + '100']);
-  return {segments, overall:pool(Object.keys(variations))};
+  for (let [, segment] of CS10E_SEGMENTS)
+    segments[segment] = poolCs10eVariations(variations, [segment + '20', segment + '100']);
+  return {segments, overall:poolCs10eVariations(variations, Object.keys(variations))};
 }
 
 function cs10eSpreadText(variation)
@@ -11341,27 +11500,43 @@ function cs10eRatioTooLarge(a, b)
   return Math.max(a, b) > CS10E_CONTACT_RATIO*Math.min(a, b);
 }
 
+function compareCs10eOhms(a, b)
+{
+  return a - b;
+}
+
 function cs10eContactProblems(reading, group = [])
 {
   let ohms = reading.ohms;
   if (!ohms) return [];
-  if (Object.values(ohms).some(value => !(value > 0))) return ['no contact'];
+  for (let channel in ohms)
+  {
+    if (!(ohms[channel] > 0)) return ['no contact'];
+  }
   let problems = [];
   for (let [name, left, right] of [['arms', 'LH', 'RH'], ['legs', 'LF', 'RF']])
   {
-    if ([20, 100].some(frequency => cs10eRatioTooLarge(ohms[left + frequency], ohms[right + frequency])))
+    for (let frequency of [20, 100])
+    {
+      if (!cs10eRatioTooLarge(ohms[left + frequency], ohms[right + frequency])) continue;
       problems.push('L/R ' + name + ' differ');
+      break;
+    }
   }
-  let compared = group.filter(other => other.ohms);
+  let compared = cs10eMeasuredReadings(group);
   for (let [name, segment] of compared.length > 1 ? CS10E_SEGMENTS : [])
   {
-    let off = [20, 100].some(function offTheOthers(frequency)
+    for (let frequency of [20, 100])
     {
-      let values = compared.map(other => other.ohms[segment + frequency]).sort((a, b) => a - b);
+      let channel = segment + frequency;
+      let values = [];
+      for (let other of compared) values.push(other.ohms[channel]);
+      values.sort(compareCs10eOhms);
       let median = (values[(values.length - 1) >> 1] + values[values.length >> 1])/2;
-      return cs10eRatioTooLarge(ohms[segment + frequency], median);
-    });
-    if (off) problems.push(name + ' off the others');
+      if (!cs10eRatioTooLarge(ohms[channel], median)) continue;
+      problems.push(name + ' off the others');
+      break;
+    }
   }
   return problems;
 }
@@ -11466,19 +11641,33 @@ function manualScaleGroupError(selection, records)
 {
   if (selection.length < 2) return 'Select at least two readings or means.';
   let key = scaleReferenceKey(selection[0]);
-  if (selection.some(reading => scaleReferenceKey(reading) != key)) return 'Select readings from the same scale.';
+  for (let reading of selection)
+  {
+    if (scaleReferenceKey(reading) != key) return 'Select readings from the same scale.';
+  }
   let adjustment = records.evacuation;
-  if (adjustment && selection.some(reading => reading.id == adjustment.before.id) &&
-      selection.some(reading => reading.id == adjustment.after.id))
+  if (adjustment && findScaleReadingById(selection, adjustment.before.id) &&
+      findScaleReadingById(selection, adjustment.after.id))
     return 'Keep the evacuation before and after readings in separate groups.';
   return '';
 }
 
+function checkedScaleReadingIds(panel)
+{
+  let checked = {};
+  for (let input of panel.querySelectorAll('input:checked')) checked[':' + input.value] = true;
+  return checked;
+}
+
 function selectedManualScaleGroup(panel, scale)
 {
-  let checked = new Set();
-  for (let input of panel.querySelectorAll('input:checked')) checked.add(input.value);
-  return manualScaleGroupChoices(scale).filter(reading => checked.has(reading.id));
+  let checked = checkedScaleReadingIds(panel);
+  let selected = [];
+  for (let reading of manualScaleGroupChoices(scale))
+  {
+    if (checked[':' + reading.id]) selected.push(reading);
+  }
+  return selected;
 }
 
 function renderScaleGroupSelection(scale)
@@ -11487,17 +11676,13 @@ function renderScaleGroupSelection(scale)
   if (candidates.length < 2) return '';
   let previous = document.getElementById('scale-group-selection');
   let open = previous?.dataset.date == g_view_date && previous.open;
-  let checked = new Set();
-  if (open)
-  {
-    for (let input of previous.querySelectorAll('input:checked')) checked.add(input.value);
-  }
+  let checked = open ? checkedScaleReadingIds(previous) : {};
   let h = `<details id="scale-group-selection" class="scale-group-details scale-group-selection" data-date="${esc(g_view_date)}"${open ? ' open' : ''}>
     <summary class="mass-event-detail">Group readings manually</summary>`;
   let selected = [];
   for (let reading of candidates)
   {
-    let is_checked = checked.has(reading.id);
+    let is_checked = checked[':' + reading.id];
     if (is_checked) selected.push(reading);
     let time = esc(reading.timestamp.slice(11, 19));
     let weight = fmt2(correctedScaleGrams(reading, scale.records)/1000);
@@ -11515,7 +11700,13 @@ function renderScaleGroupRow(event, group, records, roles, info, cs10e_baseline)
 {
   let previous = document.getElementById('scale-group:' + group.group_id);
   let edit_id = g_scale_edit_draft?.date == g_view_date ? g_scale_edit_draft.reading_id : '';
-  let open = previous?.open || group.members.some(member => member.reading.id == edit_id);
+  let open = previous?.open;
+  let compared = [];
+  for (let member of group.members)
+  {
+    if (member.reading.id == edit_id) open = true;
+    if (member.included) compared.push(member.reading);
+  }
   let mean_impedance = group.impedance_ohms != null ? fmt1(group.impedance_ohms) : null;
   let key = scaleReferenceKey(group);
   let reference = scaleReference(records, key);
@@ -11528,13 +11719,16 @@ function renderScaleGroupRow(event, group, records, roles, info, cs10e_baseline)
   let split = records['split:' + group.group_id];
   let impedance_count = group.impedance_count && group.impedance_count != group.reading_count ?
     ' · ' + group.impedance_count + ' with impedance' : '';
-  let compared = group.members.filter(member => member.included).map(member => member.reading);
   let labels = scaleGroupLabels(compared, records);
   let context = scaleLabelsText(labels);
   let details = [];
   if (massOutText(info)) details.push(esc(massOutText(info)));
   if (cs10e_changes) details[details.length] = renderCs10eRatio(cs10e_changes);
-  let flagged = compared.filter(reading => cs10eContactProblems(reading, compared).length).length;
+  let flagged = 0;
+  for (let reading of compared)
+  {
+    if (cs10eContactProblems(reading, compared).length) ++flagged;
+  }
   if (flagged) details.push(`<span class="scale-contact-warning">⚠ ${flagged} ${flagged == 1 ? 'reading' : 'readings'} to check</span>`);
   let h = `<div class="mass-event scale-log-row scale-group-row${is_reference ? ' scale-reference' : ''}" data-reading="${esc(group.id)}">
     <div class="mass-event-time">${esc(massEventDisplayTime(event))}
@@ -12006,7 +12200,13 @@ function renderDeskWaterControls()
     h += `<button type="button" class="smallbtn" data-a="desk-water-action" data-command="check"${disabled}>Check weight</button>`;
   if (state.measurement)
   {
-    let reference = state.weights.find(function selectedWeight(weight) { return weight.id == g_desk_water_reference; });
+    let reference = null;
+    for (let weight of state.weights)
+    {
+      if (weight.id != g_desk_water_reference) continue;
+      reference = weight;
+      break;
+    }
     let latest = state.weights[0];
     let grams = state.measurement.grams;
     let drop = reference ? round1(reference.grams - grams) : 0;
@@ -12745,10 +12945,11 @@ function finishMealSelection()
     });
     let combined = g_log[g_view_date].at(-1);
     combined.note = name;
-    combined.timestamp = selected.map(entry => entry.timestamp || '').sort().at(-1) || '';
+    combined.timestamp = '';
     combined.water_sources = [];
     for (let entry of selected)
     {
+      if (entry.timestamp && entry.timestamp > combined.timestamp) combined.timestamp = entry.timestamp;
       let entry_recipe_name = foodWaterRecipeName(entry);
       for (let source of entry.water_sources || [])
       {
@@ -13264,7 +13465,14 @@ function quickLogFoods()
       {
         let item = findScoopItem(key);
         if (!item || itemIsArchived(item)) continue;
-        if (itemTags(item).some(tag => tag.toLowerCase() == 'vitamins')) continue;
+        let is_vitamin = false;
+        for (let tag of itemTags(item))
+        {
+          if (tag.toLowerCase() != 'vitamins') continue;
+          is_vitamin = true;
+          break;
+        }
+        if (is_vitamin) continue;
         ranked = {item, last_entry:entry, score:0};
         by_key[key] = ranked;
       }
@@ -13345,7 +13553,8 @@ function renderQuickLog()
     let {item, last_entry} = food;
     let selected = g_scale_context == 'quick-log' && g_scale_item_key == item.key;
     let amount = last_entry.grams == null ? '' : String(last_entry.grams) + ' g';
-    let detail = [item.brand, amount].filter(Boolean).join(' · ');
+    let detail = item.brand || '';
+    if (amount) detail += detail ? ' · ' + amount : amount;
     h += `<button type="button" class="quick-log-food" data-a="quick-log-open" data-key="${esc(item.key)}" aria-expanded="${selected}">
       <span class="quick-log-icon" aria-hidden="true">${esc(quickLogIcon(item))}</span>
       <span class="quick-log-label">${esc(item.name)}${detail ? `<small>${esc(detail)}</small>` : ''}</span>
@@ -13590,7 +13799,7 @@ function defaults()
   ];
 }
 
-document.addEventListener('input', function(ev)
+document.addEventListener('input', function handleProteinInput(ev)
 {
   let target = ev.target;
   let num;
@@ -14008,12 +14217,12 @@ document.addEventListener('input', function(ev)
   scheduleInputSave();
 });
 
-document.addEventListener('focusin', function(ev)
+document.addEventListener('focusin', function handleProteinFocusIn(ev)
 {
   if (ev.target && ev.target.dataset && (ev.target.dataset.editdraft == 'tags' || ev.target.dataset.recipedraft == 'tags' || ev.target.dataset.adddraft == 'tags')) updateTagSuggestions(ev.target);
 });
 
-document.addEventListener('focusout', function(ev)
+document.addEventListener('focusout', function handleProteinFocusOut(ev)
 {
   flushPendingInputSave();
   if (ev.target.id == 'target-cut-input') ev.target.value = g_cut_kcal_raw;
@@ -14041,7 +14250,7 @@ document.addEventListener('focusout', function(ev)
   }, 160);
 });
 
-document.addEventListener('change', function(ev)
+document.addEventListener('change', function handleProteinChange(ev)
 {
   let target = ev.target;
 
@@ -14083,7 +14292,7 @@ document.addEventListener('change', function(ev)
         break;
       case 'link':
         let records = scaleRecordsForDate(g_view_date);
-        draft.linked = selectableScaleReadings(records).find(reading => reading.id == target.value) || null;
+        draft.linked = findScaleReadingById(selectableScaleReadings(records), target.value);
         render();
         break;
     }
@@ -14114,7 +14323,9 @@ document.addEventListener('change', function(ev)
   if (target.hasAttribute('data-workout-movement') && g_scale_label_edit?.date == g_view_date)
   {
     let checked = target.closest('[data-workout-movements]').querySelectorAll('input:checked');
-    g_scale_label_edit.labels.workout_movements = Array.from(checked, input => input.value).join('|');
+    let movements = [];
+    for (let input of checked) movements.push(input.value);
+    g_scale_label_edit.labels.workout_movements = movements.join('|');
     return;
   }
 
@@ -14186,7 +14397,7 @@ document.addEventListener('change', function(ev)
   }
 });
 
-document.addEventListener('click', function(ev)
+document.addEventListener('click', function handleProteinClick(ev)
 {
   let target = ev.target.closest('[data-a]');
   let action;
@@ -14609,10 +14820,13 @@ document.addEventListener('click', function(ev)
 
     case 'quick-log-open':
       if (!viewDateIsEditable() || g_recipe_draft) return;
-      let food = quickLogFoods().find(function matchesQuickLogFood(food)
+      let food = null;
+      for (let candidate of quickLogFoods())
       {
-        return food.item.key == target.dataset.key;
-      });
+        if (candidate.item.key != target.dataset.key) continue;
+        food = candidate;
+        break;
+      }
       if (!food) return;
       if (Array.isArray(food.item.ingredients))
       {
@@ -14697,7 +14911,7 @@ document.addEventListener('click', function(ev)
       if (g_evacuation_draft?.date != g_view_date) return;
       let role = target.dataset.role;
       let picked_id = target.dataset.reading;
-      let picked = selectableScaleReadings(scaleRecordsForDate(g_view_date)).find(reading => reading.id == picked_id);
+      let picked = findScaleReadingById(selectableScaleReadings(scaleRecordsForDate(g_view_date)), picked_id);
       g_evacuation_draft[role] = picked_id;
       g_evacuation_draft.mean_picks[role] = picked?.source == 'bluetooth_average' ? scaleReadingSnapshot(picked) : null;
       render();
@@ -14773,7 +14987,15 @@ document.addEventListener('click', function(ev)
       let id = target.dataset.reading;
       let group = scaleReadingGroup(id, selectableScaleReadings(records));
       appendScaleRecord(g_view_date, 'include:' + id, target.dataset.include == 'yes');
-      if (group) rebuildScaleGroup(group, group.readings.filter(reading => reading.id != id), scaleRecordsForDate(g_view_date));
+      if (group)
+      {
+        let accepted = [];
+        for (let reading of group.readings)
+        {
+          if (reading.id != id) accepted.push(reading);
+        }
+        rebuildScaleGroup(group, accepted, scaleRecordsForDate(g_view_date));
+      }
       g_scale_edit_draft = null;
       g_scale_label_edit = null;
       render();
@@ -14792,7 +15014,7 @@ document.addEventListener('click', function(ev)
       let id = target.dataset.reading;
       let records = scaleRecordsForDate(g_view_date);
       if (scaleReference(records, key) && !scaleReferencePickerIsOpen(key)) return;
-      let reading = id ? selectableScaleReadings(records).find(reading => reading.id == id) : null;
+      let reading = id ? findScaleReadingById(selectableScaleReadings(records), id) : null;
       if (id && (!reading || scaleReferenceKey(reading) != key)) return;
       appendScaleRecord(g_view_date, key, reading ? scaleReadingSnapshot(reading) : null);
       g_scale_reference_picker = null;
@@ -15095,7 +15317,7 @@ document.addEventListener('focusout', function()
 function retrySync()
 {
   if (g_load_in_flight || g_sync_in_flight || g_input_save_timer != null) return;
-  if (!window.storage || !window.storage.get || !window.storage.set)
+  if (!proteinStorageAvailable())
   {
     retryMissingAppResources();
     return;
@@ -15134,7 +15356,7 @@ function retryMissingAppResources()
     let script = document.createElement('script');
     script.textContent = request.responseText;
     document.head.appendChild(script);
-    if (!window.storage || !window.storage.get || !window.storage.set)
+    if (!proteinStorageAvailable())
     {
       setSyncFailed('sync code could not start', new Error('Downloaded protein-shared-storage.js did not provide shared storage'));
       return;
@@ -15223,7 +15445,10 @@ armBrowserBackGuard();
 
 if ('serviceWorker' in navigator)
 {
-  navigator.serviceWorker.register('/protein-service-worker.js', { updateViaCache:'none' }).catch(function(){});
+  navigator.serviceWorker.register('/protein-service-worker.js', { updateViaCache:'none' }).catch(function reportWorkerRegistrationError(error)
+  {
+    console.error('Could not register the protein service worker', error);
+  });
 }
 
 if (!isCachedProteinPage() && Number.isFinite(Date.parse(PROTEIN_VERSION)))
@@ -15246,7 +15471,13 @@ if (readUnsyncedFlag())
   if (Array.isArray(pending))
   {
     g_scale_restores = pending;
-    g_authoritative_replace_sync = pending.some(restore => restore.mode == 'replace');
+    g_authoritative_replace_sync = false;
+    for (let restore of pending)
+    {
+      if (restore.mode != 'replace') continue;
+      g_authoritative_replace_sync = true;
+      break;
+    }
   }
 }
 resumeDeskWaterNfc();

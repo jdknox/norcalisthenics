@@ -83,7 +83,7 @@ function runTests()
   check(location.hostname == '127.0.0.1' && location.port == '8766', 'use the isolated local test server on port 8766');
   app_window = app_frame.contentWindow;
   app_document = app_frame.contentDocument;
-  check(evaluate('!!window.storage'), 'real storage adapter loaded');
+  check(evaluate('proteinStorageAvailable()'), 'real storage functions loaded');
   evaluate(`g_storage_key = 'protein-input-integration:' + uid(); g_unsynced_key = g_storage_key + ':unsynced';
     g_view_date = todayISO(); g_log = {}; mergeKnownItems(); g_bodyweight_kg = 80;
     g_bodyweight_by_date = {[g_view_date]:80}; render(); save();`);
@@ -187,6 +187,22 @@ function checkReloadedSharedBodyweight(event)
   check(event.target.status == 200, 'read shared state after reload');
   let payload = JSON.parse(JSON.parse(event.target.responseText).value);
   check(payload.bodyweight_by_date[evaluate('g_view_date')] == 83.5, 'reload does not overwrite shared bodyweight with stale local data');
-  document.getElementById('result').textContent = 'PASS: real GET/POST, bodyweight pull/push races, editor preservation, and shared bodyweight on reload';
+  evaluate(`let original_storage_write = setProteinStorage;
+    window.storage_write_attempts = 0;
+    setProteinStorage = function rejectFirstRevision(key, value, revision, on_result, on_error)
+    {
+      ++storage_write_attempts;
+      if (storage_write_attempts == 1) revision = 'stale-regression-revision';
+      original_storage_write(key, value, revision, on_result, on_error);
+    };`);
+  field = edit('#target-input', '146');
+  waitForSync(checkRevisionRetry);
+}
+
+function checkRevisionRetry()
+{
+  check(evaluate('storage_write_attempts == 2'), 'HTTP 409 retries with a fresh revision');
+  check(field.isConnected && app_document.activeElement == field && field.value == '146', 'revision retry preserves the active input');
+  document.getElementById('result').textContent = 'PASS: real GET/POST, revision conflict retry, bodyweight races, editor preservation, and reload';
 }
 </script></html>

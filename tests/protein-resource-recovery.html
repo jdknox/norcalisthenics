@@ -54,7 +54,7 @@ function runTests()
     render();
     setSyncFailed('local only / shared storage unavailable');
   `);
-  check(!app.storage, 'fixture starts without storage adapter');
+  check(!app.eval('proteinStorageAvailable()'), 'fixture starts without storage functions');
   field = doc.getElementById('bodyweight-input');
   field.focus();
   field.setSelectionRange(2, 2);
@@ -73,7 +73,7 @@ function checkFailedDownload()
     setTimeout(checkFailedDownload, 50);
     return;
   }
-  check(!app.storage, 'failed download does not install an adapter');
+  check(!app.eval('proteinStorageAvailable()'), 'failed download does not install storage functions');
   check(doc.querySelector('[data-sync-error]').textContent.includes('HTTP 404'), 'missing file is identified');
   check(field.isConnected && doc.activeElement == field && field.value == '77.50' && field.selectionStart == 2, 'failed retry preserves data, focus and caret');
   doc.querySelector('base').href = '/';
@@ -90,7 +90,7 @@ function checkRecoveredDownload()
     setTimeout(checkRecoveredDownload, 50);
     return;
   }
-  check(app.storage && app.storage.get && app.storage.set, 'retry installs the real storage adapter');
+  check(app.eval('proteinStorageAvailable()'), 'retry installs the real storage functions');
   check(app.eval('g_sync_retry_count >= 2'), 'further attempts are counted');
   check(!app.eval('g_sync_error_detail').includes('protein-shared-storage.js:'), 'retry advances from resource recovery to actual server sync');
   check(app.eval('bodyweightForDate(g_view_date) == 77.5'), 'local bodyweight survives recovery');

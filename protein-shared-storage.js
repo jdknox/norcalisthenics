@@ -13,72 +13,49 @@ function proteinStorageUrl(key)
   return protein_storage_url + '?key=' + encodeURIComponent(key);
 }
 
-function readProteinStorageJson(response)
+function requestProteinStorage(key, method, body, revision, on_result, on_error)
 {
-  return response.json().then(function(result)
+  let request = new XMLHttpRequest();
+  request.open(method, proteinStorageUrl(key));
+  request.responseType = 'json';
+  request.timeout = protein_storage_timeout_ms;
+  if (body != null) request.setRequestHeader('Content-Type', 'application/json; charset=utf-8');
+  if (revision) request.setRequestHeader('If-Match', revision);
+  request.onload = receiveStorage;
+  request.onerror = failStorage;
+  request.ontimeout = failStorage;
+  request.send(body);
+
+  function receiveStorage()
   {
-    if (!response.ok)
+    let status = request.status;
+    let result = request.response;
+    if (status < 200 || status >= 300)
     {
-      let error = new Error('storage request failed: ' + response.status);
-      error.status = response.status;
-      error.result = result;
-      throw error;
+      on_error({status, result, message:'storage request failed: ' + status});
+      return;
     }
+    if (!result || typeof result != 'object')
+    {
+      on_error({status, message:'storage returned invalid JSON'});
+      return;
+    }
+    on_result(result);
+  }
 
-    return result;
-  });
-}
-
-function proteinStorageFetch(url, options)
-{
-  // Reads and writes transfer the full pantry database.
-  let timeout_ms = protein_storage_timeout_ms;
-  let controller = new AbortController();
-  let timed_out = false;
-  let timeout_id = setTimeout(function()
+  function failStorage(event)
   {
-    timed_out = true;
-    controller.abort();
-  }, timeout_ms);
-
-  options.signal = controller.signal;
-
-  return fetch(url, options).then(readProteinStorageJson).then(function(result)
-  {
-    clearTimeout(timeout_id);
-    return result;
-  }, function(error)
-  {
-    clearTimeout(timeout_id);
-    if (timed_out) throw new Error('storage ' + options.method + ' timed out after ' + timeout_ms/1000 + ' seconds');
-    throw error;
-  });
+    let detail = event.type == 'timeout' ? ' timed out after ' + request.timeout/1000 + ' seconds' : ' network request failed';
+    on_error({message:'storage ' + method + detail});
+  }
 }
 
-function getProteinStorage(key)
+function getProteinStorage(key, on_result, on_error)
 {
-  return proteinStorageFetch(proteinStorageUrl(key), {
-    method: 'GET',
-    cache: 'no-store'
-  });
+  requestProteinStorage(key, 'GET', null, null, on_result, on_error);
 }
 
-function setProteinStorage(key, value, revision)
+function setProteinStorage(key, value, revision, on_result, on_error)
 {
-  let headers = {
-    'Content-Type': 'application/json; charset=utf-8'
-  };
-
-  if (revision) headers['If-Match'] = revision;
-
-  return proteinStorageFetch(proteinStorageUrl(key), {
-    method: 'POST',
-    headers: headers,
-    body: value
-  });
+  requestProteinStorage(key, 'POST', value, revision, on_result, on_error);
 }
-
-window.storage = {
-  get: getProteinStorage,
-  set: setProteinStorage
-};

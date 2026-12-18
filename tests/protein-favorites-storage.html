@@ -125,13 +125,13 @@ function startConflict(event)
 {
   check(event.target.status == 200, 'other device unstars Apple and stars Pear');
   evaluate(`
-    window.favorite_real_set = window.storage.set;
+    let favorite_real_set = setProteinStorage;
     window.favorite_set_calls = 0;
-    window.storage.set = function conflictOnce(key, value, revision)
+    setProteinStorage = function conflictOnce(key, value, revision, on_result, on_error)
     {
       ++window.favorite_set_calls;
       if (window.favorite_set_calls == 1) revision = 'stale-test-revision';
-      return favorite_real_set(key, value, revision);
+      favorite_real_set(key, value, revision, on_result, on_error);
     };
     openScoopEdit('a', 'fruit');
   `);
