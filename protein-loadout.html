@@ -1411,6 +1411,83 @@ function addScoop(key)
   return pushLogEntry(key, item.scoop_g, item.protein_g, item.kcal, 1);
 }
 
+const DAILY_VITAMINS =
+[
+  ['mvwqweicglo1b4', '06:00'], // Iron
+  ['mwv72r0h9jd7ab', '06:00'], // Vitamin C Gummies
+  ['mvv830bw0ahbev', ''],      // B12 chewable
+  ['mutctyl7x8tz92', '']       // Vitamin D3 softgels
+];
+
+function dailyVitaminEntryId(date, key)
+{
+  return 'daily-vitamin:' + date + ':' + key;
+}
+
+function vitaminFollowupTimestamp(date)
+{
+  let records = storedScaleRecordsForDate(date);
+  let latest = '';
+  for (let key of ['reference', 'impedance_reference'])
+  {
+    let reference = scaleReference(records, key);
+    if (!reference) continue;
+    let timestamp = loggingTimestampValue(reference.end_timestamp || reference.timestamp);
+    if (timestamp > latest) latest = timestamp;
+  }
+  if (!latest) return date + 'T10:00';
+  return localLoggingTimestamp(new Date(Date.parse(latest) + 30*60*1000));
+}
+
+function dailyVitaminTimestamp(date, key)
+{
+  for (let [item_key, time] of DAILY_VITAMINS)
+  {
+    if (key != item_key) continue;
+    return time ? date + 'T' + time : vitaminFollowupTimestamp(date);
+  }
+  return '';
+}
+
+function seedDailyVitamins()
+{
+  let date = todayISO();
+  let day = g_log[date] || [];
+  let changed = false;
+
+  for (let [key] of DAILY_VITAMINS)
+  {
+    let item = findScoopItem(key);
+    if (!item || itemIsArchived(item)) continue;
+    let id = dailyVitaminEntryId(date, key);
+    let present = false;
+    for (let entry of day)
+    {
+      if (entry.item_key == key && (entry.id == id || !logEntryIsDeleted(entry)))
+      {
+        present = true;
+        break;
+      }
+    }
+    if (present) continue;
+
+    day[day.length] =
+    {
+      id,
+      item_key:key,
+      grams:item.scoop_g,
+      protein_g:item.protein_g,
+      kcal:item.kcal,
+      scale:1,
+      delete_count:1
+    };
+    changed = true;
+  }
+
+  if (changed) g_log[date] = day;
+  return changed;
+}
+
 function pushLogEntry(key, grams, protein_g, kcal, scale, recipe_snapshot = null)
 {
   if (g_recipe_draft)
@@ -1541,7 +1618,14 @@ function restoreLogEntry(entry_id)
   {
     if (day[i].id == entry_id)
     {
-      markLogEntryRestored(day[i]);
+      let entry = day[i];
+      // A vitamin's scheduled time follows the references until it is taken.
+      if (entry.id == dailyVitaminEntryId(g_view_date, entry.item_key) && !entry.timestamp)
+      {
+        entry.timestamp = dailyVitaminTimestamp(g_view_date, entry.item_key);
+        startLoggingDay();
+      }
+      markLogEntryRestored(entry);
       return;
     }
   }
@@ -7752,7 +7836,7 @@ function applyLegacyDeletedLogEntries(ids, entries)
   }
 }
 
-function mergeLogEntryState(local_entry, remote_entry)
+function mergeLogEntryState(local_entry, remote_entry, date)
 {
   let local_delete_millis;
   let local_restore_millis;
@@ -7788,8 +7872,9 @@ function mergeLogEntryState(local_entry, remote_entry)
   local_count = logEntryDeleteCount(local_entry);
   remote_count = logEntryDeleteCount(remote_entry);
 
-  if (remote_restore_millis > local_delete_millis)
+  if (remote_restore_millis > local_delete_millis && remote_restore_millis > local_restore_millis)
   {
+    if (local_entry.id == dailyVitaminEntryId(date, local_entry.item_key)) local_entry.timestamp = remote_entry.timestamp;
     setEntryRestored(local_entry, remote_entry.restored_at);
     return;
   }
@@ -7837,7 +7922,7 @@ function mergeLogEntries(remote_log)
 
       if (local_entries[entry.id])
       {
-        mergeLogEntryState(local_entries[entry.id], entry);
+        mergeLogEntryState(local_entries[entry.id], entry, date);
         continue;
       }
 
@@ -8416,18 +8501,21 @@ function load(save_after_load = true)
     migrateLogFormat();
     migrateTagsFormat();
     migrateMassEvents();
+    let vitamins_changed = seedDailyVitamins();
     render();
     receivePantryLink();
+    return vitamins_changed;
   }
 
   let app_ready = !!document.getElementById('pantry-link-notice');
+  let cached_vitamins_changed = false;
   if (!app_ready)
   {
     let local_payload = readLocalJson(g_storage_key);
     if (local_payload || isCachedProteinPage())
     {
       applyLoaded(local_payload);
-      finishLoad();
+      cached_vitamins_changed = finishLoad();
       app_ready = true;
     }
   }
@@ -8479,8 +8567,8 @@ function load(save_after_load = true)
       }
 
       g_shared_storage_revision = result?.revision || '';
-      finishLoad();
-      if (save_after_load || g_unsynced_changes) save();
+      let vitamins_changed = finishLoad();
+      if (save_after_load || g_unsynced_changes || vitamins_changed) save();
       else
       {
         saveLocalJson(JSON.stringify(makeSavePayload()));
@@ -8493,8 +8581,9 @@ function load(save_after_load = true)
       if (!app_ready && load_revision == g_local_revision)
       {
         applyLoaded(readLocalJson(g_storage_key));
-        finishLoad();
+        cached_vitamins_changed = finishLoad();
       }
+      if (cached_vitamins_changed) save();
       scheduleSyncRetry();
     }).catch(function(error)
     {
@@ -8507,8 +8596,9 @@ function load(save_after_load = true)
   if (!app_ready)
   {
     applyLoaded(readLocalJson(g_storage_key));
-    finishLoad();
+    cached_vitamins_changed = finishLoad();
   }
+  if (cached_vitamins_changed) save();
   setSyncFailed('local only / shared storage unavailable');
 }
 
@@ -10047,6 +10137,7 @@ function appendScaleRecord(date, key, value)
     event_type:'scale_record',
     scale_data:{key, value}
   });
+  if (key == 'logging_day') seedDailyVitamins();
 }
 
 function loggingDays()
@@ -12778,9 +12869,42 @@ function renderLoggedFoodMain(entry, is_today)
   ${ingredients}`;
 }
 
+function renderLoggedFoodRow(entry, is_today, selecting_meal)
+{
+  let is_deleted = logEntryIsDeleted(entry);
+  let deleted_class = is_deleted ? ' deleted' : '';
+  let remove_button = '';
+  let restore_button = '';
+
+  if (is_today)
+  {
+    let title = is_deleted ? 'hide deleted entry' : 'remove logged entry';
+    remove_button = `<button class="logged-food-remove" data-a="scoop-entry-delete"
+      data-entry="${entry.id}" title="${title}">−</button>`;
+    if (is_deleted)
+    {
+      let title = entry.id == dailyVitaminEntryId(g_view_date, entry.item_key) && !entry.timestamp ? 'Mark vitamin taken' : 'restore logged entry';
+      restore_button = `<button class="logged-food-remove" data-a="scoop-entry-restore"
+        data-entry="${entry.id}" title="${title}">+</button>`;
+    }
+  }
+
+  return `<div class="logged-food-item${deleted_class}">
+    ${selecting_meal ? `<label class="meal-pick" title="Include ${esc(loggedEntryLabel(entry))} in Meal ${g_temporary_meal_edit.number}"><input type="checkbox" data-mealentry="${esc(entry.id)}" aria-label="Include ${esc(loggedEntryLabel(entry))} in Meal ${g_temporary_meal_edit.number}"${g_temporary_meal_edit.entry_ids.includes(entry.id) ? ' checked' : ''}${is_deleted ? ' disabled' : ''}></label>` : ''}
+    <div class="logged-food-main">
+      ${renderLoggedFoodMain(entry, is_today)}
+    </div>
+    ${remove_button}
+    ${restore_button}
+  </div>`;
+}
+
 function renderLoggedFoodList()
 {
   let day = g_log[g_view_date] || [];
+  let pending_vitamins = [];
+  let taken_vitamins = [];
+  let foods = [];
   let is_today = viewDateIsEditable();
   let collapse_toggle = g_logged_foods_open ? '▾' : '▸';
   let details_button = '';
@@ -12795,11 +12919,19 @@ function renderLoggedFoodList()
   for (let i = 0; i < day.length; ++i)
   {
     let entry = day[i];
-    if (g_admin_mode || !logEntryIsBuried(entry)) ++visible_count;
-    if (logEntryIsDeleted(entry)) continue;
+    if (!g_admin_mode && logEntryIsBuried(entry)) continue;
+    let is_deleted = logEntryIsDeleted(entry);
+    if (entry.id == dailyVitaminEntryId(g_view_date, entry.item_key))
+    {
+      if (!entry.timestamp && is_deleted && logCount(g_view_date, entry.item_key)) continue;
+      if (is_deleted) pending_vitamins[pending_vitamins.length] = entry;
+      else taken_vitamins[taken_vitamins.length] = entry;
+    }
+    else foods[foods.length] = entry;
+    ++visible_count;
+    if (is_deleted) continue;
 
-    if (g_admin_mode || !logEntryIsBuried(entry)) ++selectable_count;
-
+    ++selectable_count;
     total_kcal += entry.kcal;
     total_protein += entry.protein_g;
   }
@@ -12840,37 +12972,17 @@ function renderLoggedFoodList()
   {
     h += `<div class="logged-foods-list">`;
 
-    for (let i = 0; i < day.length; ++i)
+    for (let entry of pending_vitamins) h += renderLoggedFoodRow(entry, is_today, selecting_meal);
+    if (taken_vitamins.length)
     {
-      let entry = day[i];
-      let is_deleted = logEntryIsDeleted(entry);
-      let deleted_class = is_deleted ? ' deleted' : '';
-      let remove_button = '';
-      let restore_button = '';
-
-      if (!g_admin_mode && logEntryIsBuried(entry)) continue;
-
-      if (is_today)
-      {
-        let title = is_deleted ? 'hide deleted entry' : 'remove logged entry';
-        remove_button = `<button class="logged-food-remove" data-a="scoop-entry-delete"
-          data-entry="${entry.id}" title="${title}">−</button>`;
-        if (is_deleted)
-        {
-          restore_button = `<button class="logged-food-remove" data-a="scoop-entry-restore"
-            data-entry="${entry.id}" title="restore logged entry">+</button>`;
-        }
-      }
-
-      h += `<div class="logged-food-item${deleted_class}">
-        ${selecting_meal ? `<label class="meal-pick" title="Include ${esc(loggedEntryLabel(entry))} in Meal ${g_temporary_meal_edit.number}"><input type="checkbox" data-mealentry="${esc(entry.id)}" aria-label="Include ${esc(loggedEntryLabel(entry))} in Meal ${g_temporary_meal_edit.number}"${g_temporary_meal_edit.entry_ids.includes(entry.id) ? ' checked' : ''}${is_deleted ? ' disabled' : ''}></label>` : ''}
-        <div class="logged-food-main">
-          ${renderLoggedFoodMain(entry, is_today)}
-        </div>
-        ${remove_button}
-        ${restore_button}
-      </div>`;
+      let previous = document.getElementById('logged-vitamins');
+      let open = previous?.dataset.date == g_view_date && previous.open ? ' open' : '';
+      h += `<details id="logged-vitamins" class="logged-recipe-ingredients" data-date="${esc(g_view_date)}"${open}>
+        <summary><span class="logged-food-name">Vitamins</span></summary><div class="logged-foods-list">`;
+      for (let entry of taken_vitamins) h += renderLoggedFoodRow(entry, is_today, selecting_meal);
+      h += '</div></details>';
     }
+    for (let entry of foods) h += renderLoggedFoodRow(entry, is_today, selecting_meal);
 
     h += `</div>`;
   }
@@ -15042,6 +15154,12 @@ function retryMissingAppResources()
 function refreshTodayCalorieWeight()
 {
   if (document.visibilityState != 'visible') return;
+  if (!g_load_in_flight && !isTextInputFocused() && seedDailyVitamins())
+  {
+    let list = document.querySelector('.logged-foods');
+    if (list && g_view_date == todayISO()) list.outerHTML = renderLoggedFoodList();
+    save();
+  }
   if (g_active_tab == 'mass') refreshBluetoothWeighIns();
   if (g_view_date != todayISO()) return;
   if (bodyCompEstimateForDate(g_view_date))

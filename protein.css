@@ -375,10 +375,11 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .logged-food-item{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .logged-food-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px;overflow-x:auto}
 .logged-food-main > *{min-width:max-content}
-.logged-food-main > .logged-recipe-ingredients{min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.logged-recipe-ingredients{min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
 .logged-recipe-ingredients summary{cursor:pointer;padding:4px 0}
 .logged-recipe-ingredients ul{margin:4px 0;padding-left:18px}
 .logged-recipe-ingredients li{margin:4px 0}
+#logged-vitamins > .logged-foods-list{padding-inline-start:1em}
 .logged-food-item.deleted .logged-food-main{opacity:.46}
 .logged-food-item.deleted .logged-food-name,
 .logged-food-item.deleted .logged-food-note-input,
