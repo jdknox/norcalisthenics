@@ -25,6 +25,23 @@ def readContext():
     return {'context': context, 'expires_at': os.path.getmtime(cs10e_probe.context_path) + cs10e_probe.CONTEXT_SECONDS}
 
 
+# The CK10G's Battery Level always reads 100%, even seconds before it shows "Lo" and powers off,
+# and no frame bit changes either. The dashboard estimates the charge from the time since the
+# charger was unplugged instead. Measured runtime on 2026-12-18, kept on by keep-alive: unplugged
+# 10:58:26, "Lo" and off 13:25:40.
+BATTERY_RUNTIME_SECONDS = 8834
+battery_path = os.path.expanduser('~/.local/state/norcalisthenics-arboleaf/battery.json')
+
+
+def readBattery():
+    unplugged_at = None
+    if os.access(battery_path, os.F_OK):
+        handle = open(battery_path)
+        unplugged_at = json.load(handle)['unplugged_at']
+        handle.close()
+    return {'unplugged_at': unplugged_at, 'runtime_seconds': BATTERY_RUNTIME_SECONDS}
+
+
 WATER_SEND_SECONDS = 5
 water_status = {'send_error': ''}
 water_sessions_cache = {'key': None, 'sessions': []}
@@ -145,6 +162,7 @@ def readState():
     state['keep_alive'] = settings['keep_alive']
     state['cs10e'] = readContext()
     state['water'] = readWater(state['history'])
+    state['battery'] = readBattery()
     return state
 
 
@@ -261,6 +279,10 @@ def postRequest(handler):
         return postTimeout(handler)
     if handler.path == '/api/context':
         return postContext(handler)
+    if handler.path == '/api/unplugged':
+        # The charger was just unplugged: the battery estimate starts again from 100%.
+        arboreader.writeJson(battery_path, {'unplugged_at': time.time()})
+        return sendJson(handler, 202, readBattery())
     if handler.path in ('/api/water', '/api/desk-water'):
         return postWater(handler)
     actions = {'/api/connect': True, '/api/disconnect': False}

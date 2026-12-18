@@ -17,6 +17,8 @@
         .connection::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #738078; }
         .connection.connected::before { background: #c9f785; box-shadow: 0 0 12px #c9f744; }
         .controls { display: flex; align-items: center; gap: 14px; height: 34px; margin-top: 24px; }
+        .battery-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; color: #abb9b1; font-size: 13px; font-variant-numeric: tabular-nums; }
+        .battery-row.empty { color: #ff9b7a; }
         .connection-button { min-width: 104px; padding: 7px 14px; border: 1px solid #3a4a42; border-radius: 6px; background: #19221e; color: #eef3ef; font: inherit; font-size: 13px; cursor: pointer; }
         .connection-button:hover { border-color: #c9f785; }
         .connection-button:disabled { opacity: .45; cursor: default; }
@@ -110,6 +112,10 @@
             </label>
             <label class="debug-switch"><input id="debug" type="checkbox">Debug</label>
             <span id="control-message" class="control-message"></span>
+        </div>
+        <div class="battery-row">
+            <span id="battery-text"></span>
+            <button type="button" id="unplugged" class="context-button">Charger unplugged</button>
         </div>
     </div>
     <h2>DESK WATER</h2>
@@ -536,8 +542,75 @@ function renderLive(live_values, current)
     document.getElementById('live').className = current ? 'live' : 'live stale';
 }
 
+// Estimated charge: 100% when the charger was unplugged, falling linearly to BATTERY_EMPTY_PERCENT
+// at the measured runtime, so it reaches 0% a few minutes before the scale shows "Lo" and powers off.
+const BATTERY_EMPTY_PERCENT = -5;
+
+function batteryEstimate(battery)
+{
+    let elapsed = Date.now()/1000 - battery.unplugged_at;
+    return 100 + (BATTERY_EMPTY_PERCENT - 100)*elapsed/battery.runtime_seconds;
+}
+
+function formatHoursMinutes(seconds)
+{
+    let minutes = Math.floor(seconds/60);
+    return Math.floor(minutes/60) + ' h ' + String(minutes % 60).padStart(2, '0') + ' min';
+}
+
+function renderBattery(battery)
+{
+    let row = document.querySelector('.battery-row');
+    let text = 'Battery: press the button when you unplug the charger.';
+    let empty = false;
+    if (battery.unplugged_at != null)
+    {
+        let percent = batteryEstimate(battery);
+        let since = formatClock(battery.unplugged_at).slice(0, 5);
+        if (localDateText(new Date(battery.unplugged_at*1000)) != localDateText(new Date()))
+        {
+            since = localDateText(new Date(battery.unplugged_at*1000)) + ' ' + since;
+        }
+        text = 'On battery ' + formatHoursMinutes(Date.now()/1000 - battery.unplugged_at) + ' (unplugged ' + since + ') · about ' +
+            Math.max(0, Math.round(percent)) + '%';
+        empty = percent <= 0;
+        if (empty)
+        {
+            text += ' · charge now';
+        }
+    }
+    document.getElementById('battery-text').textContent = text;
+    row.className = empty ? 'battery-row empty' : 'battery-row';
+}
+
+function sendUnplugged()
+{
+    if (!window.confirm('Charger unplugged now? This restarts the battery estimate at 100%.'))
+    {
+        return;
+    }
+    let request = new XMLHttpRequest();
+    request.open('POST', '/api/unplugged');
+    request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+    request.timeout = 3000;
+    request.onload = function ()
+    {
+        if (request.status != 202)
+        {
+            document.getElementById('battery-text').textContent = 'Request failed: ' + request.status + ' ' + request.responseText;
+        }
+    };
+    request.onerror = function ()
+    {
+        document.getElementById('battery-text').textContent = 'Request failed: Pi unreachable';
+    };
+    request.ontimeout = request.onerror;
+    request.send();
+}
+
 function renderStatus(state)
 {
+    renderBattery(state.battery);
     let current = state.live && state.connected;
     let label = 'Scale off';
     if (!state.live)
@@ -552,10 +625,10 @@ function renderStatus(state)
     {
         label = 'Connected';
     }
-    // The scale reports its battery only while connected; the last reading stays until the next one.
-    if (state.connected && state.battery_percent != null)
+    // The scale's own battery reading is stuck at 100%; this is the estimate from the unplug time.
+    if (state.battery.unplugged_at != null)
     {
-        label += ' · battery ' + state.battery_percent + '%';
+        label += ' · battery ~' + Math.max(0, Math.round(batteryEstimate(state.battery))) + '%';
     }
     // Under 90% the logger stops keeping the scale on; its own auto-off countdown then runs out.
     if (state.connected && state.keep_alive && state.keep_alive_paused)
@@ -1001,6 +1074,7 @@ function sendWater(action)
     request.send(JSON.stringify({action: action}));
 }
 
+document.getElementById('unplugged').addEventListener('click', sendUnplugged);
 document.getElementById('water-start').addEventListener('click', function () { sendWater('start'); });
 document.getElementById('water-end').addEventListener('click', function () { sendWater('end'); });
 document.getElementById('day-prev').addEventListener('click', function ()
