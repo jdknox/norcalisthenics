@@ -94,6 +94,10 @@ def checkLoggingDay(browser, session, connection, directory, evaluate, waitFor):
     rows = [row for row in exportRows(connection, '/api/protein-water-mass.csv') if row['date'] == '2026-12-07']
     assert [row['timestamp'][:16] for row in rows] == ['2026-12-07T23:55', '2026-12-08T00:20', '2026-12-08T01:42']
     assert evaluate(browser, session, '''(() => {
+      g_admin_mode = false;
+      render();
+      document.querySelector('[data-a="logging-day-reopen"]').click();
+      if (!g_admin_mode || !loggingDays().at(-1).closed_at) return false;
       document.querySelector('[data-a="logging-day-reopen"]').click();
       setLoggingTestTime('2026-12-08T02:05:00');
       addMassWater(50);
@@ -145,10 +149,27 @@ def main(chrome):
     evaluate(browser, session, '''g_view_date = '2026-12-04';
       document.querySelector('[data-tab="mass"]').click();''')
     waitFor(browser, session, 'document.querySelectorAll("#mass-event-log .scale-log-row").length == 3 && !g_load_in_flight && !g_sync_in_flight')
-    assert evaluate(browser, session, '''(() => {
+    assert evaluate(browser, session, '''(function checkPastDayContext()
+    {
       let row = document.querySelector('.scale-log-row');
       let id = row.dataset.reading;
+      let selector = '.scale-log-row[data-reading="' + id + '"]';
+      row.scrollIntoView({block:'center', behavior:'instant'});
+      let top = row.getBoundingClientRect().top;
       row.querySelector('[data-a="scale-context-open"]').click();
+      let context = document.querySelector('[data-scale-context]');
+      if (!g_admin_mode || !context || scaleRecordsForDate(g_view_date)['context:' + id]) return false;
+      if (Math.abs(document.querySelector(selector).getBoundingClientRect().top - top) > 1) throw Error('enabling Admin moved the reading');
+      document.querySelector('.admin-banner [data-a="admin-toggle"]').click();
+      if (Math.abs(document.querySelector(selector).getBoundingClientRect().top - top) > 1) throw Error('exiting Admin moved the reading');
+      context = document.querySelector('[data-scale-context]');
+      context.value = 'night_reference';
+      context.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('[data-a="scale-context-save"]').click();
+      if (!g_admin_mode || document.querySelector('[data-scale-context]').value != 'night_reference' ||
+          scaleRecordsForDate(g_view_date)['context:' + id]) return false;
+      document.querySelector('[data-a="mass-event-cancel"]').click();
+      document.querySelector(selector + ' [data-a="scale-context-open"]').click();
       document.querySelector('.scale-log-editor [data-a="scale-reading-include"]').click();
       let ignored = document.querySelector('#scale-ignored-readings [data-a="scale-reading-include"][data-reading="' + id + '"]');
       if (!ignored || document.querySelector('.scale-log-row[data-reading="' + id + '"]')) return false;
@@ -180,7 +201,7 @@ def main(chrome):
       link.selectedIndex = 1;
       link.dispatchEvent(new Event('change', {bubbles:true}));
       document.querySelector('[data-scale-edit="clothing"]').click();
-      document.querySelector('[data-a="scale-reading-save"]').click();
+      document.querySelector('[data-a="mass-event-save"]').click();
       document.querySelectorAll('#mass-event-log .scale-log-row').length == 3 &&
       document.querySelector('.scale-log-row[data-reading="checkpoint:linked-checkpoint"]').textContent.includes('530 Ω');''')
     assert evaluate(browser, session, '''document.querySelector('[data-a="evacuation-open"]').click();

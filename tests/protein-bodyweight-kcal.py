@@ -341,7 +341,11 @@ def main(chrome):
       getComputedStyle(document.querySelector('.watch-steps-missing')).display == 'inline';''')
     assert evaluate(browser, session, '''g_view_date = '2026-10-04';
       render();
-      document.querySelector('[data-a="admin-toggle"]').click();
+      let old_steps = document.querySelector('[data-dailyactivity="steps"]');
+      old_steps.value = '5000';
+      old_steps.dispatchEvent(new Event('input', {bubbles:true}));
+      if (!g_admin_mode || loggedDailyActivityValue(dailyActivityForDate(g_view_date), 'steps') != 124)
+        throw Error('historical steps changed before the Admin alert');
       let relink = document.querySelector('[data-a="watch-steps-relink"]');
       if (relink.hidden || relink.disabled) throw Error('missing re-link button');
       relink.click();

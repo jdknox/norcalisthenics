@@ -1077,6 +1077,53 @@ function viewDateIsEditable()
   return g_admin_mode || g_view_date == todayISO();
 }
 
+function enterPastHydrationAdmin(date = g_view_date)
+{
+  if (g_active_tab != 'mass' || g_admin_mode || !date || date >= todayISO()) return false;
+  g_admin_mode = true;
+  return true;
+}
+
+function preparePastHydrationAction(action)
+{
+  if (g_active_tab != 'mass' || g_admin_mode) return false;
+  switch (action)
+  {
+    case 'evacuation-open':
+    case 'mass-entry-open':
+    case 'mass-event-edit':
+    case 'scale-reading-edit':
+    case 'scale-context-open':
+    case 'scale-reference-options':
+    case 'drink-scan-open':
+      enterPastHydrationAdmin();
+      return false;
+
+    case 'mass-water-add':
+    case 'mass-water-slider-log':
+    case 'watch-steps-relink':
+    case 'evacuation-save':
+    case 'evacuation-remove':
+    case 'mass-entry-save':
+    case 'mass-event-save':
+    case 'mass-event-delete':
+    case 'mass-event-restore':
+    case 'scale-context-save':
+    case 'scale-reading-save':
+    case 'scale-reading-include':
+    case 'scale-reference-set':
+    case 'scale-group-create':
+    case 'scale-group-split':
+    case 'scale-group-join':
+    case 'mass-import-merge':
+    case 'mass-import-replace':
+      if (!enterPastHydrationAdmin()) return false;
+      render();
+      return true;
+  }
+  return false;
+}
+
 function logEntryDeleteCount(entry)
 {
   if (!entry || entry.delete_count == null) return 0;
@@ -1932,9 +1979,9 @@ function trainingText(minutes, area)
   return text + ' · ' + TRAINING_AREAS[area].toLowerCase();
 }
 
-function renderTrainingAreaSelect(area, disabled)
+function renderTrainingAreaSelect(area)
 {
-  let h = `<select data-dailyactivity="training_area"${disabled}>`;
+  let h = '<select data-dailyactivity="training_area">';
   h += `<option value=""${area ? '' : ' selected'}>Unspecified</option>`;
   for (let key in TRAINING_AREAS)
   {
@@ -9171,26 +9218,25 @@ function renderLoadoutSection()
 function renderMassQuickActions()
 {
   let h = '';
-  let disabled = !viewDateIsEditable() ? ' disabled' : '';
 
   h += `<div class="mass-actions">
-    <button class="mass-primary-action" data-a="mass-water-add" data-ml="${g_default_water_ml}"${disabled}>+${g_default_water_ml} mL</button>
-    <button class="mass-action" data-a="mass-entry-open" data-type="food_mass"${disabled}>Mass delta</button>
-    <button class="mass-action" data-a="mass-entry-open" data-type="checkpoint_weight"${disabled}>Checkpoint</button>
+    <button class="mass-primary-action" data-a="mass-water-add" data-ml="${g_default_water_ml}">+${g_default_water_ml} mL</button>
+    <button class="mass-action" data-a="mass-entry-open" data-type="food_mass">Mass delta</button>
+    <button class="mass-action" data-a="mass-entry-open" data-type="checkpoint_weight">Checkpoint</button>
   </div>`;
 
   h += `<div class="mass-water-slider">
-    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open" data-log-mode="drink"${disabled}>Scan drink</button>
+    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open" data-log-mode="drink">Scan drink</button>
     <input id="mass-water-slider" type="range" aria-label="Water amount"
       min="${g_water_slider_min_ml}" max="${g_water_slider_max_ml}"
       step="${g_water_slider_step_ml}" value="${g_water_slider_ml}"
-      data-masswater="slider"${disabled}>
+      data-masswater="slider">
     <span class="unitinput mass-water-input">
       <input id="mass-water-input" type="text" inputmode="numeric"
-        data-masswater="text" value="${esc(g_water_slider_raw)}"${disabled}>
+        data-masswater="text" value="${esc(g_water_slider_raw)}">
       <span class="unitghost">mL</span>
     </span>
-    <button class="smallbtn mass-slider-log" data-a="mass-water-slider-log"${disabled}>log</button>
+    <button class="smallbtn mass-slider-log" data-a="mass-water-slider-log">log</button>
   </div>`;
 
   return h;
@@ -9203,7 +9249,6 @@ function renderDailyActivityControls()
   let watch_steps = g_watch_steps?.[g_view_date] ?? '';
   let watch_status = watchStepsStatus(g_view_date, stepsForDate(g_view_date, activity));
   let relink_hidden = watch_status && manual_steps != null ? '' : ' hidden';
-  let disabled = !viewDateIsEditable() ? ' disabled' : '';
   let h = '';
 
   h += `<div class="mass-activity-panel">
@@ -9215,25 +9260,25 @@ function renderDailyActivityControls()
           <span class="watch-steps-count" title="Watch steps">${esc(watch_steps)}</span>
           <span class="watch-steps-missing">No watch data</span>
         </label>
-        <button type="button" class="smallbtn watch-steps-relink" data-a="watch-steps-relink" aria-label="Follow watch steps" title="Follow watch steps"${relink_hidden}${disabled}>↻</button>
+        <button type="button" class="smallbtn watch-steps-relink" data-a="watch-steps-relink" aria-label="Follow watch steps" title="Follow watch steps"${relink_hidden}>↻</button>
       </div>
-      <input id="mass-steps-input" type="text" inputmode="numeric" data-dailyactivity="steps" title="Watch steps are used when blank" placeholder="${esc(watch_steps)}" value="${esc(manual_steps ?? '')}"${disabled}>
+      <input id="mass-steps-input" type="text" inputmode="numeric" data-dailyactivity="steps" title="Watch steps are used when blank" placeholder="${esc(watch_steps)}" value="${esc(manual_steps ?? '')}">
     </div>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">e-bike min</span>
-      <input type="text" inputmode="numeric" data-dailyactivity="ebike_minutes" value="${esc(loggedDailyActivityValue(activity, 'ebike_minutes') ?? '')}"${disabled}>
+      <input type="text" inputmode="numeric" data-dailyactivity="ebike_minutes" value="${esc(loggedDailyActivityValue(activity, 'ebike_minutes') ?? '')}">
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">e-bike km</span>
-      <input type="text" inputmode="decimal" data-dailyactivity="ebike_km" value="${activity.ebike_km ? esc(fmt2(activity.ebike_km)) : ''}"${disabled}>
+      <input type="text" inputmode="decimal" data-dailyactivity="ebike_km" value="${activity.ebike_km ? esc(fmt2(activity.ebike_km)) : ''}">
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">training min</span>
-      <input type="text" inputmode="decimal" data-dailyactivity="training_minutes" value="${activity.training_minutes == null ? '' : esc(activity.training_minutes)}"${disabled}>
+      <input type="text" inputmode="decimal" data-dailyactivity="training_minutes" value="${activity.training_minutes == null ? '' : esc(activity.training_minutes)}">
     </label>
     <label class="unitinput mass-activity-input">
       <span class="mass-slider-label">training area</span>
-      ${renderTrainingAreaSelect(activity.training_area, disabled)}
+      ${renderTrainingAreaSelect(activity.training_area)}
     </label>
   </div>`;
 
@@ -9460,11 +9505,11 @@ function renderMassEventRow(event, info)
   let detail = '';
   let extra = massOutText(info);
   let edit = !is_deleted && g_mass_edit_id == event.id ? renderMassEventEditRow(event) : '';
-  let disabled = !viewDateIsEditable() || is_deleted ? ' disabled' : '';
+  let disabled = is_deleted ? ' disabled' : '';
   let deleted_class = is_deleted ? ' deleted' : '';
   let restore_button = '';
 
-  if (is_deleted && viewDateIsEditable() && !event.food_water)
+  if (is_deleted && !event.food_water)
   {
     let restore_label = isMassCheckpoint(event) ? 'Restore checkpoint' : 'Restore mass event';
     restore_button = `<button class="logged-food-remove" data-a="mass-event-restore" data-event="${esc(event.id)}" title="${restore_label}" aria-label="${restore_label}">+</button>`;
@@ -9512,7 +9557,7 @@ function renderMassEventRow(event, info)
     </div>
     <div class="mass-event-actions">
       ${restore_button}
-      <button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="${event.food_water ? 'Managed through the food log' : is_deleted ? 'hide deleted mass event' : 'delete mass event'}"${!viewDateIsEditable() || event.food_water ? ' disabled' : ''}>−</button>
+      <button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="${event.food_water ? 'Managed through the food log' : is_deleted ? 'hide deleted mass event' : 'delete mass event'}"${event.food_water ? ' disabled' : ''}>−</button>
     </div>
   </div>`;
 }
@@ -10067,6 +10112,11 @@ function reopenLoggingDay()
 {
   let day = loggingDays().at(-1);
   if (!day?.closed_at) return;
+  if (enterPastHydrationAdmin(day.date))
+  {
+    render();
+    return;
+  }
   let {date, ...value} = day;
   appendScaleRecord(date, 'logging_day', {...value, closed_at:''});
   g_view_date = date;
@@ -10983,6 +11033,30 @@ function cs10eImpedanceRatio(ohms)
   return cs10eWholeBodyOhms(ohms, 100)/cs10eWholeBodyOhms(ohms, 20);
 }
 
+function cs10eReferenceOhms(reference, records)
+{
+  if (reference.ohms) return reference.ohms;
+
+  // A reference can be saved before its step-ons gain impedance data.
+  let measured = [];
+  for (let saved of reference.readings || [reference])
+  {
+    let reading = saved;
+    if (!cs10eHasCompleteOhms(reading.ohms))
+    {
+      for (let live of g_bluetooth_weigh_ins || [])
+      {
+        if (live.id != saved.id) continue;
+        reading = live;
+        break;
+      }
+    }
+    if (scaleReadingIncluded(reading, records) && cs10eHasCompleteOhms(reading.ohms))
+      measured[measured.length] = reading;
+  }
+  return meanCs10eOhms(measured);
+}
+
 // Keep up to seven of the earliest valid morning references in calendar order.
 function cs10eFixedBaseline()
 {
@@ -10995,8 +11069,10 @@ function cs10eFixedBaseline()
     let records = storedScaleRecordsForDate(date);
     let reference = records.impedance_reference;
     let timestamp = loggingTimestampValue(reference?.timestamp);
-    if (!timestamp || timestamp[11] + timestamp[12] >= '12' || !cs10eHasCompleteOhms(reference.ohms)) continue;
+    if (!timestamp || timestamp[11] + timestamp[12] >= '12') continue;
     if (scaleReadingLabels(reference, records).context == 'night_reference') continue;
+    let ohms = cs10eReferenceOhms(reference, records);
+    if (!cs10eHasCompleteOhms(ohms)) continue;
 
     let slot = count < CS10E_BASELINE_COUNT ? count : count - 1;
     while (slot > 0 && references[slot - 1].date > date)
@@ -11007,7 +11083,7 @@ function cs10eFixedBaseline()
     references[slot] =
     {
       date,
-      ohms:reference.ohms
+      ohms
     };
   }
 
@@ -11242,7 +11318,7 @@ function renderScaleLogRow(event, reading, records, pick, roles, info, regroup_i
   h += '</div>';
   if (reading.source == 'checkpoint')
   {
-    h += `<div class="mass-event-actions"><button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="delete mass event"${viewDateIsEditable() ? '' : ' disabled'}>−</button></div>`;
+    h += `<div class="mass-event-actions"><button class="logged-food-remove" data-a="mass-event-delete" data-event="${esc(event.id)}" title="delete mass event">−</button></div>`;
   }
   if (g_mass_edit_id == event.id)
   {
@@ -11799,6 +11875,12 @@ function undoDeskWaterSip(sip_id)
 {
   let event = findMassEventById('water-intake:Desk water:' + sip_id);
   if (!event || massEventIsDeleted(event)) return;
+  let date = loggingDateForTimestamp(event.timestamp, loggingDays());
+  if (enterPastHydrationAdmin(date))
+  {
+    render();
+    return;
+  }
   if (!window.confirm('Undo this ' + fmt1(event.water_volume_ml) + ' mL desk-water entry?')) return;
   markMassEventDeleted(event);
   render();
@@ -11947,6 +12029,12 @@ function updateDeskWaterControls()
 
 function render(preserve_pantry_position = false)
 {
+  // Keep the tab content in place when Admin controls above it appear or disappear.
+  let anchor = null;
+  if (window.scrollY && document.body.classList.contains('admin-mode') != g_admin_mode)
+    anchor = document.getElementById('tab-top');
+  let anchor_top = anchor ? anchor.getBoundingClientRect().top : 0;
+
   if (g_barcode_scan_stream || g_barcode_scan_pending) setBarcodeScanStatus('Camera stopped.');
   stopBarcodeScan();
   if (!g_admin_mode && g_nfc_scan?.mode == 'test') stopNfcScan('NFC scan stopped.');
@@ -12006,6 +12094,11 @@ function render(preserve_pantry_position = false)
   {
     let new_top = document.querySelector('.pantrytable').getBoundingClientRect().top;
     window.scrollBy({top:new_top - pantry_top, behavior:'instant'});
+  }
+  else if (anchor)
+  {
+    let new_top = document.getElementById('tab-top').getBoundingClientRect().top;
+    window.scrollBy({top:new_top - anchor_top, behavior:'instant'});
   }
 }
 
@@ -13599,6 +13692,11 @@ document.addEventListener('input', function(ev)
 
   if (target.dataset && target.dataset.dailyactivity)
   {
+    if (enterPastHydrationAdmin())
+    {
+      render();
+      return;
+    }
     setDailyActivityField(g_view_date, target.dataset.dailyactivity, target.value);
     return;
   }
@@ -13845,6 +13943,11 @@ document.addEventListener('change', function(ev)
 
   if (target.hasAttribute('data-scale-group-pick'))
   {
+    if (enterPastHydrationAdmin())
+    {
+      render();
+      return;
+    }
     let panel = target.closest('#scale-group-selection');
     let scale = massScaleForDate(g_view_date);
     let error = manualScaleGroupError(selectedManualScaleGroup(panel, scale), scale.records);
@@ -13981,6 +14084,7 @@ document.addEventListener('click', function(ev)
 
   if (!target) return;
   action = target.dataset.a;
+  if (preparePastHydrationAction(action)) return;
 
   switch (action)
   {

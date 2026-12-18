@@ -92,9 +92,14 @@ def main(chrome):
         document.querySelector('[data-a="scale-reference-options"][data-reference="' + key + '"]').click();
         document.querySelector('[data-a="scale-reference-set"][data-reference="' + key + '"]:not([data-reading])').click();
       };
-      let button = document.querySelector('.scale-group-row [data-a="scale-reference-set"]');
+      let selector = '.scale-group-row [data-a="scale-reference-set"]';
+      let button = document.querySelector(selector);
       if (button.textContent != 'Set impedance reference') throw Error('CS10E mean offers ' + button.textContent);
       button.click();
+      if (!g_admin_mode || scaleRecordsForDate(g_view_date).impedance_reference ||
+          !document.querySelector('.admin-banner').textContent.includes('editing 2026-12-06'))
+        throw Error('historical reference must wait for Admin mode');
+      document.querySelector(selector).click();
       document.querySelector('[data-a="scale-reference-set"][data-reference="reference"]').click();
       let records = scaleRecordsForDate(g_view_date);
       let markers = Array.from(document.querySelectorAll('.scale-reference-marker'), marker => marker.textContent).sort();
@@ -207,7 +212,13 @@ def main(chrome):
       {
         let date = shiftDateISO(g_view_date, -offset);
         let ohms = {...reference.ohms, LH100:reference.ohms.LH100*1.01, LF100:reference.ohms.LF100*0.99, T20:reference.ohms.T20 + offset - 35};
-        appendScaleRecord(date, 'impedance_reference', {...reference, id:'mean:reference-' + offset, date, timestamp:date + 'T07:00', ohms});
+        let saved = {...reference, id:'mean:reference-' + offset, date, timestamp:date + 'T07:00', ohms};
+        if (offset == 41)
+        {
+          saved.ohms = null;
+          saved.readings = [{...reference.readings[0], ohms}];
+        }
+        appendScaleRecord(date, 'impedance_reference', saved);
       }
       let date = shiftDateISO(g_view_date, -42);
       appendScaleRecord(date, 'impedance_reference', {...reference, date, timestamp:date + 'T13:00'});
@@ -220,6 +231,7 @@ def main(chrome):
     title, detail, segments = evaluate(browser, session, read_row.replace('ROW', "'.scale-group-row'"))
     assert title.startswith('Arms +0.5% · Legs −0.5% · ≈'), title
     assert 'Impedance ratio Δ +0.004' in detail, detail
+    assert evaluate(browser, session, 'cs10eFixedBaseline().count') == 7
     assert [row.split('|')[3] for row in segments[1:]] == ['+1.0%', '0.0%', '–', '−1.0%', '0.0%'], segments
     assert evaluate(browser, session, '''(() => {
       let baseline = cs10eFixedBaseline();
