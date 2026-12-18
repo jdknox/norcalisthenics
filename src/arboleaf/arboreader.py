@@ -109,8 +109,10 @@ RETRY_SECONDS = 1
 #   if b[11] & 0x40: value = value/10
 #
 # Other messages:
-#   15 04 01 1A      tare button pressed (type 0x15, event 01)
+#   15 04 01 1A      tare button pressed (type 0x15, event 01); not a charger signal
 #   20 04 01 25      unknown, arrives about every 2 s while connected
+# Battery: the Battery Level read always answers 100%, even seconds before the scale shows "Lo" and
+# powers off (2026-12-18), and no frame bit changed; no charger plug/unplug message found yet.
 #
 # Commands (written to handle 0x0015):
 #   19 05 HH LL CK   set auto-off timeout, HHLL = half-seconds big-endian
@@ -235,24 +237,31 @@ def waitConnected(fd, state):
     return value.value
 
 
-# Every PDU sent or received since the logger started, one row per distinct message, most recently
-# seen first, with how often it came; the dashboard's debug panel lists them.
-MESSAGES_LENGTH = 40
+# Every PDU sent or received since the logger started, newest first, for the dashboard's debug
+# panel: received weight frames, other received messages and sent messages in separate lists, each
+# in order of arrival. A PDU identical to the one just before it in its list adds to that row's
+# count instead of a new row.
+MESSAGES_LENGTH = 60
 messages = []
+frames = []
+sent = []
 
 
 def recordMessage(direction, pdu):
     text = direction + ' ' + pdu.hex(' ')
     now = time.time()
-    for index in range(len(messages)):
-        if messages[index]['text'] == text:
-            message = messages.pop(index)
-            message['count'] += 1
-            message['last'] = now
-            messages.insert(0, message)
-            return
-    messages.insert(0, {'text': text, 'count': 1, 'first': now, 'last': now})
-    del messages[MESSAGES_LENGTH:]
+    is_frame = direction == 'rx' and len(pdu) > 3 and pdu[0] == ATT_NOTIFY and pdu[1] | (pdu[2] << 8) == NOTIFY_HANDLE and pdu[3] == 0x10
+    rows = messages
+    if direction == 'tx':
+        rows = sent
+    elif is_frame:
+        rows = frames
+    if rows and rows[0]['text'] == text:
+        rows[0]['count'] += 1
+        rows[0]['last'] = now
+        return
+    rows.insert(0, {'text': text, 'count': 1, 'first': now, 'last': now})
+    del rows[MESSAGES_LENGTH:]
 
 
 def readPdu(fd, state):
@@ -457,7 +466,7 @@ def stopOnSignal(number, frame):
 def main():
     state = {'connected': False, 'held': False, 'grams': None, 'grams_sd': None, 'hold_start': None, 'sample_time': None,
              'battery_percent': None, 'battery_time': None, 'timeout_sent_at': None, 'keep_alive_paused': False,
-             'error': '', 'history': [], 'live_values': [], 'messages': messages}
+             'error': '', 'history': [], 'live_values': [], 'messages': messages, 'frames': frames, 'sent': sent}
     # A cup lifted before a power-off or restart is still tracked when it comes back.
     sip_tracker = water.newTracker()
     # systemd stops the logger with SIGTERM; save the hold in progress so today's list keeps it.

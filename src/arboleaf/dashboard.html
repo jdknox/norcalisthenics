@@ -46,6 +46,7 @@
         .live li .value { text-align: right; }
         .live li.unstable { color: #6f7d76; }
         .live li:first-child { color: #eef3ef; }
+        .messages { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
         .messages ol { list-style: none; margin: 0; padding: 0; font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', monospace; font-size: 12px; color: #9aaba0; }
         .messages li { display: grid; grid-template-columns: 8ch 1fr; gap: 8px; padding: 2px 0; line-height: 16px; overflow-wrap: anywhere; }
         .messages .count { color: #c9f785; }
@@ -134,8 +135,18 @@
     </div>
     <table><tbody id="water-sessions"></tbody></table>
     <section id="messages-section" class="messages" hidden>
-        <h2>BLUETOOTH MESSAGES · NEWEST FIRST</h2>
-        <ol id="messages"></ol>
+        <div>
+            <h2>RECEIVED</h2>
+            <ol id="messages"></ol>
+        </div>
+        <div>
+            <h2>WEIGHT FRAMES</h2>
+            <ol id="frames"></ol>
+        </div>
+        <div>
+            <h2>SENT</h2>
+            <ol id="sent"></ol>
+        </div>
     </section>
     <section id="live" class="live stale" hidden>
         <h2>LIVE FRAMES</h2>
@@ -684,7 +695,7 @@ function renderStatus(state)
     renderContext(state.cs10e);
     renderWater(state.water);
     renderLive(state.live_values, current);
-    renderMessages(state.messages || []);
+    renderMessages(state);
     renderFlags(state.live_values);
     renderHistory(state.history, state.water);
 }
@@ -1000,19 +1011,20 @@ function applyDebug(enabled)
     document.getElementById('messages-section').hidden = !enabled;
 }
 
-// Every distinct PDU the logger sent (tx) or received (rx), with the time last seen and how many
-// times it came when more than once. Rebuilt only when something changed.
-let messages_key = '';
+// The PDUs the logger received (rx) and sent (tx), newest first in order of arrival: received
+// messages, weight frames and sent messages each in their own column. A row repeated back to back
+// shows its count, and the time is when it last came. Each list is rebuilt only when it changed.
+let messages_keys = {};
 
-function renderMessages(messages)
+function renderMessageList(id, messages)
 {
-    let key = messages.length > 0 ? messages[0].text + ':' + messages[0].count : '';
-    if (key == messages_key || document.getElementById('messages-section').hidden)
+    let key = messages.length > 0 ? messages.length + ':' + messages[0].text + ':' + messages[0].count : '';
+    if (key == messages_keys[id])
     {
         return;
     }
-    messages_key = key;
-    let list = document.getElementById('messages');
+    messages_keys[id] = key;
+    let list = document.getElementById(id);
     list.textContent = '';
     for (let index = 0; index < messages.length; index += 1)
     {
@@ -1021,7 +1033,8 @@ function renderMessages(messages)
         let time_text = document.createElement('span');
         let body = document.createElement('span');
         time_text.textContent = formatClock(message.last);
-        body.textContent = message.text;
+        // The column already says rx or tx.
+        body.textContent = message.text.slice(3);
         if (message.count > 1)
         {
             let count = document.createElement('span');
@@ -1033,6 +1046,17 @@ function renderMessages(messages)
         item.appendChild(body);
         list.appendChild(item);
     }
+}
+
+function renderMessages(state)
+{
+    if (document.getElementById('messages-section').hidden)
+    {
+        return;
+    }
+    renderMessageList('messages', state.messages || []);
+    renderMessageList('frames', state.frames || []);
+    renderMessageList('sent', state.sent || []);
 }
 
 function setupDebugSwitch()
