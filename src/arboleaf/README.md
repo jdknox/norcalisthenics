@@ -84,6 +84,9 @@ with a warning.
 readings and voids. The container list is rebuilt from it. Tags already used
 for desk water are left to desk water.
 
+The dashboard's KITCHEN tab lists every container under INVENTORY with its latest weight. Expand one to see its full history: each reading with its change, net weight, voided readings struck through, and the pairing. `GET /api/containers` serves it; item names come from the protein site on :8010 (`ARBOLEAF_ITEMS_URL`), falling back to the item key.
+
+
 ## Debug tools
 
 `pull_snoop.sh`, `trim_snoop.py` and `att_dump.py` pull and decode the phone's

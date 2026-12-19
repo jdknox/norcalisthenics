@@ -197,6 +197,8 @@ def getRequest(handler):
             text = handle.read()
             handle.close()
         return sendResponse(handler, 200, text.encode(), 'text/csv; charset=utf-8')
+    if path == '/api/containers':
+        return sendJson(handler, 200, {'containers': containers.inventory()})
     if path == '/api/cs10e':
         step_ons = cs10e_probe.readStepOns(cs10e_probe.STEP_ON_PATH, time.strftime('%Y-%m-%d'))
         # Measurements with zeros lost contact; the protein site flags them, the mean here skips them.

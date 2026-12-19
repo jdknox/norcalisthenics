@@ -129,7 +129,22 @@ def main():
 
     kinds = [row['kind'] for row in containers.readLedger()]
     assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'void', 'update', 'update'], kinds
-    print('PASS: container pairing, tare-independent readings, repeat taps, voids and updates')
+
+    # The dashboard history lists every reading newest first; changes skip voided readings.
+    containers.ITEMS_URL = 'http://127.0.0.1:9/api/storage?key=protein-loadout%3Av1'
+    assert containers.itemNames() == {}
+    history = containers.containerHistory(containers.readContainers()[TAG], {})
+    readings = history['readings']
+    assert history['name'] == history['item_key'] and history['note'] == 'IKEA jar'
+    assert len(readings) == 4 and [reading['at'] for reading in readings] == sorted([reading['at'] for reading in readings], reverse=True)
+    kept = [reading for reading in readings if not reading['voided']]
+    assert len(kept) == 2 and kept[-1]['change_g'] == None
+    assert kept[0]['change_g'] == round(kept[0]['gross_g'] - kept[1]['gross_g'], 1)
+    assert all(reading['change_g'] == None for reading in readings if reading['voided'])
+    assert all(reading['net_g'] == round(reading['gross_g'] - 212.4, 1) for reading in readings)
+    named = containers.containerHistory(containers.readContainers()[TAG], {history['item_key']: 'Oats'})
+    assert named['name'] == 'Oats'
+    print('PASS: container pairing, tare-independent readings, repeat taps, voids, updates and history')
 
 
 main()

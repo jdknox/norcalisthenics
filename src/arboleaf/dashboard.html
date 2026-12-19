@@ -63,6 +63,13 @@
         tr.session-mark td { padding: 5px 0; color: #c9f785; font-size: 13px; }
         .day-nav { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: #c8d3cc; font-size: 14px; font-variant-numeric: tabular-nums; }
         .day-nav span { min-width: 10ch; text-align: center; }
+        .inventory details { border-bottom: 1px solid #222c28; }
+        .inventory summary { display: flex; gap: 12px; padding: 8px 0; color: #c8d3cc; font-size: 15px; font-variant-numeric: tabular-nums; cursor: pointer; }
+        .inventory summary .name { flex: 1; }
+        .inventory summary .when { color: #85968d; font-size: 13px; }
+        .inventory table { margin: 0 0 8px; font-size: 13px; }
+        .inventory td { padding: 4px 0; }
+        .inventory tr.voided td { color: #6f7d76; text-decoration: line-through; }
         .spread { display: inline-block; width: 6ch; text-align: right; color: #85968d; font-size: 13px; }
         .cs10e table { font-size: 13px; }
         .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
@@ -136,6 +143,9 @@
         <button type="button" id="day-next" class="context-button" aria-label="Next day" disabled>›</button>
     </div>
     <table><tbody id="water-sessions"></tbody></table>
+    <h2>INVENTORY</h2>
+    <div id="inventory-detail" class="detail"></div>
+    <div id="inventory" class="inventory"></div>
     <section id="messages-section" class="messages" hidden>
         <div>
             <h2>RECEIVED</h2>
@@ -1157,6 +1167,139 @@ document.getElementById('day-next').addEventListener('click', function ()
     showDay(localDateText(dayDate(view_date, 1)));
 });
 
+const INVENTORY_POLL_MS = 15000;
+let inventory_text = '';
+// Tags whose history is expanded, kept open across refreshes.
+let inventory_open = {};
+
+function inventoryTimeText(at)
+{
+    return at.slice(0, 10) + ' ' + at.slice(11, 16);
+}
+
+function signedGrams(grams)
+{
+    return (grams > 0 ? '+' : '') + formatGrams(grams) + ' g';
+}
+
+function addCell(row, text, class_name)
+{
+    let cell = document.createElement('td');
+    cell.textContent = text;
+    cell.className = class_name;
+    row.appendChild(cell);
+}
+
+function toggleInventory(event)
+{
+    let details = event.target;
+    if (details.open)
+    {
+        inventory_open[details.getAttribute('data-tag')] = true;
+    }
+    else
+    {
+        delete inventory_open[details.getAttribute('data-tag')];
+    }
+}
+
+// One collapsible row per container: the latest weight in the summary, every reading inside.
+function renderInventory(list)
+{
+    let box = document.getElementById('inventory');
+    box.textContent = '';
+    document.getElementById('inventory-detail').textContent = list.length == 0 ? 'No paired containers.' : '';
+    for (let index = 0; index < list.length; index += 1)
+    {
+        let container = list[index];
+        let latest = null;
+        for (let reading_index = 0; reading_index < container.readings.length; reading_index += 1)
+        {
+            if (!container.readings[reading_index].voided)
+            {
+                latest = container.readings[reading_index];
+                break;
+            }
+        }
+        let details = document.createElement('details');
+        details.setAttribute('data-tag', container.tag);
+        details.open = Boolean(inventory_open[container.tag]);
+        details.addEventListener('toggle', toggleInventory);
+        let summary = document.createElement('summary');
+        let name = document.createElement('span');
+        name.className = 'name';
+        name.textContent = container.name + (container.note ? ' (' + container.note + ')' : '');
+        let when = document.createElement('span');
+        when.className = 'when';
+        let weight = document.createElement('span');
+        if (latest == null)
+        {
+            weight.textContent = 'not weighed';
+        }
+        else
+        {
+            when.textContent = inventoryTimeText(latest.at);
+            weight.textContent = latest.net_g == null ? formatGrams(latest.gross_g) + ' g gross' : formatGrams(latest.net_g) + ' g net';
+        }
+        summary.appendChild(name);
+        summary.appendChild(when);
+        summary.appendChild(weight);
+        details.appendChild(summary);
+        let table = document.createElement('table');
+        let body = document.createElement('tbody');
+        for (let reading_index = 0; reading_index < container.readings.length; reading_index += 1)
+        {
+            let reading = container.readings[reading_index];
+            let row = document.createElement('tr');
+            row.className = reading.voided ? 'voided' : '';
+            addCell(row, inventoryTimeText(reading.at), '');
+            addCell(row, reading.change_g == null ? '' : signedGrams(reading.change_g), 'hold-length');
+            addCell(row, reading.net_g == null ? '' : formatGrams(reading.net_g) + ' g net', 'hold-length');
+            addCell(row, formatGrams(reading.gross_g) + ' g', 'grams');
+            body.appendChild(row);
+        }
+        let paired = document.createElement('tr');
+        addCell(paired, inventoryTimeText(container.paired_at), '');
+        addCell(paired, 'paired', 'hold-length');
+        addCell(paired, container.empty_g == null ? '' : 'empty ' + formatGrams(container.empty_g) + ' g', 'hold-length');
+        addCell(paired, '', 'grams');
+        body.appendChild(paired);
+        table.appendChild(body);
+        details.appendChild(table);
+        box.appendChild(details);
+    }
+}
+
+function pollInventory()
+{
+    let request = new XMLHttpRequest();
+    request.open('GET', '/api/containers');
+    request.timeout = 5000;
+    request.onload = function ()
+    {
+        if (request.status != 200)
+        {
+            document.getElementById('inventory-detail').textContent = 'Inventory failed: ' + request.status;
+            inventory_text = '';
+        }
+        else if (request.responseText != inventory_text)
+        {
+            inventory_text = request.responseText;
+            renderInventory(JSON.parse(inventory_text).containers);
+        }
+        window.setTimeout(pollInventory, INVENTORY_POLL_MS);
+    };
+    request.onerror = function ()
+    {
+        document.getElementById('inventory-detail').textContent = 'Inventory failed: Pi unreachable';
+        inventory_text = '';
+        window.setTimeout(pollInventory, INVENTORY_POLL_MS);
+    };
+    request.ontimeout = request.onerror;
+    request.onabort = request.onerror;
+    request.send();
+}
+
 // The hash keeps the chosen tab across reloads and makes each tab linkable.
 function showTab()
 {
@@ -1178,6 +1321,7 @@ renderFlags([]);
 pollStatus();
 pollHolds();
 pollCs10e();
+pollInventory();
 </script>
 </body>
 </html>

@@ -1,7 +1,10 @@
 import csv
+import json
 import os
 import re
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 import desk_water
@@ -27,6 +30,8 @@ MIN_STEP_G = 5.0
 ZERO_G = water.REZERO_G
 MAX_EMPTY_G = 20000.0
 RECENT_READINGS = 5
+# The protein site's saved state, read only for pantry item names.
+ITEMS_URL = os.environ.get('ARBOLEAF_ITEMS_URL', 'http://127.0.0.1:8010/api/storage?key=protein-loadout%3Av1')
 
 
 def readLedger():
@@ -87,6 +92,46 @@ def containerSummary(container):
 
 def containerList(containers):
     return [containerSummary(container) for container in containers.values()]
+
+
+def itemNames():
+    # Pantry item names by key; empty when the protein site doesn't answer, so keys show instead.
+    try:
+        response = urllib.request.urlopen(ITEMS_URL, timeout=2)
+        reply = json.loads(response.read())
+        response.close()
+        state = json.loads(reply['value']) if reply['value'] else {}
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError):
+        return {}
+    names = {}
+    for item in state.get('scoop_items', []):
+        names[item['key']] = item['name']
+    return names
+
+
+def containerHistory(container, names):
+    # Every reading newest first, voided ones flagged, each with its net weight when the empty
+    # weight is known and its change from the previous unvoided reading.
+    history = []
+    previous = None
+    for reading in container['readings']:
+        entry = dict(reading)
+        entry['net_g'] = round(reading['gross_g'] - container['empty_g'], 1) if container['empty_g'] != None else None
+        entry['change_g'] = None
+        if not reading['voided']:
+            if previous != None:
+                entry['change_g'] = round(reading['gross_g'] - previous['gross_g'], 1)
+            previous = reading
+        history.append(entry)
+    history.reverse()
+    return {'tag': container['tag'], 'item_key': container['item_key'],
+            'name': names.get(container['item_key'], container['item_key']), 'note': container['note'],
+            'empty_g': container['empty_g'], 'paired_at': container['paired_at'], 'readings': history}
+
+
+def inventory():
+    names = itemNames()
+    return [containerHistory(container, names) for container in readContainers().values()]
 
 
 def currentHold(state):
