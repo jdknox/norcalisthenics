@@ -72,10 +72,13 @@ panel and weighs the container. Each later tap there
 records the container's weight. A repeat tap on the same settled weight
 returns the same reading. The site's Inventory tab lists every container.
 
-A reading is the rise from the settled hold before the container to its own
-settled hold, so a re-tare, reset or power cycle doesn't change it. If the
-scale wasn't empty for 3 s before the container went on, nothing is recorded.
-If the hold before it wasn't near 0 g, the reading is kept with a warning.
+A reading compares the container's settled weight with the empty scale before
+it (any hold at least 5 g lighter, however brief), or, when the container never
+left the scale since its last reading, with that reading. Both are differences,
+so a re-tare, reset or power cycle doesn't change them. A scan before the
+weight has held for 3 s gets "settling", and the site asks again each second.
+If the scale read more than 2 g with the container off, the reading is kept
+with a warning.
 
 `container-readings.csv` (state dir) only grows. It holds pairings, updates,
 readings and voids. The container list is rebuilt from it. Tags already used

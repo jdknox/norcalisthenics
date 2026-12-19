@@ -78,12 +78,31 @@ def main():
     assert control('lookup')['mode'] == 'paired'
     assert len(find(control('tap'))['readings']) == 1
 
-    # The scale emptied too quickly to settle: the old hold is not trusted as the base.
+    # A brief lift still counts: the empty scale held only 2 s before the container went back.
     now += 60
-    scale['history'] = [hold(now - 40, now - 30, 0.0), hold(now - 28, now - 20, 300.0), hold(now - 13, now - 12, -0.3),
-                        hold(now - 6, now, 520.0)]
+    scale['history'] = [hold(now - 40, now - 30, 0.0), hold(now - 28, now - 20, 300.0), hold(now - 13, now - 11, -0.3),
+                        hold(now - 6, now, 540.2)]
     scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
-    assert control('tap')['mode'] == 'waiting'
+    reply = control('tap')
+    assert reply['mode'] == 'recorded' and reply['message'] == '', reply
+    second = find(reply)['readings'][0]
+    assert second['gross_g'] == 540.5
+
+    # Scooping with the container left on the scale continues from its last reading.
+    scale['history'].append(hold(now + 1, now + 20, 520.0))
+    now += 20
+    scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
+    reply = control('tap')
+    scooped = find(reply)['readings'][0]
+    assert reply['mode'] == 'recorded' and scooped['gross_g'] == 520.3, scooped
+    control('void', reading_id=scooped['id'])
+
+    # A tap before the weight settles asks the site to try again.
+    scale['history'].append(hold(now + 1, now + 2, 0.0))
+    scale['history'].append(hold(now + 3, now + 4, 515.0))
+    now += 4
+    scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
+    assert control('tap')['mode'] == 'settling'
     now += 60
     settleScale(0.2, 540.2)
     reply = control('tap')
@@ -93,12 +112,13 @@ def main():
 
     # Voiding keeps the row; the container shows the reading before it.
     reply = control('void', reading_id=second['id'])
-    assert [reading['id'] for reading in find(reply)['readings']] == [first['id']]
+    remaining = find(reply)['readings']
+    assert second['id'] not in [reading['id'] for reading in remaining] and remaining[0]['gross_g'] == 540.5
     status, reply = containers.applyContainerControl({'action': 'void', 'tag': TAG, 'reading_id': second['id']}, readScale)
     assert status == 400
 
     reply = control('update', empty_g=212.4)
-    assert find(reply)['readings'][0]['net_g'] == 550.0
+    assert find(reply)['readings'][0]['net_g'] == 328.1
     assert find(reply)['note'] == ''
     reply = control('update', note='IKEA jar')
     assert find(reply)['note'] == 'IKEA jar' and find(reply)['empty_g'] == 212.4
@@ -108,7 +128,7 @@ def main():
     assert control('tap', tag='04:dd:01') == {'tag': '04:dd:01', 'desk_water': True}
 
     kinds = [row['kind'] for row in containers.readLedger()]
-    assert kinds == ['pair', 'reading', 'reading', 'void', 'update', 'update'], kinds
+    assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'void', 'update', 'update'], kinds
     print('PASS: container pairing, tare-independent readings, repeat taps, voids and updates')
 
 

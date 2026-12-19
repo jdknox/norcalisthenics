@@ -140,10 +140,14 @@ def main(chrome):
     waitFor(browser, session, '!g_container_request')
     assert evaluate(browser, session, 'g_container_tap.reading_id') == first
 
-    # A new weight shows the change; voiding returns to the reading before it.
-    settleScale(0.0, 570.5)
+    # A scan before the weight settles retries by itself until the reading is recorded.
+    now = time.time()
+    scale['history'] = [{'start': now - 20, 'end': now - 15, 'mean': 0.0, 'sd': 0}, {'start': now - 1, 'end': now, 'mean': 570.5, 'sd': 0}]
+    scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
     evaluate(browser, session, 'tapTestTag("04:aa:10")')
-    waitFor(browser, session, '!g_container_request && g_container_tap.reading_id != ' + json.dumps(first))
+    waitFor(browser, session, 'g_container_tap.mode == "settling"')
+    settleScale(0.0, 570.5)
+    waitFor(browser, session, '!g_container_request && g_container_tap.mode == "recorded" && g_container_tap.reading_id != ' + json.dumps(first))
     assert evaluate(browser, session, '''document.querySelector('#container-weigh-controls .container-line').textContent.includes('570.5 g with container') &&
       document.querySelector('#container-weigh-controls .container-line').textContent.includes('-41.5 g since')''')
     evaluate(browser, session, '''document.querySelector('[data-a="container-void"]').click()''')

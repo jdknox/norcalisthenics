@@ -928,6 +928,9 @@ let g_container_empty = '';
 let g_container_last_tag = '';
 let g_container_last_tap = 0;
 let g_container_queued_tag = '';
+let g_container_settle_tries = 0;
+const CONTAINER_SETTLE_RETRY_MS = 1000;
+const CONTAINER_SETTLE_TRIES = 8;
 let g_fetch_status = {};        /* item_key -> transient status text, not persisted */
 let g_fetch_pending = {};       /* item_key -> true while awaiting in-page overwrite confirmation */
 let g_fetch_context = {};       /* item_key -> which rendered context ('standalone' or a group key) triggered the fetch */
@@ -12413,11 +12416,29 @@ function requestContainers(body, route)
       else if (reply.desk_water) g_container_tap = {tag:reply.tag, mode:'desk_water', message:'That tag belongs to desk water.'};
       else if (route == 'panel') g_container_tap = reply;
       updateContainerControls();
+      if (route == 'panel' && body.action == 'tap') retrySettlingTap(reply, body.tag);
     }
     let queued_tag = g_container_queued_tag;
     g_container_queued_tag = '';
     if (queued_tag && containerContextKey()) sendContainerTap(queued_tag);
   }
+}
+
+/* The Pi answers "settling" until the weight has held for 3 s; ask again so one scan is enough. */
+function retrySettlingTap(reply, tag)
+{
+  if (reply.mode != 'settling' || g_container_settle_tries >= CONTAINER_SETTLE_TRIES)
+  {
+    g_container_settle_tries = 0;
+    return;
+  }
+  ++g_container_settle_tries;
+  let context = containerContextKey();
+  setTimeout(function retryContainerTap()
+  {
+    if (containerContextKey() != context || g_container_tap?.mode != 'settling' || g_container_request) return;
+    requestContainers({action:'tap', tag:tag}, 'panel');
+  }, CONTAINER_SETTLE_RETRY_MS);
 }
 
 function findContainer(tag)
