@@ -12076,7 +12076,7 @@ function startNfcScan(mode)
       setNfcScanStatus(mode, g_nfc_test_value ? 'NFC tag read. Ready for another.' : 'Tag read, but the browser did not provide an ID.');
       return;
     }
-    receiveTagForContainers(event.serialNumber || '', mode);
+    receiveTagForContainers(event.serialNumber || '');
   }, {signal:signal});
   reader.addEventListener('readingerror', function nfcReadFailed()
   {
@@ -12215,14 +12215,22 @@ function undoDeskWaterSip(sip_id)
 }
 
 /* The metadata edit panel (✎ beside the name) pairs tags; the logged-amount panel weighs containers. */
+/* A panel counts only while its container controls are on screen: a draft left behind in a
+   collapsed group, another tab or another context must not take tags from desk water. */
+function containerControlsShown(id)
+{
+  let controls = document.getElementById(id);
+  return Boolean(controls) && controls.getClientRects().length > 0;
+}
+
 function containerPairItem()
 {
-  return g_active_tab == 'pantry' && g_edit_draft ? g_edit_item_key : null;
+  return g_active_tab == 'pantry' && g_edit_draft && containerControlsShown('container-pair-controls') ? g_edit_item_key : null;
 }
 
 function containerWeighItem()
 {
-  return g_active_tab == 'pantry' && g_scale_draft ? g_scale_item_key : null;
+  return g_active_tab == 'pantry' && g_scale_draft && containerControlsShown('container-weigh-controls') ? g_scale_item_key : null;
 }
 
 function containerContextKey()
@@ -12277,7 +12285,7 @@ function containerTagFromSerial(serial)
 }
 
 /* Routes every tag read outside the Admin test. */
-function receiveTagForContainers(serial, mode)
+function receiveTagForContainers(serial)
 {
   if (g_container_listen)
   {
@@ -12294,7 +12302,7 @@ function receiveTagForContainers(serial, mode)
     jumpToContainer(serial);
     return;
   }
-  if (mode == 'desk') receiveDeskWaterTag(serial);
+  receiveDeskWaterTag(serial);
 }
 
 function receivePairingTag(serial)
@@ -12413,7 +12421,12 @@ function requestContainers(body, route)
         g_container_message = ('Tag paired. ' + reply.message).trim();
         render();
       }
-      else if (reply.desk_water) g_container_tap = {tag:reply.tag, mode:'desk_water', message:'That tag belongs to desk water.'};
+      else if (reply.desk_water)
+      {
+        /* A desk-water tag scanned while a pantry panel is open still counts for desk water. */
+        g_container_tap = {tag:reply.tag, mode:'desk_water', message:'Sent to desk water.'};
+        receiveDeskWaterTag(reply.tag);
+      }
       else if (route == 'panel') g_container_tap = reply;
       updateContainerControls();
       if (route == 'panel' && body.action == 'tap') retrySettlingTap(reply, body.tag);

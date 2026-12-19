@@ -17,6 +17,8 @@ atexit.register(fixture.cleanup)
 os.environ['ARBOLEAF_STATE_DIR'] = fixture.name + '/arboleaf'
 sys.path.insert(0, 'src/arboleaf')
 import containers
+import desk_water
+import water
 
 
 scale = {'connected': False}
@@ -37,9 +39,16 @@ def readScale():
     return scale
 
 
+desk_requests = []
+
+
 def answerContainers(handler):
     body = json.loads(handler.rfile.read(int(handler.headers['Content-Length'])))
-    code, reply = containers.applyContainerControl(body, readScale)
+    if handler.path == '/api/desk-water':
+        desk_requests.append(body)
+        code, reply = desk_water.applyWaterControl(body, readScale)
+    else:
+        code, reply = containers.applyContainerControl(body, readScale)
     text = json.dumps(reply).encode()
     handler.send_response(code)
     handler.send_header('Content-Type', 'application/json')
@@ -131,7 +140,7 @@ def main(chrome):
 
     # With no panel open, a paired tag opens the item's logged-amount panel and weighs it there.
     settleScale(0.0, 612.0)
-    evaluate(browser, session, 'g_container_last_tag = ""; receiveTagForContainers("04:aa:10", "desk")')
+    evaluate(browser, session, 'g_container_last_tag = ""; receiveTagForContainers("04:aa:10")')
     waitFor(browser, session, '''!g_container_request && g_scale_item_key == "oats1" && g_nfc_scan.mode == "container" &&
       g_container_tap.reading_id != ''' + json.dumps(first) + ''' &&
       Boolean(document.querySelector('#container-weigh-controls [data-a="container-void"]'))''')
@@ -139,6 +148,16 @@ def main(chrome):
     evaluate(browser, session, 'tapTestTag("04:aa:10")')
     waitFor(browser, session, '!g_container_request')
     assert evaluate(browser, session, 'g_container_tap.reading_id') == first
+
+    # A desk-water tag scanned with the panel open still goes to desk water.
+    water.writeWaterJson(f'{water.state_dir}/water-containers.json', {'13:c7:9a:1f': 'Desk bottle'})
+    evaluate(browser, session, 'tapTestTag("13:C7:9A:1F")')
+    waitFor(browser, session, '!g_container_request && !g_desk_water_request && g_container_tap.mode == "desk_water"')
+    assert {'action': 'tap', 'tag': '13:c7:9a:1f'} in [{'action': body.get('action'), 'tag': body.get('tag')} for body in desk_requests], desk_requests
+    assert evaluate(browser, session, 'g_desk_water_state.tag == "13:c7:9a:1f"')
+    evaluate(browser, session, 'tapTestTag("04:aa:10")')
+    waitFor(browser, session, '!g_container_request && g_container_tap.mode == "recorded"')
+    first = evaluate(browser, session, 'g_container_tap.reading_id')
 
     # A scan before the weight settles retries by itself until the reading is recorded.
     now = time.time()
@@ -162,6 +181,18 @@ def main(chrome):
     # Closing the panel stops the scan; the Inventory tab lists the container.
     evaluate(browser, session, '''document.querySelector('[data-a="scoop-scale-close"]').click()''')
     assert evaluate(browser, session, '!g_nfc_scan && !document.getElementById("container-inventory")')
+    # A panel draft that is not on screen leaves tags with desk water.
+    evaluate(browser, session, 'openScaleEdit("oats1", "hidden-test-context")')
+    assert evaluate(browser, session, 'Boolean(g_scale_draft) && !document.getElementById("container-weigh-controls") && !g_nfc_scan')
+    evaluate(browser, session, 'startNfcScan("desk"); g_desk_water_last_tag = ""')
+    waitFor(browser, session, 'g_nfc_scan.mode == "desk" && !g_desk_water_request')
+    evaluate(browser, session, 'render()')
+    assert evaluate(browser, session, 'g_nfc_scan.mode == "desk"')
+    del desk_requests[:]
+    evaluate(browser, session, 'tapTestTag("13:c7:9a:1f")')
+    waitFor(browser, session, '!g_desk_water_request && !g_container_request')
+    assert [body.get('action') for body in desk_requests] == ['tap'], desk_requests
+    evaluate(browser, session, 'closeScaleEdit(); stopNfcScan(""); saveLocalText(DESK_WATER_NFC_KEY, null)')
     evaluate(browser, session, '''document.querySelector('[data-a="tab-open"][data-tab="inventory"]').click()''')
     waitFor(browser, session, '''!g_container_request &&
       document.getElementById('container-inventory').textContent.includes('Oats (IKEA jar) · 0.0 g net')''')
