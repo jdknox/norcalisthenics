@@ -3,7 +3,8 @@ set -eu
 
 # Deploys a complete snapshot of the site to the Pi, never a diff against the Pi's state.
 #
-#   deploy.sh                    the committed files (HEAD); uncommitted edits are ignored
+#   deploy.sh                    the committed files (HEAD); uncommitted edits are ignored. Then
+#                                pushes HEAD to every remote and resets the Pi checkout's git to it
 #   deploy.sh --wip PATH...      HEAD plus the working-tree versions of the named files
 #   deploy.sh --wip              HEAD plus every uncommitted change, after confirmation
 #
@@ -272,3 +273,35 @@ done <<PROCESSES
 $processes
 PROCESSES
 '
+
+# A committed deploy also publishes the commit: Forgejo first, so the Pi's checkout can fetch it
+# and move its git HEAD to the deployed files without touching them, then the other remotes.
+# A WIP deploy has nothing new to publish and leaves the Pi's git where it was.
+if [ "$wip" -eq 1 ]; then
+    exit 0
+fi
+commit=$(git -C "$repo_dir" rev-parse HEAD)
+export GIT_SSH_COMMAND="ssh $ssh_options"
+push_status=0
+printf '%s\n' 'Pushing to forgejo...'
+if git -C "$repo_dir" push forgejo; then
+    printf '%s\n' 'Moving the Pi checkout to the deployed commit...'
+    if ! $ssh_command rpi "cd $site_dir && GIT_SSH_COMMAND='ssh $ssh_options' git fetch -q origin && git reset -q $commit && git log -1 --format='Pi checkout: %h %s'"; then
+        printf '%s\n' 'Could not update the Pi checkout; its files are deployed, only its git is behind.' >&2
+        push_status=1
+    fi
+else
+    printf '%s\n' 'Push failed: forgejo. The Pi checkout keeps its old git HEAD.' >&2
+    push_status=1
+fi
+for remote in $(git -C "$repo_dir" remote); do
+    if [ "$remote" = forgejo ]; then
+        continue
+    fi
+    printf 'Pushing to %s...\n' "$remote"
+    if ! git -C "$repo_dir" push "$remote"; then
+        printf 'Push failed: %s\n' "$remote" >&2
+        push_status=1
+    fi
+done
+exit "$push_status"

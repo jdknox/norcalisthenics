@@ -93,6 +93,12 @@ files the previous deploy installed that the new snapshot no longer has. Files
 the Pi created, such as `data/` storage, are never touched. Local secrets,
 agent notes and `data/backups` are never sent.
 
+After a plain `./deploy.sh`, the script pushes HEAD to `forgejo`, then moves
+the Pi checkout's git to that commit with `git fetch` and `git reset`. The files
+are already deployed, so `git status` on the Pi comes back clean. Then it
+pushes to the other remotes. A `--wip` deploy doesn't push and leaves the Pi's
+git alone.
+
 The Pi doesn't use git for the site. `deploy-version.json` records the commit
 and any WIP files, and the site's version label shows them. A WIP deploy is
 versioned by its deploy time. Deploying doesn't commit or push; push to your
