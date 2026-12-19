@@ -9,6 +9,7 @@
 import csv
 import ctypes
 import errno
+import fcntl
 import os
 import select
 import socket
@@ -340,6 +341,7 @@ def decodeMeasurement(value):
 
 
 def connect(deadline):
+    busy_count = 0
     while time.monotonic() < deadline:
         fd, connect_error = arboreader.openAtt(SCALE_ADDRESS, arboreader.BDADDR_LE_PUBLIC)
         if connect_error == 0:
@@ -355,8 +357,64 @@ def connect(deadline):
             return fd
         print(f'{clock()} connect failed: {os.strerror(connect_error)}', flush=True)
         os.close(fd)
+        busy_count = busy_count + 1 if connect_error == errno.EBUSY else 0
+        if busy_count >= BUSY_DROP_COUNT:
+            dropLeftoverLink()
+            busy_count = 0
         time.sleep(1)
     return None
+
+
+# A connect that times out can still complete in the controller after the socket is closed
+# (2026-12-19 11:24:05). The controller then holds a link to the scale that no socket owns, and
+# every connect fails with EBUSY. connect() runs only while this logger has no socket to the
+# scale, so a link to the scale found here is not carrying a reading and is safe to drop.
+BUSY_DROP_COUNT = 5
+HCIGETCONNLIST = 0x800448D4  # _IOR('H', 212, int)
+HCI_CONN_INFO_SIZE = 16  # handle u16, bdaddr 6, type u8, out u8, state u16, link_mode u32
+HCI_MAX_CONNECTIONS = 10
+BT_CONNECTED = 1  # a pending connect is state 5 with handle 0xFFFF
+HCI_DISCONNECT = 0x0406
+HCI_REMOTE_USER_TERMINATED = 0x13
+
+
+def sendHciCommand(opcode, parameters):
+    packet = struct.pack('<BHB', 0x01, opcode, len(parameters)) + parameters
+    hci = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+    try:
+        hci.bind((0,))
+        hci.send(packet)
+    finally:
+        hci.close()
+
+
+def scaleLinkHandle():
+    address = bytes.fromhex(SCALE_ADDRESS.replace(':', ''))[::-1]
+    request = bytearray(struct.pack('<HH', 0, HCI_MAX_CONNECTIONS) + bytes(HCI_CONN_INFO_SIZE*HCI_MAX_CONNECTIONS))
+    hci = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+    try:
+        fcntl.ioctl(hci.fileno(), HCIGETCONNLIST, request)
+    finally:
+        hci.close()
+    count = struct.unpack_from('<H', request, 2)[0]
+    for index in range(count):
+        offset = 4 + index*HCI_CONN_INFO_SIZE
+        state = struct.unpack_from('<H', request, offset + 10)[0]
+        if bytes(request[offset + 2:offset + 8]) == address and state == BT_CONNECTED:
+            return struct.unpack_from('<H', request, offset)[0]
+    return None
+
+
+def dropLeftoverLink():
+    try:
+        handle = scaleLinkHandle()
+        if handle == None:
+            print(f'{clock()} connect busy, but no leftover link to the scale', flush=True)
+            return
+        sendHciCommand(HCI_DISCONNECT, struct.pack('<HB', handle, HCI_REMOTE_USER_TERMINATED))
+        print(f'{clock()} tx HCI disconnect of leftover link, handle {handle:#x}', flush=True)
+    except OSError as error:
+        print(f'{clock()} dropping leftover link failed: {error}', flush=True)
 
 
 # About 4 s after connecting the scale asks (L2CAP connection parameter update) for a 15-35 ms
@@ -381,12 +439,8 @@ def connectionHandle(fd):
 def lengthenSupervisionTimeout(handle):
     # Interval 12-28 x 1.25 ms, latency 0, timeout x 10 ms, connection event length 0.
     parameters = struct.pack('<HHHHHHH', handle, 12, 28, 0, SUPERVISION_TIMEOUT_10MS, 0, 0)
-    packet = struct.pack('<BHB', 0x01, HCI_LE_CONNECTION_UPDATE, len(parameters)) + parameters
     try:
-        hci = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
-        hci.bind((0,))
-        hci.send(packet)
-        hci.close()
+        sendHciCommand(HCI_LE_CONNECTION_UPDATE, parameters)
         print(f'{clock()} tx LE connection update, handle {handle:#x}, supervision timeout {SUPERVISION_TIMEOUT_10MS*10} ms', flush=True)
     except OSError as error:
         print(f'{clock()} LE connection update failed: {error}', flush=True)
