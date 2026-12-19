@@ -24,6 +24,8 @@ function requestProteinStorage(key, method, body, revision, on_result, on_error)
   request.onload = receiveStorage;
   request.onerror = failStorage;
   request.ontimeout = failStorage;
+  /* An interrupted request fires only "abort"; without this the caller would wait forever. */
+  request.onabort = failStorage;
   request.send(body);
 
   function receiveStorage()
@@ -45,7 +47,9 @@ function requestProteinStorage(key, method, body, revision, on_result, on_error)
 
   function failStorage(event)
   {
-    let detail = event.type == 'timeout' ? ' timed out after ' + request.timeout/1000 + ' seconds' : ' network request failed';
+    let detail = ' network request failed';
+    if (event.type == 'timeout') detail = ' timed out after ' + request.timeout/1000 + ' seconds';
+    if (event.type == 'abort') detail = ' was interrupted';
     on_error({message:'storage ' + method + detail});
   }
 }

@@ -1,77 +1,148 @@
 #!/bin/sh
 set -eu
 
-case "$#:$*" in
-    0:|1:--git|'2:--git -f'|'2:-f --git') ;;
-    *) printf '%s\n' 'Usage: deploy.sh [--git [-f]]' >&2; exit 2 ;;
-esac
+# Deploys a complete snapshot of the site to the Pi, never a diff against the Pi's state.
+#
+#   deploy.sh                    the committed files (HEAD); uncommitted edits are ignored
+#   deploy.sh --wip PATH...      HEAD plus the working-tree versions of the named files
+#   deploy.sh --wip              HEAD plus every uncommitted change, after confirmation
+#
+# The Pi keeps a manifest of the files the last deploy installed. Files that drop out of the
+# snapshot are moved into that deploy's backup; anything the Pi made itself (data, logs) is
+# never touched. deploy-version.json tells the site which commit, and which WIP files, it runs.
+
+usage()
+{
+    printf '%s\n' 'Usage: deploy.sh [--wip [PATH...]]' >&2
+    exit 2
+}
+
+wip=0
+if [ "$#" -gt 0 ]; then
+    if [ "$1" != --wip ]; then
+        usage
+    fi
+    wip=1
+    shift
+fi
 
 repo_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
-
+site_dir=dev/norcalisthenics
 ssh_options='-o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=2'
+ssh_command="ssh -o BatchMode=yes $ssh_options"
 use_color=0
 if [ -t 1 ]; then
     use_color=1
 fi
-server_setup="use_color=$use_color
-set -e
-cd dev/norcalisthenics"
-server_messages='
-reload_message="Server repo updated. Reload the site."
-if [ "$use_color" -eq 1 ]; then
-    printf "\033[0;34m%s\033[0m\n" "$reload_message"
-else
-    printf "%s\n" "$reload_message"
-fi
-checkout_dir=$(pwd -P)
-server_mtime=$(stat -c %Y shared-server.py)
-now=$(date +%s)
-processes=$(ps -eo pid=,etimes=,comm=,args=)
-while read -r pid age process_name command script_path rest; do
-    case "$process_name:$script_path" in
-        python3:shared-server.py|python3:./shared-server.py) ;;
-        *) continue ;;
-    esac
-    if [ "$(readlink "/proc/$pid/cwd")" != "$checkout_dir" ] || [ "$((now - age))" -ge "$server_mtime" ]; then
-        continue
-    fi
 
-    restart_message="Restart the Python server to apply changes to shared-server.py."
-    if [ "$use_color" -eq 1 ]; then
-        printf "\033[1;38;5;208m%s\033[0m\n" "$restart_message"
-    else
-        printf "%s\n" "$restart_message"
-    fi
-    break
-done <<EOF
-$processes
-EOF
-'
-
-listWorkingFiles()
+# Tracked paths that stay on this machine: secrets, agent notes, backups and the Pi's own data.
+isExcluded()
 {
-    # Filter the list before rsync can interpret a missing path as a deletion.
-    set -- . ':(exclude).aws' ':(exclude).env*' ':(exclude).agents' \
-        ':(exclude).claude' ':(exclude).codex' ':(exclude)data/backups' \
-        ':(exclude)shared-storage.json*' ':(exclude)data/shared-storage.json*' \
-        ':(exclude)data/restored-scale' ':(exclude)data/workout-data.tsv*' \
-        ':(exclude)data/workout-library.tsv*' ':(exclude)data/wii/wiiboard_weights.csv*'
-    git -C "$repo_dir" diff --name-only --diff-filter=ACDMT --no-renames -z HEAD -- "$@"
+    case "$1" in
+        .aws|.aws/*|.env*|.agents|.agents/*|.claude|.claude/*|.codex|.codex/*) return 0 ;;
+        data/backups|data/backups/*|data/restored-scale|data/restored-scale/*) return 0 ;;
+        shared-storage.json*|data/shared-storage.json*|data/workout-data.tsv*|data/workout-library.tsv*) return 0 ;;
+        data/wii/wiiboard_weights.csv*) return 0 ;;
+    esac
+    return 1
 }
 
-if [ "$#" -eq 0 ]; then
-    ssh_command="ssh -o BatchMode=yes $ssh_options"
-    temp_dir=$(mktemp -d)
-    trap 'rm -f "$temp_dir/files" "$temp_dir/status"; rmdir "$temp_dir"' EXIT
-    file_list=$temp_dir/files
-    listWorkingFiles > "$file_list"
-    if [ ! -s "$file_list" ]; then
-        printf '%s\n' 'No working-tree files to upload.'
-        exit 0
-    fi
+snapshot_dir=$(mktemp -d "${TMPDIR:-/tmp}/protein-deploy.XXXXXXXX")
+trap 'rm -rf "$snapshot_dir"' EXIT
+site=$snapshot_dir/site
+mkdir "$site"
+git -C "$repo_dir" archive --format=tar HEAD | tar -x -C "$site"
+for path in .aws .env .agents .claude .codex data/backups data/restored-scale shared-storage.json \
+    data/shared-storage.json data/workout-data.tsv data/workout-library.tsv data/wii/wiiboard_weights.csv
+do
+    rm -rf "$site/$path"
+done
 
-    printf '%s\n' 'Connecting to rpi to back up live data...'
-    backup_dir=$($ssh_command rpi '
+wip_list=$snapshot_dir/wip
+: > "$wip_list"
+if [ "$wip" -eq 1 ]; then
+    if [ "$#" -eq 0 ]; then
+        # Every uncommitted change: edited, deleted and new files that git does not ignore.
+        git -C "$repo_dir" diff --name-only HEAD > "$snapshot_dir/changed"
+        git -C "$repo_dir" ls-files --others --exclude-standard >> "$snapshot_dir/changed"
+        while IFS= read -r path; do
+            if isExcluded "$path"; then
+                continue
+            fi
+            printf '%s\n' "$path" >> "$wip_list"
+        done < "$snapshot_dir/changed"
+        if [ ! -s "$wip_list" ]; then
+            printf '%s\n' 'No uncommitted changes to send.' >&2
+            exit 1
+        fi
+        printf '%s\n' 'Uncommitted files to send:'
+        sed 's/^/  /' "$wip_list"
+        printf 'Send these %s files with HEAD? [y/N] ' "$(wc -l < "$wip_list" | tr -d ' ')"
+        read -r answer < /dev/tty
+        if [ "$answer" != y ] && [ "$answer" != Y ]; then
+            printf '%s\n' 'Deploy cancelled.'
+            exit 1
+        fi
+    else
+        for path in "$@"; do
+            printf '%s\n' "$path" >> "$wip_list"
+        done
+    fi
+    while IFS= read -r path; do
+        if isExcluded "$path"; then
+            printf 'Refusing to deploy %s: it stays on this machine.\n' "$path" >&2
+            exit 2
+        fi
+        if [ -d "$repo_dir/$path" ] && [ ! -L "$repo_dir/$path" ]; then
+            printf 'Name files, not directories: %s\n' "$path" >&2
+            exit 2
+        fi
+        if [ -e "$repo_dir/$path" ] || [ -L "$repo_dir/$path" ]; then
+            mkdir -p "$site/$(dirname "$path")"
+            rm -f "$site/$path"
+            cp -P "$repo_dir/$path" "$site/$path"
+        elif git -C "$repo_dir" cat-file -e "HEAD:$path" 2>/dev/null; then
+            rm -f "$site/$path"
+        else
+            printf 'No such file in the working tree or HEAD: %s\n' "$path" >&2
+            exit 2
+        fi
+    done < "$wip_list"
+fi
+
+# The site reads this instead of running git on the Pi. A WIP deploy is versioned by its
+# deploy time, so the page knows it is newer than the commit underneath it.
+git -C "$repo_dir" log -1 --format='%H%n%cI%n%B' HEAD > "$snapshot_dir/commit"
+python3 - "$snapshot_dir/commit" "$wip_list" "$site/deploy-version.json" <<'EOF'
+import datetime
+import json
+import sys
+
+commit_text = open(sys.argv[1]).read()
+commit, commit_date, message = commit_text.split('\n', 2)
+wip = [line for line in open(sys.argv[2]).read().split('\n') if line]
+deployed_at = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+version = {'commit': commit, 'commit_date': commit_date, 'message': message.strip(), 'deployed_at': deployed_at,
+           'wip': wip, 'version': deployed_at if wip else commit_date}
+handle = open(sys.argv[3], 'w')
+json.dump(version, handle, indent=2)
+handle.write('\n')
+handle.close()
+EOF
+(cd "$site" && find . \( -type f -o -type l \) ! -name .deploy-manifest.new -print0 | sed -z 's|^\./||' | sort -z) > "$site/.deploy-manifest.new"
+
+# tests/deploy-snapshot.py builds the snapshot without contacting the Pi.
+if [ -n "${DEPLOY_SNAPSHOT_ONLY-}" ]; then
+    mv "$site" "$DEPLOY_SNAPSHOT_ONLY"
+    exit 0
+fi
+
+printf 'Deploying %s' "$(git -C "$repo_dir" log -1 --format='%h %s' HEAD)"
+if [ -s "$wip_list" ]; then
+    printf ' plus %s uncommitted file(s)' "$(wc -l < "$wip_list" | tr -d ' ')"
+fi
+printf '\n%s\n' 'Connecting to rpi to back up live data...'
+backup_dir=$($ssh_command rpi '
 set -eu
 umask 077
 cd "$HOME"
@@ -100,134 +171,104 @@ tar -tzf "$backup/site-data.tar.gz.partial" >/dev/null
 mv "$backup/site-data.tar.gz.partial" "$backup/site-data.tar.gz"
 printf "%s\n" "$backup"
 ')
-    printf 'Pi data backup: %s\n' "$backup_dir/site-data.tar.gz"
+printf 'Pi data backup: %s\n' "$backup_dir/site-data.tar.gz"
 
-    printf '%s\n' 'Uploading working files to rpi...'
-    (
-        rsync_status=0
-        rsync -aii --no-times --checksum -e "$ssh_command" --timeout=60 --info=del1,progress2,stats1 \
-            --out-format='file %i %b %n' \
-            --from0 --files-from="$file_list" --delete-missing-args --delay-updates \
-            --backup --backup-dir="$backup_dir/replaced-files" \
-            "$repo_dir/" rpi:dev/norcalisthenics/ || rsync_status=$?
-        printf '%s\n' "$rsync_status" > "$temp_dir/status"
-    ) | awk -v use_color="$use_color" '
-    {
-        # Progress updates can precede a file record on the same line.
-        if (match($0, /^.*\r/)) {
-            printf "%s", substr($0, 1, RLENGTH)
-            $0 = substr($0, RLENGTH + 1)
-        }
-        if ($0 !~ /^file /) {
-            print
-            fflush()
-            next
-        }
-        item = substr($0, 6, 11)
-        if (item !~ /^([<>ch.][fL]|\*deleting)/) next
-        name = substr($0, 18)
-        sub(/^[^ ]+ /, "", name)
-        status = " M"
-        color = 31
-        matched = item ~ /^\.[fL] +$/
-        if (matched) color = 32
-        if (substr(item, 3) == "+++++++++") {
-            status = "A "
-            color = 32
-        }
-        if (item ~ /^\*deleting/) status = " D"
-        if (use_color) printf "\033[%dm%s\033[0m %s\n", color, status, name
-        else printf "%s %s%s\n", status, name, matched ? " (already matches)" : ""
-        fflush()
-    }'
-    read -r rsync_status < "$temp_dir/status"
-    if [ "$rsync_status" -ne 0 ]; then
-        exit "$rsync_status"
-    fi
-    $ssh_command rpi "$server_setup
-$server_messages"
-    exit 0
-fi
-
-runGitDeployCommand()
+printf '%s\n' 'Uploading the snapshot to rpi...'
 (
-    if [ "$use_color" -eq 0 ]; then
-        exec "$@"
-    fi
-
-    status_file=$(mktemp) || exit 1
-    trap 'rm -f "$status_file"' EXIT
-    (
-        command_status=0
-        "$@" || command_status=$?
-        printf '%s\n' "$command_status" > "$status_file"
-    ) 2>&1 | awk '
-    {
-        line_end = sub(/\r$/, "") ? "\r\n" : "\n"
-        if ($0 ~ /^Deploy refused:/) color = "31"
-        else if ($0 ~ /^Moved matching untracked file:/) color = "33"
-        else if ($0 ~ /^(remote: )?(error:|fatal:|Aborting)/) color = "38;5;208"
-        else if ($0 ~ /^(remote: )?(hint:|advice:|Please )/) color = 36
-        else color = 0
-        if (color) printf "\033[%sm%s\033[0m%s", color, $0, line_end
-        else printf "%s%s", $0, line_end
-        fflush()
-    }' || exit "$?"
-    read -r command_status < "$status_file" || exit 1
-    exit "$command_status"
-)
-
-sendDeployHelper()
+    rsync_status=0
+    rsync -aii --no-times --checksum -e "$ssh_command" --timeout=60 --info=progress2,stats1 \
+        --out-format='file %i %b %n' --delay-updates \
+        --backup --backup-dir="$backup_dir/replaced-files" \
+        "$site/" "rpi:$site_dir/" || rsync_status=$?
+    printf '%s\n' "$rsync_status" > "$snapshot_dir/status"
+) | awk -v use_color="$use_color" '
 {
-    helper=$repo_dir/deploy-preflight.py
-    wc -c < "$helper"
-    cat "$helper" "$@"
-}
-
-if [ "$#" -eq 2 ]; then
-    deploy_temp=$(mktemp -d "${TMPDIR:-/tmp}/protein-git-deploy.XXXXXXXX")
-    trap 'rm -f "$deploy_temp/manifest"; rmdir "$deploy_temp"' EXIT
-    backup_id=${deploy_temp##*/}
-    git -C "$repo_dir" ls-tree -r -z HEAD > "$deploy_temp/manifest"
-    helper_command="python3 -c 'import sys; exec(sys.stdin.buffer.read(int(sys.stdin.buffer.readline())))'"
-    printf '%s\n' 'Checking Pi changes against the local commit...'
-    sendDeployHelper "$deploy_temp/manifest" | runGitDeployCommand ssh $ssh_options -o BatchMode=yes -T rpi "$server_setup
-$helper_command prepare $backup_id"
+    # Progress updates can precede a file record on the same line.
+    if (match($0, /^.*\r/)) {
+        printf "%s", substr($0, 1, RLENGTH)
+        $0 = substr($0, RLENGTH + 1)
+    }
+    if ($0 !~ /^file /) {
+        print
+        fflush()
+        next
+    }
+    item = substr($0, 6, 11)
+    if (item !~ /^[<>ch.][fL]/) next
+    name = substr($0, 18)
+    sub(/^[^ ]+ /, "", name)
+    if (name == ".deploy-manifest.new" || item ~ /^\.[fL] +$/) next
+    status = " M"
+    color = 31
+    if (substr(item, 3) == "+++++++++") {
+        status = "A "
+        color = 32
+    }
+    if (use_color) printf "\033[%dm%s\033[0m %s\n", color, status, name
+    else printf "%s %s\n", status, name
+    fflush()
+}'
+read -r rsync_status < "$snapshot_dir/status"
+if [ "$rsync_status" -ne 0 ]; then
+    exit "$rsync_status"
 fi
 
-# git pushall also gets its push list from git remote.
-remotes=$(git -C "$repo_dir" remote)
-export GIT_SSH_COMMAND='ssh -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 -o TCPKeepAlive=yes'
+# Files the previous deploy installed that this snapshot no longer has move into the backup.
+$ssh_command rpi "cd $site_dir && python3 - '$backup_dir/removed-files'" <<'EOF'
+import os
+import sys
 
-printf '%s\n' 'Pushing to Forgejo...'
-runGitDeployCommand git -C "$repo_dir" -c color.ui=always push forgejo
+def readManifest(path):
+    if not os.access(path, os.F_OK):
+        return set()
+    handle = open(path, 'rb')
+    names = set(handle.read().split(b'\0')) - {b''}
+    handle.close()
+    return names
 
-printf '%s\n' 'Pulling on rpi...'
-server_pull="
-export GIT_SSH_COMMAND='ssh $ssh_options'
-git -c color.ui=always -c color.diff=always pull --ff-only"
-if [ "$#" -eq 2 ]; then
-    sendDeployHelper | runGitDeployCommand ssh $ssh_options -o BatchMode=yes -T rpi "$server_setup
-$server_pull </dev/null
-$helper_command verify $backup_id
-$server_messages"
+removed_dir = sys.argv[1].encode()
+previous = readManifest(b'.deploy-manifest')
+current = readManifest(b'.deploy-manifest.new')
+for name in sorted(previous - current):
+    if not os.path.lexists(name):
+        continue
+    target = os.path.join(removed_dir, name)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    os.replace(name, target)
+    print(' D ' + name.decode(errors='replace'))
+os.replace(b'.deploy-manifest.new', b'.deploy-manifest')
+EOF
+
+$ssh_command rpi "use_color=$use_color
+set -e
+cd $site_dir"'
+reload_message="Server updated. Reload the site."
+if [ "$use_color" -eq 1 ]; then
+    printf "\033[0;34m%s\033[0m\n" "$reload_message"
 else
-    runGitDeployCommand ssh $ssh_options -t rpi "$server_setup
-$server_pull
-$server_messages"
+    printf "%s\n" "$reload_message"
 fi
-
-push_status=0
-for remote in $remotes; do
-    if [ "$remote" = forgejo ]; then
+checkout_dir=$(pwd -P)
+server_mtime=$(stat -c %Y shared-server.py)
+now=$(date +%s)
+processes=$(ps -eo pid=,etimes=,comm=,args=)
+while read -r pid age process_name command script_path rest; do
+    case "$process_name:$script_path" in
+        python3:shared-server.py|python3:./shared-server.py) ;;
+        *) continue ;;
+    esac
+    if [ "$(readlink "/proc/$pid/cwd")" != "$checkout_dir" ] || [ "$((now - age))" -ge "$server_mtime" ]; then
         continue
     fi
-    printf 'Pushing %s\n' "$remote"
-    if runGitDeployCommand git -C "$repo_dir" -c color.ui=always push "$remote"; then
-        :
+
+    restart_message="Restart the Python server to apply changes to shared-server.py."
+    if [ "$use_color" -eq 1 ]; then
+        printf "\033[1;38;5;208m%s\033[0m\n" "$restart_message"
     else
-        printf 'Push failed: %s\n' "$remote" >&2
-        push_status=1
+        printf "%s\n" "$restart_message"
     fi
-done
-exit "$push_status"
+    break
+done <<PROCESSES
+$processes
+PROCESSES
+'

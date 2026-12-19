@@ -493,6 +493,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .addform .pantry-add-sizes input{width:100%;min-width:0}
 .pantry-editor-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:0 0 100%}
 .pantry-editor-row .archivebtn{font-size:0.5625rem}
+.container-controls .container-line{flex:0 0 100%}
+.container-inventory{margin:0 0 16px;padding-left:1.2em;font-size:smaller}
 .pantry-extra-nutrition{flex:0 0 100%;min-width:0}
 .pantry-extra-nutrition summary{cursor:pointer}
 .pantry-extra-nutrition-fields{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}

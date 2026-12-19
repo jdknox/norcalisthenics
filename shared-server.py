@@ -102,11 +102,24 @@ def pantryFoodIcons():
     return icons
 
 
+def siteVersion():
+    # deploy.sh writes deploy-version.json on the Pi; a local checkout asks git.
+    if os.access('deploy-version.json', os.F_OK):
+        handle = open('deploy-version.json', encoding='utf-8')
+        deployed = json.load(handle)
+        handle.close()
+        message = deployed['message']
+        if deployed['wip']:
+            message = f"WIP on {deployed['commit'][:7]}: {', '.join(deployed['wip'])}\n\n{message}"
+        return deployed['version'], message
+    commit_info = subprocess.check_output(['git', 'log', '-1', '--format=%cI%n%B'], text=True)
+    return commit_info.split('\n', 1)
+
+
 def versionHtmlScripts(html_text):
     version_marker = "const PROTEIN_VERSION = 'unversioned';"
     if version_marker in html_text:
-        commit_info = subprocess.check_output(['git', 'log', '-1', '--format=%cI%n%B'], text=True)
-        commit_date, commit_message = commit_info.split('\n', 1)
+        commit_date, commit_message = siteVersion()
         html_text = html_text.replace(version_marker, f"const PROTEIN_VERSION = '{commit_date}';")
         message_json = json.dumps(commit_message.strip()).replace('<', '\\u003c')
         html_text = html_text.replace("const PROTEIN_COMMIT_MESSAGE = '';", f'const PROTEIN_COMMIT_MESSAGE = {message_json};')
@@ -1416,14 +1429,14 @@ def requestHost(handler):
     return host.split(':')[0].lower()
 
 
-def proxyDeskWater(handler):
+def proxyDashboard(handler, path):
     if handler.headers.get('X-Arboleaf-Control') != 'dashboard':
-        return writeJsonText(handler, 403, {'error': 'Desk-water control header required.'})
+        return writeJsonText(handler, 403, {'error': 'Dashboard control header required.'})
     length = handler.headers.get('Content-Length', '')
     if not re.fullmatch(r'[0-9]{1,4}', length) or not 0 < int(length) <= 1024:
-        return writeJsonText(handler, 400, {'error': 'Supply a desk-water request of up to 1024 bytes.'})
+        return writeJsonText(handler, 400, {'error': 'Supply a request of up to 1024 bytes.'})
     if handler.headers.get_content_type() != 'application/json':
-        return writeJsonText(handler, 415, {'error': 'Send a JSON desk-water request.'})
+        return writeJsonText(handler, 415, {'error': 'Send a JSON request.'})
     host = os.environ.get('ARBOLEAF_DASHBOARD_HOST', '127.0.0.1')
     port = int(os.environ.get('ARBOLEAF_DASHBOARD_PORT', '8012'))
     body = handler.rfile.read(int(length))
@@ -1431,7 +1444,7 @@ def proxyDeskWater(handler):
     result = None
     with contextlib.closing(http.client.HTTPConnection(host, port, timeout=3)) as dashboard:
         with contextlib.suppress(OSError, http.client.HTTPException):
-            dashboard.request('POST', '/api/desk-water', body, {'X-Arboleaf-Control': 'dashboard', 'Content-Type': 'application/json'})
+            dashboard.request('POST', path, body, {'X-Arboleaf-Control': 'dashboard', 'Content-Type': 'application/json'})
             response = dashboard.getresponse()
             result = response.read().decode('utf-8')
     if result == None:
@@ -1649,8 +1662,8 @@ class WorkoutHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
-        if url.path == '/api/desk-water':
-            return proxyDeskWater(self)
+        if url.path in ('/api/desk-water', '/api/containers'):
+            return proxyDashboard(self, url.path)
         if url.path == '/api/water-intake':
             plain_text = 'text/plain; charset=utf-8'
             if self.headers.get_content_type() != 'text/csv':

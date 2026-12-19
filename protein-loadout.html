@@ -912,6 +912,22 @@ let g_desk_water_request = '';
 let g_desk_water_queued_tag = '';
 let g_desk_water_last_tag = '';
 let g_desk_water_last_tap = 0;
+let g_containers = null;        /* tagged pantry containers from the Pi, each with its newest readings first */
+let g_container_tap = null;     /* the Pi's answer to the last container tap or action */
+let g_container_request = '';
+let g_container_error = '';
+let g_container_nfc_status = '';
+let g_container_nfc_error = false;
+let g_container_nfc_failed_context = '';
+let g_container_context = '';
+let g_container_listen = false;   /* Inventory is waiting for a new tag to pair */
+let g_container_pairing = null;   /* {tag, item_key} while a tag from Inventory is being paired */
+let g_container_message = '';
+let g_container_note = '';
+let g_container_empty = '';
+let g_container_last_tag = '';
+let g_container_last_tap = 0;
+let g_container_queued_tag = '';
 let g_fetch_status = {};        /* item_key -> transient status text, not persisted */
 let g_fetch_pending = {};       /* item_key -> true while awaiting in-page overwrite confirmation */
 let g_fetch_context = {};       /* item_key -> which rendered context ('standalone' or a group key) triggered the fetch */
@@ -4469,7 +4485,8 @@ function renderScoopEditRow(item)
       <button class="smallbtn" data-a="scoop-fetch" data-key="${item.key}" data-context="${esc(g_edit_context || 'standalone')}"${fetch_disabled}${fetch_hidden}>fetch O.F.F.</button>
     </div>`;
 
-  h += `<div class="pantry-editor-row"><button class="smallbtn" data-a="scoop-edit-save">save</button>
+  h += `<div id="container-pair-controls" class="pantry-editor-row container-controls">${renderContainerPairControls()}</div>
+      <div class="pantry-editor-row"><button class="smallbtn" data-a="scoop-edit-save">save</button>
       <button class="smallbtn" data-a="scoop-edit-cancel">cancel</button></div>
       <div class="pantry-editor-row"><button class="smallbtn archivebtn" data-a="${archive_action}">${archive_label}</button></div>
       <div class="hint" style="width:100%;margin-top:2px">Use 100g for label/O.F.F. values per 100g or serving for values that belong to the scoop mass entered here. Protein and kcal changes apply to future logs. Tags are comma separated.</div>
@@ -4751,7 +4768,8 @@ function renderScaleForm(item)
         <button class="smallbtn" data-a="scoop-scale-log"${disabled}>${g_recipe_draft ? 'add to recipe' : 'log this'}</button>
         <button class="smallbtn" data-a="scoop-scale-reset">reset to 1×</button>
         <button class="smallbtn" data-a="scoop-scale-close">close</button>
-      </div>`;
+      </div>
+      <div id="container-weigh-controls" class="pantry-editor-row container-controls">${renderContainerWeighControls()}</div>`;
 
   if (today_entries.length)
   {
@@ -8724,11 +8742,13 @@ function renderTabBar()
   let pantry_on = g_active_tab == 'pantry' ? ' on' : '';
   let trends_on = g_active_tab == 'trends' ? ' on' : '';
   let mass_on = g_active_tab == 'mass' ? ' on' : '';
+  let inventory_on = g_active_tab == 'inventory' ? ' on' : '';
 
   h += `<div id="tab-top" aria-hidden="true"></div><div class="app-navigation"><div class="apptabs">
     <button class="tabbtn${pantry_on}" data-a="tab-open" data-tab="pantry">pantry log</button>
     <button class="tabbtn${mass_on}" data-a="tab-open" data-tab="mass">hydration &amp; mass balance</button>
     <button class="tabbtn${trends_on}" data-a="tab-open" data-tab="trends">trends &amp; estimates</button>
+    <button class="tabbtn${inventory_on}" data-a="tab-open" data-tab="inventory">inventory</button>
     <button type="button" class="tabbtn tab-jump" data-a="tab-bottom" aria-label="Jump to bottom" title="Jump to bottom">↓</button>
   </div>${renderDateControls()}</div>`;
 
@@ -8737,7 +8757,7 @@ function renderTabBar()
 
 function renderDateControls()
 {
-  if (g_active_tab == 'loadout') return '';
+  if (g_active_tab == 'loadout' || g_active_tab == 'inventory') return '';
   let is_pantry = g_active_tab == 'pantry';
   let is_today = g_view_date == todayISO();
   let next_disabled = g_view_date >= todayISO() ? ' disabled' : '';
@@ -11986,6 +12006,13 @@ function startBarcodeScan(context)
 }
 function setNfcScanStatus(mode, message, failed = false)
 {
+  if (mode == 'container')
+  {
+    g_container_nfc_status = message;
+    g_container_nfc_error = failed;
+    updateContainerControls();
+    return;
+  }
   if (mode == 'desk')
   {
     g_desk_water_nfc_status = message;
@@ -12032,18 +12059,21 @@ function startNfcScan(mode)
   let reader = new window.NDEFReader();
   let scan = {mode:mode, controller:new AbortController()};
   let signal = scan.controller.signal;
-  let preference = mode == 'test' ? NFC_TEST_ENABLED_KEY : DESK_WATER_NFC_KEY;
+  /* Container scans last only while a pantry item's edit panel is open, so they are not remembered. */
+  let preference = '';
+  if (mode == 'test') preference = NFC_TEST_ENABLED_KEY;
+  if (mode == 'desk') preference = DESK_WATER_NFC_KEY;
   g_nfc_scan = scan;
   setNfcScanStatus(mode, 'Requesting NFC access…');
   reader.addEventListener('reading', function receiveNfcTag(event)
   {
-    if (mode == 'desk')
+    if (mode == 'test')
     {
-      receiveDeskWaterTag(event.serialNumber || '');
+      g_nfc_test_value = event.serialNumber || '';
+      setNfcScanStatus(mode, g_nfc_test_value ? 'NFC tag read. Ready for another.' : 'Tag read, but the browser did not provide an ID.');
       return;
     }
-    g_nfc_test_value = event.serialNumber || '';
-    setNfcScanStatus(mode, g_nfc_test_value ? 'NFC tag read. Ready for another.' : 'Tag read, but the browser did not provide an ID.');
+    receiveTagForContainers(event.serialNumber || '', mode);
   }, {signal:signal});
   reader.addEventListener('readingerror', function nfcReadFailed()
   {
@@ -12053,13 +12083,21 @@ function startNfcScan(mode)
   reader.scan({signal:signal}).then(function nfcScanReady()
   {
     if (g_nfc_scan != scan) return;
-    saveLocalText(preference, '1');
-    setNfcScanStatus(mode, mode == 'desk' ? '' : 'Hold an NFC tag near your phone.');
+    if (preference) saveLocalText(preference, '1');
+    let ready = 'Hold an NFC tag near your phone.';
+    if (mode == 'desk') ready = '';
+    if (mode == 'container') ready = 'Tap a container tag to weigh it.';
+    setNfcScanStatus(mode, ready);
     if (mode == 'desk') requestDeskWater({action:'status', tag:g_desk_water_state?.tag || ''});
   }, function nfcScanFailed(error)
   {
     if (g_nfc_scan != scan) return;
-    saveLocalText(preference, null);
+    if (preference) saveLocalText(preference, null);
+    if (mode == 'container')
+    {
+      g_container_nfc_failed_context = containerContextKey();
+      g_container_listen = false;
+    }
     stopNfcScan('NFC scan unavailable: ' + error.message, true);
   });
 }
@@ -12118,6 +12156,7 @@ function requestDeskWater(body)
   request.onload = finishDeskWaterRequest;
   request.onerror = finishDeskWaterRequest;
   request.ontimeout = finishDeskWaterRequest;
+  request.onabort = finishDeskWaterRequest;
   request.send(JSON.stringify(body));
 
   function finishDeskWaterRequest()
@@ -12172,6 +12211,419 @@ function undoDeskWaterSip(sip_id)
   save();
 }
 
+/* The metadata edit panel (✎ beside the name) pairs tags; the logged-amount panel weighs containers. */
+function containerPairItem()
+{
+  return g_active_tab == 'pantry' && g_edit_draft ? g_edit_item_key : null;
+}
+
+function containerWeighItem()
+{
+  return g_active_tab == 'pantry' && g_scale_draft ? g_scale_item_key : null;
+}
+
+function containerContextKey()
+{
+  let pair_key = containerPairItem();
+  if (pair_key) return 'pair:' + pair_key;
+  let weigh_key = containerWeighItem();
+  if (weigh_key) return 'weigh:' + weigh_key;
+  return '';
+}
+
+/* Called after every render. An open edit or logged-amount panel scans for container tags, and
+   Inventory's "Pair new tag" listens for one new tag. Otherwise the reader goes back to desk water. */
+function syncContainerNfc()
+{
+  if (g_active_tab != 'inventory') g_container_listen = false;
+  let context = containerContextKey();
+  if (context != g_container_context)
+  {
+    g_container_context = context;
+    g_container_tap = null;
+    g_container_error = '';
+    g_container_note = '';
+    g_container_empty = '';
+    g_container_nfc_failed_context = '';
+  }
+  if (g_container_listen || context)
+  {
+    if (!g_nfc_scan && window.NDEFReader && (g_container_listen || g_container_nfc_failed_context != context)) startNfcScan('container');
+    return;
+  }
+  if (g_nfc_scan?.mode != 'container') return;
+  stopNfcScan('');
+  resumeDeskWaterNfc();
+}
+
+function containerTagFromSerial(serial)
+{
+  let tag = serial.trim().toLowerCase();
+  if (!tag)
+  {
+    setNfcScanStatus('container', 'The browser did not provide a tag ID.', true);
+    return '';
+  }
+  let now = performance.now();
+  let repeat = tag == g_container_last_tag && now - g_container_last_tap < DESK_WATER_TAP_INTERVAL;
+  g_container_last_tag = tag;
+  g_container_last_tap = now;
+  if (repeat) return '';
+  if (g_container_nfc_error) setNfcScanStatus('container', '');
+  return tag;
+}
+
+/* Routes every tag read outside the Admin test. */
+function receiveTagForContainers(serial, mode)
+{
+  if (g_container_listen)
+  {
+    receivePairingTag(serial);
+    return;
+  }
+  if (containerContextKey())
+  {
+    receiveContainerTag(serial);
+    return;
+  }
+  if (findContainer(serial.trim().toLowerCase()))
+  {
+    jumpToContainer(serial);
+    return;
+  }
+  if (mode == 'desk') receiveDeskWaterTag(serial);
+}
+
+function receivePairingTag(serial)
+{
+  let tag = containerTagFromSerial(serial);
+  if (!tag || g_container_request) return;
+  g_container_listen = false;
+  g_container_message = '';
+  requestContainers({action:'lookup', tag:tag}, 'inventory');
+}
+
+function sendContainerTap(tag)
+{
+  /* A tap during another request waits for it; the Pi returns the same reading for repeated taps on one settled weight. */
+  if (g_container_request)
+  {
+    g_container_queued_tag = tag;
+    return;
+  }
+  if (tag != g_container_tap?.tag)
+  {
+    g_container_note = '';
+    g_container_empty = '';
+  }
+  requestContainers({action:containerPairItem() ? 'lookup' : 'tap', tag:tag}, 'panel');
+}
+
+function receiveContainerTag(serial)
+{
+  let tag = containerTagFromSerial(serial);
+  if (tag) sendContainerTap(tag);
+}
+
+/* A paired tag scanned with no panel open opens its item's logged-amount panel and weighs it there. */
+function jumpToContainer(serial)
+{
+  let tag = containerTagFromSerial(serial);
+  if (!tag) return;
+  let item = findScoopItem(findContainer(tag).item_key);
+  if (!item)
+  {
+    setNfcScanStatus('desk', 'That container\'s pantry item is missing.', true);
+    return;
+  }
+  g_edit_item_key = null;
+  g_edit_context = null;
+  g_edit_draft = null;
+  g_active_tab = 'pantry';
+  render();
+  let row = revealPantryItem(item, 'standalone');
+  let context = row ? row.dataset.pantryContext : 'standalone';
+  openScaleEdit(item.key, context);
+  let panel = document.getElementById('container-weigh-controls');
+  if (panel) scrollBelowTabs(panel.closest('.scalepanel'));
+  sendContainerTap(tag);
+}
+
+/* A tag scanned from Inventory: a new one starts pairing in the pantry, where each row offers itself. */
+function receiveContainerLookup(reply)
+{
+  if (reply.mode == 'unpaired')
+  {
+    g_container_pairing = {tag:reply.tag, item_key:''};
+    g_container_note = '';
+    g_container_empty = '';
+    g_active_tab = 'pantry';
+    render();
+    window.scrollTo({top:0, behavior:'instant'});
+    return;
+  }
+  g_container_message = 'This tag is already paired with ' + containerLabel(findContainer(reply.tag)) + '.';
+  render();
+}
+
+function requestContainers(body, route)
+{
+  if (g_container_request) return;
+  g_container_request = body.action;
+  g_container_error = '';
+  updateContainerControls();
+  let request = new XMLHttpRequest();
+  request.open('POST', '/api/containers');
+  request.responseType = 'json';
+  request.timeout = 5000;
+  request.setRequestHeader('Content-Type', 'application/json');
+  request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+  request.onload = finishContainerRequest;
+  request.onerror = finishContainerRequest;
+  request.ontimeout = finishContainerRequest;
+  request.onabort = finishContainerRequest;
+  request.send(JSON.stringify(body));
+
+  function finishContainerRequest()
+  {
+    g_container_request = '';
+    let reply = request.response;
+    if (request.status != 200 || !reply)
+    {
+      g_container_error = reply?.error || 'The Pi did not answer. Check its connection and try again.';
+      if (route == 'inventory') render();
+      else updateContainerControls();
+    }
+    else
+    {
+      if (reply.containers) g_containers = reply.containers;
+      if (route == 'inventory' && reply.desk_water)
+      {
+        g_container_pairing = null;
+        g_container_message = 'That tag belongs to desk water.';
+        render();
+      }
+      else if (route == 'inventory' && body.action == 'lookup') receiveContainerLookup(reply);
+      else if (route == 'inventory')
+      {
+        g_container_pairing = null;
+        g_container_message = ('Tag paired. ' + reply.message).trim();
+        render();
+      }
+      else if (reply.desk_water) g_container_tap = {tag:reply.tag, mode:'desk_water', message:'That tag belongs to desk water.'};
+      else if (route == 'panel') g_container_tap = reply;
+      updateContainerControls();
+    }
+    let queued_tag = g_container_queued_tag;
+    g_container_queued_tag = '';
+    if (queued_tag && containerContextKey()) sendContainerTap(queued_tag);
+  }
+}
+
+function findContainer(tag)
+{
+  for (let container of g_containers || [])
+  {
+    if (container.tag == tag) return container;
+  }
+  return null;
+}
+
+function containerTimeText(at)
+{
+  return at.slice(0, 10) + ' ' + at.slice(11, 16);
+}
+
+function containerWeightText(reading)
+{
+  if (reading.net_g != null) return fmt1(reading.net_g) + ' g net';
+  return fmt1(reading.gross_g) + ' g with container';
+}
+
+function containerLabel(container)
+{
+  let item = findScoopItem(container.item_key);
+  let label = item ? item.name : 'Missing pantry item';
+  if (container.note) label += ' (' + container.note + ')';
+  return label;
+}
+
+/* While a tag from Inventory waits for its item, every pantry row offers itself. */
+function containerPickActive()
+{
+  return g_container_pairing != null;
+}
+
+function renderContainerPairingBanner()
+{
+  if (!g_container_pairing) return '';
+  return `<div id="container-pairing-banner" class="addform" role="status">
+    <span>Pairing a new tag. Tap <strong>use for tag</strong> on the item it holds.</span>
+    <button type="button" class="smallbtn" data-a="container-pair-cancel">Cancel pairing</button>
+  </div>`;
+}
+
+function pickContainerItem(key)
+{
+  g_container_pairing.item_key = key;
+  g_active_tab = 'inventory';
+  render();
+  scrollBelowTabs(document.getElementById('container-pairing'));
+  document.getElementById('container-note').focus({preventScroll:true});
+}
+
+function renderContainerPairFields(tag, disabled)
+{
+  return `<input id="container-note" aria-label="Container note" placeholder="note, e.g. IKEA jar" maxlength="64" value="${esc(g_container_note)}">
+    <span class="unitinput">
+      <input id="container-empty" type="text" inputmode="decimal" aria-label="Empty container weight" placeholder="empty (optional)" value="${esc(g_container_empty)}">
+      <span class="unitghost" aria-hidden="true">g</span>
+    </span>
+    <button type="button" class="smallbtn" data-a="container-pair" data-tag="${esc(tag)}"${disabled}>Pair tag</button>`;
+}
+
+function renderContainerLine(container, reading_id)
+{
+  let latest = container.readings[0];
+  let text = containerLabel(container);
+  if (!latest) return `<div class="container-line">${esc(text)} · no readings yet</div>`;
+
+  text += ' · ' + containerWeightText(latest) + ' · ' + containerTimeText(latest.at);
+  let previous = container.readings[1];
+  if (previous)
+  {
+    let change = round1(latest.gross_g - previous.gross_g);
+    text += ` · ${change > 0 ? '+' : ''}${fmt1(change)} g since ${containerTimeText(previous.at)}`;
+  }
+  let h = `<div class="container-line"><span>${esc(text)}</span>`;
+  if (latest.id == reading_id)
+  {
+    let disabled = g_container_request ? ' disabled' : '';
+    h += ` <button type="button" class="smallbtn" data-a="container-empty-weight" data-tag="${esc(container.tag)}" data-grams="${latest.gross_g}"${disabled}>Use as empty weight</button>
+      <button type="button" class="smallbtn" data-a="container-void" data-tag="${esc(container.tag)}" data-id="${esc(latest.id)}"${disabled}>Void reading</button>`;
+  }
+  return h + '</div>';
+}
+
+function containerPanelMessage()
+{
+  let message = g_container_error || (g_container_nfc_error ? g_container_nfc_status : g_container_tap?.message || g_container_nfc_status);
+  if (!window.NDEFReader && !message) message = 'Use Chrome on an NFC-capable Android phone to scan container tags.';
+  return message ? `<span class="hint" role="status">${esc(message)}</span>` : '';
+}
+
+function renderContainerPairControls()
+{
+  let key = g_edit_item_key;
+  let tap = g_container_tap;
+  let disabled = g_container_request ? ' disabled' : '';
+  let h = '<div class="mass-section-head">Container tags</div>' + containerPanelMessage();
+  if (tap?.mode == 'unpaired')
+  {
+    h += `<div class="pantry-editor-row">
+        <span>New tag for <strong>${esc(findScoopItem(key)?.name || '')}</strong></span>
+        ${renderContainerPairFields(tap.tag, disabled)}
+      </div>`;
+  }
+  if (tap?.mode == 'paired')
+    h += `<span class="hint">This tag is already paired with ${esc(containerLabel(findContainer(tap.tag)))}.</span>`;
+  for (let container of g_containers || [])
+  {
+    if (container.item_key == key) h += renderContainerLine(container, '');
+  }
+  return h;
+}
+
+function renderContainerWeighControls()
+{
+  let key = g_scale_item_key;
+  let tap = g_container_tap;
+  let disabled = g_container_request ? ' disabled' : '';
+  let h = '<div class="mass-section-head">Containers</div>' + containerPanelMessage();
+  if (tap?.mode == 'waiting')
+    h += `<button type="button" class="smallbtn" data-a="container-tap" data-tag="${esc(tap.tag)}"${disabled}>Weigh again</button>`;
+  if (tap?.mode == 'unpaired')
+    h += '<span class="hint">This tag is not paired yet. Pair it from the ✎ beside the item\'s name or the Inventory tab.</span>';
+  for (let container of g_containers || [])
+  {
+    let tapped = tap?.tag == container.tag;
+    if (container.item_key != key && !tapped) continue;
+    h += renderContainerLine(container, tapped ? tap.reading_id : '');
+    if (container.item_key != key)
+      h += `<span class="hint">This container holds ${esc(findScoopItem(container.item_key)?.name || 'another item')}.</span>`;
+  }
+  return h;
+}
+
+function renderContainerInventory()
+{
+  let disabled = g_container_request ? ' disabled' : '';
+  let listen_label = g_container_listen ? 'Stop listening' : 'Pair new tag';
+  let h = `<div class="mass-section-head">Container inventory</div>
+    <div class="btnrow2">
+      <button type="button" class="smallbtn" data-a="container-listen"${disabled || (g_container_pairing ? ' disabled' : '')}>${listen_label}</button>
+      <button type="button" class="smallbtn" data-a="container-refresh"${disabled}>Refresh</button>
+    </div>`;
+  let message = g_container_error || (g_container_nfc_error ? g_container_nfc_status : '');
+  if (!message && g_container_listen) message = g_container_nfc_status || 'Tap the new tag.';
+  if (!message) message = g_container_message;
+  if (message) h += `<p class="hint" role="status">${esc(message)}</p>`;
+
+  let pairing = g_container_pairing;
+  if (pairing)
+  {
+    let item = findScoopItem(pairing.item_key);
+    h += `<div id="container-pairing" class="addform">
+      <span>New tag for <strong>${esc(item ? item.name : 'no item yet')}</strong></span>
+      <button type="button" class="smallbtn" data-a="container-choose">${item ? 'Change item' : 'Choose item'}</button>
+      ${item ? renderContainerPairFields(pairing.tag, disabled) : ''}
+      <button type="button" class="smallbtn" data-a="container-pair-cancel">Cancel</button>
+    </div>`;
+  }
+  if (!g_containers) return h;
+  if (!g_containers.length) return h + '<p class="hint">No containers yet.</p>';
+
+  let containers = g_containers.slice();
+  containers.sort(function compareInventoryContainers(a, b)
+  {
+    return containerLabel(a).localeCompare(containerLabel(b));
+  });
+  h += '<ul class="container-inventory">';
+  for (let container of containers)
+  {
+    let latest = container.readings[0];
+    let text = containerLabel(container);
+    text += latest ? ' · ' + containerWeightText(latest) + ' · ' + containerTimeText(latest.at) : ' · no readings yet';
+    h += `<li>${esc(text)}</li>`;
+  }
+  return h + '</ul>';
+}
+
+function updateContainerControls()
+{
+  let pair_controls = document.getElementById('container-pair-controls');
+  if (pair_controls) pair_controls.innerHTML = renderContainerPairControls();
+  let weigh_controls = document.getElementById('container-weigh-controls');
+  if (weigh_controls) weigh_controls.innerHTML = renderContainerWeighControls();
+  let inventory = document.getElementById('container-inventory');
+  if (inventory) inventory.innerHTML = renderContainerInventory();
+}
+
+function pairContainer(tag)
+{
+  let empty_text = g_container_empty.trim();
+  let empty_g = empty_text ? Number(empty_text) : null;
+  let inventory = g_container_pairing?.tag == tag;
+  let item_key = inventory ? g_container_pairing.item_key : g_edit_item_key;
+  if (empty_text && !(empty_g >= 0))
+  {
+    g_container_error = 'Enter the empty weight in grams, or leave it blank.';
+    updateContainerControls();
+    return;
+  }
+  requestContainers({action:'pair', tag:tag, item_key:item_key, note:g_container_note.trim(), empty_g:empty_g}, inventory ? 'inventory' : 'panel');
+}
+
 function renderDeskWaterControls()
 {
   if (!window.NDEFReader && !g_desk_water_nfc_status) return '';
@@ -12180,7 +12632,7 @@ function renderDeskWaterControls()
   let message = g_desk_water_error || (g_desk_water_nfc_error ? g_desk_water_nfc_status : state?.message || g_desk_water_nfc_status);
   let disabled = g_desk_water_request ? ' disabled' : '';
   let h = `<div class="addform">
-    <button type="button" class="smallbtn" data-a="desk-water-nfc">${active ? 'Stop NFC scanning' : 'Enable desk-water NFC'}</button>`;
+    <button type="button" class="smallbtn" data-a="desk-water-nfc">${active ? 'Stop NFC scanning' : 'Enable NFC tags'}</button>`;
   if (state && !g_desk_water_check_status)
   {
     let label = state.recording ? (state.active_name || 'Desk water') + ' recording' : 'Desk water off';
@@ -12370,17 +12822,19 @@ function render(preserve_pantry_position = false)
   </div>`;
 
   h += `<section id="desk-water-controls" aria-label="Desk water">${renderDeskWaterControls()}</section>`;
-  if (g_active_tab != 'mass') h += renderTargetRow();
+  if (g_active_tab != 'mass' && g_active_tab != 'inventory') h += renderTargetRow();
   h += renderTabBar();
 
   if (g_active_tab == 'trends') h += renderTrendsSection();
   else if (g_active_tab == 'loadout') h += renderLoadoutSection();
   else if (g_active_tab == 'mass') h += renderMassSection();
+  else if (g_active_tab == 'inventory') h += `<section id="container-inventory">${renderContainerInventory()}</section>`;
   else h += renderScoopSection();
 
   app.innerHTML = h;
   renderPrintList();
   fitDraftTextareas();
+  syncContainerNfc();
   if (preserve_pantry_position)
   {
     let new_top = document.querySelector('.pantrytable').getBoundingClientRect().top;
@@ -12414,7 +12868,7 @@ function renderItemRow(item, is_today, indent, context)
   /* barcode could be shown beside the brand with: item.barcode ? ' · ' + esc(item.barcode) : '' */
   h += `<tr class="scooprow${row_class}" data-pantry-key="${esc(item.key)}" data-pantry-context="${esc(context)}">
     <td>
-      <span class="foodname"><button class="favoritebtn" data-a="favorite-toggle" data-key="${esc(item.key)}" aria-pressed="${itemIsFavorite(item)}" aria-label="${esc((itemIsFavorite(item) ? 'Unfavorite ' : 'Favorite ') + item.name)}" title="${itemIsFavorite(item) ? 'Unfavorite' : 'Favorite'}">${itemIsFavorite(item) ? '★' : '☆'}</button><span class="pantry-food-icon" aria-hidden="true">${esc(quickLogIcon(item))}</span>&nbsp;${esc(item.name)}&nbsp;<button class="editbtn" data-a="scoop-edit-open" data-key="${item.key}" data-context="${esc(context)}" title="edit name/brand/barcode/volume/scoop/protein/kcal/tags"${recipe_item ? ' disabled' : ''}>✎</button>
+      <span class="foodname"><button class="favoritebtn" data-a="favorite-toggle" data-key="${esc(item.key)}" aria-pressed="${itemIsFavorite(item)}" aria-label="${esc((itemIsFavorite(item) ? 'Unfavorite ' : 'Favorite ') + item.name)}" title="${itemIsFavorite(item) ? 'Unfavorite' : 'Favorite'}">${itemIsFavorite(item) ? '★' : '☆'}</button><span class="pantry-food-icon" aria-hidden="true">${esc(quickLogIcon(item))}</span>&nbsp;${esc(item.name)}&nbsp;<button class="editbtn" data-a="scoop-edit-open" data-key="${item.key}" data-context="${esc(context)}" title="edit name/brand/barcode/volume/scoop/protein/kcal/tags"${recipe_item ? ' disabled' : ''}>✎</button>${containerPickActive() ? `<button type="button" class="smallbtn container-pick" data-a="container-pick" data-key="${esc(item.key)}">use for tag</button>` : ''}
         <span class="unit">${esc(item.brand || '')}${is_recipe ? '<span class="recipe-label" title="Recipe">recipe</span>' : ''}</span>
       </span>
     </td>
@@ -13572,7 +14026,7 @@ function renderQuickLog()
 
 function renderScoopSection()
 {
-  let h = renderPantryDaySummary();
+  let h = renderContainerPairingBanner() + renderPantryDaySummary();
   let is_editable = viewDateIsEditable();
 
   h += renderQuickLog();
@@ -13807,6 +14261,16 @@ document.addEventListener('input', function handleProteinInput(ev)
   if (target.id == 'desk-water-name')
   {
     g_desk_water_name = target.value;
+    return;
+  }
+  if (target.id == 'container-note')
+  {
+    g_container_note = target.value;
+    return;
+  }
+  if (target.id == 'container-empty')
+  {
+    g_container_empty = target.value;
     return;
   }
   if (target.id == 'barcode-test-value')
@@ -14441,6 +14905,7 @@ document.addEventListener('click', function handleProteinClick(ev)
       {
         saveLocalText(DESK_WATER_NFC_KEY, null);
         stopNfcScan('NFC scan stopped.');
+        syncContainerNfc();
       }
       else startNfcScan('desk');
       return;
@@ -14449,6 +14914,56 @@ document.addEventListener('click', function handleProteinClick(ev)
       let command = target.dataset.command;
       requestDeskWater({action:command, tag:g_desk_water_state?.tag || '', name:g_desk_water_name.trim(),
                         measurement:g_desk_water_state?.measurement?.id, reference:g_desk_water_reference});
+      return;
+
+    case 'container-pick':
+      pickContainerItem(target.dataset.key);
+      return;
+
+    case 'container-listen':
+      g_container_message = '';
+      g_container_error = '';
+      if (!window.NDEFReader)
+      {
+        g_container_error = 'Use Chrome on an NFC-capable Android phone to scan tags.';
+        render();
+        return;
+      }
+      g_container_listen = !g_container_listen;
+      render();
+      return;
+
+    case 'container-choose':
+      g_active_tab = 'pantry';
+      render();
+      window.scrollTo({top:0, behavior:'instant'});
+      return;
+
+    case 'container-pair-cancel':
+      g_container_pairing = null;
+      g_container_message = 'Pairing cancelled.';
+      render();
+      return;
+
+    case 'container-refresh':
+      requestContainers({action:'list'}, 'list');
+      return;
+
+    case 'container-tap':
+      requestContainers({action:'tap', tag:target.dataset.tag}, 'panel');
+      return;
+
+    case 'container-pair':
+      pairContainer(target.dataset.tag);
+      return;
+
+    case 'container-void':
+      if (!window.confirm('Void this container reading? It stays in the history as voided.')) return;
+      requestContainers({action:'void', tag:target.dataset.tag, reading_id:target.dataset.id}, 'panel');
+      return;
+
+    case 'container-empty-weight':
+      requestContainers({action:'update', tag:target.dataset.tag, empty_g:Number(target.dataset.grams)}, 'panel');
       return;
 
     case 'desk-water-undo':
@@ -14468,8 +14983,9 @@ document.addEventListener('click', function handleProteinClick(ev)
 
     case 'tab-open':
       flushPendingInputSave();
-      g_active_tab = target.dataset.tab == 'trends' || target.dataset.tab == 'mass' ? target.dataset.tab : 'pantry';
+      g_active_tab = ['trends', 'mass', 'inventory'].includes(target.dataset.tab) ? target.dataset.tab : 'pantry';
       if (g_active_tab == 'mass') refreshBluetoothWeighIns();
+      if (g_active_tab == 'inventory') requestContainers({action:'list'}, 'list');
       render();
       document.getElementById('tab-top').scrollIntoView({behavior:'instant', block:'start'});
       g_tab_sync_pending = true;
@@ -15342,6 +15858,7 @@ function retryMissingAppResources()
   request.onload = finishStorageDownload;
   request.onerror = failStorageDownload;
   request.ontimeout = failStorageDownload;
+  request.onabort = failStorageDownload;
   request.send();
 
   function finishStorageDownload()
@@ -15482,6 +15999,7 @@ if (readUnsyncedFlag())
 }
 resumeDeskWaterNfc();
 refreshDeskWaterIndicator();
+requestContainers({action:'list'}, 'list');
 load();
 </script>
 </body>

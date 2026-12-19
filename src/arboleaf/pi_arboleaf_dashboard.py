@@ -7,6 +7,7 @@ import time
 import urllib.parse
 
 import arboreader
+import containers
 import cs10e_probe
 import desk_water
 import water
@@ -271,6 +272,18 @@ def postWater(handler):
     return sendJson(handler, 202, readWater())
 
 
+def postContainers(handler):
+    length = handler.headers.get('Content-Length')
+    if length == None or not length.isdecimal() or int(length) > 1024:
+        return sendJson(handler, 400, {'error': 'Container body must be at most 1024 bytes.'})
+    try:
+        body = json.loads(handler.rfile.read(int(length)))
+    except ValueError:
+        body = None
+    code, reply = containers.applyContainerControl(body, readState)
+    return sendJson(handler, code, reply)
+
+
 def postRequest(handler):
     # A custom header keeps cross-origin forms from changing the scale connection.
     if handler.headers.get('X-Arboleaf-Control') != 'dashboard':
@@ -285,6 +298,8 @@ def postRequest(handler):
         return sendJson(handler, 202, readBattery())
     if handler.path in ('/api/water', '/api/desk-water'):
         return postWater(handler)
+    if handler.path == '/api/containers':
+        return postContainers(handler)
     actions = {'/api/connect': True, '/api/disconnect': False}
     if handler.path not in actions:
         return sendJson(handler, 404, {'error': 'Not found.'})

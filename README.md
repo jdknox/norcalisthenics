@@ -74,43 +74,32 @@ from JSON storage to TSV storage.
 
 ## Publish the served checkout
 
-For a quick deploy to the live Pi, run [deploy.sh](deploy.sh):
+To deploy to the live Pi, run [deploy.sh](deploy.sh) from the repo root:
 
 ```sh
-./deploy.sh
+./deploy.sh                              # the committed files (HEAD)
+./deploy.sh --wip protein-loadout.html   # HEAD plus your uncommitted copy of each named file
+./deploy.sh --wip                        # HEAD plus every uncommitted change, after you confirm
 ```
 
-It backs up the Pi's live storage, scale readings, and desk-water state under
-`~/protein-deploy-backups/`, then applies tracked changes relative to `HEAD`,
-including deletions and staged additions. Untracked files are skipped. It saves
-replaced and removed files with the backup and protects runtime data. It doesn't
-commit, push, or pull. The live site still uses its regular database.
+Each deploy sends a complete snapshot, so the Pi always ends up matching it,
+whatever it had before. Plain `./deploy.sh` ignores uncommitted edits, including
+other people's. `--wip` lets you test on the phone before committing. Name
+files relative to the repo root.
 
-For a Git deploy, commit locally, then run `./deploy.sh --git`. If you used
-the direct deploy first, review `git status` on the Pi and stash or restore
-only the test files that would block the pull.
+First it backs up the Pi's live storage, scale readings, and desk-water state
+under `~/protein-deploy-backups/`. Replaced files go into that backup. So do
+files the previous deploy installed that the new snapshot no longer has. Files
+the Pi created, such as `data/` storage, are never touched. Local secrets,
+agent notes and `data/backups` are never sent.
 
-Use `./deploy.sh --git -f` to clean up a matching direct deploy automatically.
-It checks only Pi paths the incoming commit could replace, leaving unrelated
-files alone. If the affected files match the local commit, it stashes the
-tracked changes and moves matching untracked files to a private backup under
-`~/protein-deploy-backups/`. After the pull, it deletes each backup copy only
-if the installed file matches its original hash and mode. Mismatches or a failed
-pull leave copies available for recovery. A preflight mismatch stops the deploy
-before any cleanup or push.
+The Pi doesn't use git for the site. `deploy-version.json` records the commit
+and any WIP files, and the site's version label shows them. A WIP deploy is
+versioned by its deploy time. Deploying doesn't commit or push; push to your
+remotes yourself.
 
-The Git deploy pushes `forgejo` first, runs
-`ssh -t rpi 'cd dev/norcalisthenics && git pull --ff-only'`, then pushes every
-other remote. Like `git pushall`, it reads the push list from `git remote` and
-uses short SSH timeouts for Git pushes, so configured remotes stay in sync.
-A failed Forgejo push or server pull stops deployment. After the pull, every
-remaining remote is attempted; any failed push makes the script exit with a
-failure status. Git handles local changes and branch divergence normally,
-without automatic stashing or resetting. The script also works when invoked
-from another local directory.
-
-Both modes tell you to reload the site and warn when the running Python server
-needs a restart. Neither mode restarts it automatically.
+It tells you to reload the site and warns when the running Python server needs
+a restart. It doesn't restart the server itself.
 
 The protein server exposes the filtered water/mass export at
 `https://protein.proovd.com/api/protein-water-mass.csv`, alongside

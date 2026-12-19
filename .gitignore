@@ -20,3 +20,6 @@ __pycache__/
 /data/arboleaf/btsnoop_hci.log*
 /data/arboleaf/bugreport-*.zip
 /data/arboleaf/bt.txt
+# Written on the Pi by deploy.sh.
+/deploy-version.json
+/.deploy-manifest*

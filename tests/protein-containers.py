@@ -1,0 +1,200 @@
+"""Run from the repo root with python3 tests/protein-containers.py /path/to/chrome."""
+
+import atexit
+import http.server
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+fixture = tempfile.TemporaryDirectory(prefix='protein-container-test-')
+atexit.register(fixture.cleanup)
+os.environ['ARBOLEAF_STATE_DIR'] = fixture.name + '/arboleaf'
+sys.path.insert(0, 'src/arboleaf')
+import containers
+
+
+scale = {'connected': False}
+
+
+def settleScale(*weights):
+    now = time.time()
+    history = []
+    start = now - 10*len(weights)
+    for grams in weights:
+        history.append({'start': start, 'end': start + 5, 'mean': grams, 'sd': 0})
+        start += 10
+    history[-1]['end'] = now
+    scale.update({'connected': True, 'history': history, 'live_values': [{'time': now, 'unit': 'g', 'flags': 8}]})
+
+
+def readScale():
+    return scale
+
+
+def answerContainers(handler):
+    body = json.loads(handler.rfile.read(int(handler.headers['Content-Length'])))
+    code, reply = containers.applyContainerControl(body, readScale)
+    text = json.dumps(reply).encode()
+    handler.send_response(code)
+    handler.send_header('Content-Type', 'application/json')
+    handler.send_header('Content-Length', str(len(text)))
+    handler.end_headers()
+    handler.wfile.write(text)
+
+
+def quiet(handler, *arguments):
+    return
+
+
+# The standard-library HTTP server requires a handler subclass; it stands in for the Pi dashboard.
+class FakeDashboard(http.server.BaseHTTPRequestHandler):
+    do_POST = answerContainers
+    log_message = quiet
+
+
+def main(chrome):
+    dashboard = http.server.HTTPServer(('127.0.0.1', 0), FakeDashboard)
+    threading.Thread(target=dashboard.serve_forever, daemon=True).start()
+    os.environ['ARBOLEAF_DASHBOARD_PORT'] = str(dashboard.server_address[1])
+    harness = runpy.run_path('tests/protein-offline-cache.py')
+    cdp = harness['cdp']
+    evaluate = harness['evaluate']
+    waitFor = harness['waitFor']
+    items = [{'key':'oats1', 'name':'Oats', 'scoop_g':40, 'protein_g':5, 'kcal':150, 'tags':[]},
+             {'key':'rice1', 'name':'Rice', 'scoop_g':50, 'protein_g':3, 'kcal':180, 'tags':[]}]
+    handle = open(fixture.name + '/storage.json', 'w', encoding='utf-8')
+    json.dump({'protein-loadout:v1':{'foods':[], 'scoop_items':items, 'log':{}}}, handle)
+    handle.close()
+    server, port = harness['startServer'](0, fixture.name)
+    browser = subprocess.Popen([
+        'sh', '-c', 'exec "$@" 3<&0 4>&1', 'chrome-pipe', chrome, '--headless=new', '--disable-gpu',
+        '--no-sandbox', '--remote-debugging-pipe', '--user-data-dir=' + fixture.name + '/chrome', 'about:blank'
+    ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    atexit.register(harness['stopProcess'], browser)
+    target = cdp(browser, 'Target.createTarget', {'url':'about:blank'})['result']['targetId']
+    session = cdp(browser, 'Target.attachToTarget', {'targetId':target, 'flatten':True})['result']['sessionId']
+    cdp(browser, 'Page.navigate', {'url':f'http://127.0.0.1:{port}/protein-loadout.html'}, session)
+    waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight && !g_container_request')
+    assert evaluate(browser, session, '''(function installTestReader()
+    {
+      window.NDEFReader = function TestNdefReader()
+      {
+        let reader = new EventTarget();
+        reader.scan = function testScan()
+        {
+          return {then:function testScanReady(done) { done(); }};
+        };
+        window.test_nfc = reader;
+        return reader;
+      };
+      window.confirm = function testConfirm() { return true; };
+      window.tapTestTag = function tapTestTag(serial)
+      {
+        g_container_last_tag = '';
+        let event = new Event('reading');
+        event.serialNumber = serial;
+        test_nfc.dispatchEvent(event);
+      };
+      return !g_nfc_scan && g_containers.length == 0;
+    })()''')
+
+    # The edit panel beside the name pairs a new tag without weighing it.
+    evaluate(browser, session, '''document.querySelector('[data-a="scoop-edit-open"][data-key="oats1"]').click()''')
+    assert evaluate(browser, session, 'g_nfc_scan.mode == "container" && Boolean(document.getElementById("container-pair-controls"))')
+    evaluate(browser, session, 'tapTestTag("04:AA:10")')
+    waitFor(browser, session, '''g_container_tap && g_container_tap.mode == "unpaired" &&
+      document.getElementById('container-pair-controls').textContent.includes('New tag for Oats') &&
+      !document.querySelector('[data-a="container-pick"]')''')
+    settleScale(0.0, 612.0)
+    evaluate(browser, session, '''(function pairTestTag()
+    {
+      let note = document.getElementById('container-note');
+      note.value = 'IKEA jar';
+      note.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('[data-a="container-pair"]').click();
+    })()''')
+    waitFor(browser, session, 'g_container_tap.mode == "recorded" && !g_container_request')
+    first = evaluate(browser, session, 'g_container_tap.reading_id')
+    assert evaluate(browser, session, '''document.querySelector('#container-pair-controls .container-line').textContent.includes('Oats (IKEA jar) · 612.0 g with container')''')
+    # A paired tag scanned in the edit panel is only identified.
+    evaluate(browser, session, 'tapTestTag("04:aa:10")')
+    waitFor(browser, session, '''!g_container_request && g_container_tap.mode == "paired" &&
+      document.getElementById('container-pair-controls').textContent.includes('already paired with Oats (IKEA jar)')''')
+    evaluate(browser, session, 'cancelScoopEdit()')
+    assert evaluate(browser, session, '!g_nfc_scan')
+
+    # With no panel open, a paired tag opens the item's logged-amount panel and weighs it there.
+    settleScale(0.0, 612.0)
+    evaluate(browser, session, 'g_container_last_tag = ""; receiveTagForContainers("04:aa:10", "desk")')
+    waitFor(browser, session, '''!g_container_request && g_scale_item_key == "oats1" && g_nfc_scan.mode == "container" &&
+      g_container_tap.reading_id != ''' + json.dumps(first) + ''' &&
+      Boolean(document.querySelector('#container-weigh-controls [data-a="container-void"]'))''')
+    first = evaluate(browser, session, 'g_container_tap.reading_id')
+    evaluate(browser, session, 'tapTestTag("04:aa:10")')
+    waitFor(browser, session, '!g_container_request')
+    assert evaluate(browser, session, 'g_container_tap.reading_id') == first
+
+    # A new weight shows the change; voiding returns to the reading before it.
+    settleScale(0.0, 570.5)
+    evaluate(browser, session, 'tapTestTag("04:aa:10")')
+    waitFor(browser, session, '!g_container_request && g_container_tap.reading_id != ' + json.dumps(first))
+    assert evaluate(browser, session, '''document.querySelector('#container-weigh-controls .container-line').textContent.includes('570.5 g with container') &&
+      document.querySelector('#container-weigh-controls .container-line').textContent.includes('-41.5 g since')''')
+    evaluate(browser, session, '''document.querySelector('[data-a="container-void"]').click()''')
+    waitFor(browser, session, '!g_container_request && g_container_tap.message == "Reading voided."')
+    assert evaluate(browser, session, '''document.querySelector('#container-weigh-controls .container-line').textContent.includes('612.0 g with container')''')
+    settleScale(0.0, 570.5)
+    evaluate(browser, session, 'tapTestTag("04:aa:10")')
+    waitFor(browser, session, '!g_container_request && Boolean(document.querySelector("[data-a=container-empty-weight]"))')
+    evaluate(browser, session, '''document.querySelector('[data-a="container-empty-weight"]').click()''')
+    waitFor(browser, session, '!g_container_request && g_containers[0].empty_g == 570.5')
+
+    # Closing the panel stops the scan; the Inventory tab lists the container.
+    evaluate(browser, session, '''document.querySelector('[data-a="scoop-scale-close"]').click()''')
+    assert evaluate(browser, session, '!g_nfc_scan && !document.getElementById("container-inventory")')
+    evaluate(browser, session, '''document.querySelector('[data-a="tab-open"][data-tab="inventory"]').click()''')
+    waitFor(browser, session, '''!g_container_request &&
+      document.getElementById('container-inventory').textContent.includes('Oats (IKEA jar) · 0.0 g net')''')
+
+    # Inventory pairs a new tag: the pantry rows offer themselves, then the item returns to Inventory.
+    evaluate(browser, session, '''document.querySelector('[data-a="container-listen"]').click()''')
+    assert evaluate(browser, session, 'g_container_listen && g_nfc_scan.mode == "container"')
+    evaluate(browser, session, 'tapTestTag("04:aa:10")')
+    waitFor(browser, session, '''!g_container_request && !g_container_pairing &&
+      document.getElementById('container-inventory').textContent.includes('already paired with Oats (IKEA jar)')''')
+    evaluate(browser, session, '''document.querySelector('[data-a="container-listen"]').click()''')
+    evaluate(browser, session, 'tapTestTag("04:bb:20")')
+    waitFor(browser, session, '''!g_container_request && g_active_tab == 'pantry' &&
+      Boolean(document.getElementById('container-pairing-banner')) &&
+      Boolean(document.querySelector('[data-a="container-pick"][data-key="rice1"]'))''')
+    assert evaluate(browser, session, '''(function pickTestItem()
+    {
+      document.querySelector('[data-a="container-pick"][data-key="rice1"]').click();
+      if (g_active_tab != 'inventory' || document.activeElement.id != 'container-note') return false;
+      if (!document.getElementById('container-pairing').textContent.includes('New tag for Rice')) return false;
+      return !g_nfc_scan;
+    })()''')
+    settleScale(0.0, 300.0)
+    evaluate(browser, session, '''(function pairInventoryTag()
+    {
+      let note = document.getElementById('container-note');
+      note.value = 'Shelf bin';
+      note.dispatchEvent(new Event('input', {bubbles:true}));
+      document.querySelector('[data-a="container-pair"]').click();
+    })()''')
+    waitFor(browser, session, '''!g_container_request && !g_container_pairing &&
+      document.getElementById('container-inventory').textContent.includes('Rice (Shelf bin) · 300.0 g with container') &&
+      document.getElementById('container-inventory').textContent.includes('Tag paired.')''')
+    kinds = [row['kind'] for row in containers.readLedger()]
+    assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'update', 'pair', 'reading'], kinds
+    print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1])

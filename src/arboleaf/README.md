@@ -6,7 +6,7 @@ Three systemd services on `rpi`, all deployed by `./deploy.sh` (rsync to
 | Service | Script | Job |
 |---|---|---|
 | `pi_arboleaf_logger` | `arboreader.py` | Reads the CK10G kitchen scale over BLE (raw L2CAP/ATT, no BLE library). Records holds and desk-water sips. |
-| `pi_arboleaf_dashboard` | `pi_arboleaf_dashboard.py` + `dashboard.html` | Web page on `http://rpi:8012`. Shows live weight and holds, runs water sessions, sends sips. |
+| `pi_arboleaf_dashboard` | `pi_arboleaf_dashboard.py` + `dashboard.html` | Web page on `http://rpi:8012`. Shows live weight and holds, runs water sessions, sends sips, records pantry container readings. |
 | `pi_cs10e_logger` | `cs10e_probe.py` | Logs CS10E bathroom-scale weigh-ins to `cs10e-*-weights.csv`. |
 
 ## Kitchen scale data
@@ -26,8 +26,8 @@ Three systemd services on `rpi`, all deployed by `./deploy.sh` (rsync to
 Sips are only detected while a session is open. Start and stop it on the
 dashboard.
 
-On the HTTPS protein site in Chrome for Android, select **Enable desk-water
-NFC**, scan a tag and name its container. Tap the recording container's tag
+On the HTTPS protein site in Chrome for Android, select **Enable NFC tags**,
+scan a tag and name its container. Tap the recording container's tag
 before taking it off the scale to end the session. Put the container back and
 tap again. If its settled weight has changed by at least 2 g, choose a saved
 weight to compare against. Start with the current weight, log the confirmed
@@ -55,6 +55,31 @@ Files in `~/.local/state/norcalisthenics-arboleaf/`:
 - `water-containers.json` and `water-weights-<tag>.json`: container names and
   recent settled weights. Tagged starts also store their confirmed anchor in
   `water-sessions.csv`.
+
+## Pantry containers (`containers.py`)
+
+Pair a tag on the protein site (Chrome for Android) in either of two ways.
+
+- Open a pantry item's edit panel (the ✎ beside its name) and tap the new tag.
+- On the Inventory tab, select **Pair new tag** and tap the tag. Then tap
+  **use for tag** on the pantry item it holds.
+
+Add an optional note such as "IKEA jar" and an empty weight.
+
+Weighing happens in the item's logged-amount panel (the ✎ on the right). With
+**Enable NFC tags** on and no panel open, scanning a paired tag opens that
+panel and weighs the container. Each later tap there
+records the container's weight. A repeat tap on the same settled weight
+returns the same reading. The site's Inventory tab lists every container.
+
+A reading is the rise from the settled hold before the container to its own
+settled hold, so a re-tare, reset or power cycle doesn't change it. If the
+scale wasn't empty for 3 s before the container went on, nothing is recorded.
+If the hold before it wasn't near 0 g, the reading is kept with a warning.
+
+`container-readings.csv` (state dir) only grows. It holds pairings, updates,
+readings and voids. The container list is rebuilt from it. Tags already used
+for desk water are left to desk water.
 
 ## Debug tools
 
