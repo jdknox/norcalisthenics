@@ -12380,6 +12380,14 @@ function receiveContainerLookup(reply)
 function requestContainers(body, route)
 {
   if (g_container_request) return;
+  /* The Pi keeps the item's name in its ledger for the scale dashboard, so requests from an item's panel carry it. */
+  let item_key = body.item_key || containerWeighItem() || containerPairItem();
+  let item = item_key && body.action != 'list' ? findScoopItem(item_key) : null;
+  if (item && item.name.trim())
+  {
+    body.item_key = item_key;
+    body.name = item.name.trim().slice(0, 120);
+  }
   g_container_request = body.action;
   g_container_error = '';
   updateContainerControls();

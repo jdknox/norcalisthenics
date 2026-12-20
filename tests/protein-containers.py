@@ -226,6 +226,8 @@ def main(chrome):
     waitFor(browser, session, '''!g_container_request && !g_container_pairing &&
       document.getElementById('container-inventory').textContent.includes('Rice (Shelf bin) · 300.0 g with container') &&
       document.getElementById('container-inventory').textContent.includes('Tag paired.')''')
+    names = {tag: container['name'] for tag, container in containers.readContainers().items()}
+    assert names == {'04:aa:10': 'Oats', '04:bb:20': 'Rice'}, names
     kinds = [row['kind'] for row in containers.readLedger()]
     assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'update', 'pair', 'reading'], kinds
     print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list')

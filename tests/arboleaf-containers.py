@@ -123,17 +123,30 @@ def main():
     reply = control('update', note='IKEA jar')
     assert find(reply)['note'] == 'IKEA jar' and find(reply)['empty_g'] == 212.4
 
+    # Filling on the scale: the last reading's hold is lighter, but it is the container, not the empty scale.
+    fill_tag = '04:f1:11'
+    settleScale(0.0, 348.1)
+    control('pair', tag=fill_tag, item_key='water1')
+    scale['history'].append(hold(now + 1, now + 9, 353.5))
+    scale['live_values'] = [{'time': now + 9, 'unit': 'g', 'flags': 8}]
+    reply = control('tap', tag=fill_tag)
+    readings = find(reply, fill_tag)['readings']
+    assert readings[0]['gross_g'] == 353.5 and readings[0]['base_g'] == 0.0, readings
+    # Put down unscanned, then filled: the container's own hold weighs what it last did.
+    scale['history'] = [hold(now + 20, now + 25, 0.0), hold(now + 30, now + 35, 353.0), hold(now + 40, now + 49, 380.0)]
+    scale['live_values'] = [{'time': now + 49, 'unit': 'g', 'flags': 8}]
+    reply = control('tap', tag=fill_tag)
+    assert find(reply, fill_tag)['readings'][0]['gross_g'] == 380.5, find(reply, fill_tag)['readings']
+
     # Desk-water tags stay with desk water.
     water.writeWaterJson(f'{water.state_dir}/water-containers.json', {'04:dd:01': 'Desk glass'})
     assert control('tap', tag='04:dd:01') == {'tag': '04:dd:01', 'desk_water': True}
 
-    kinds = [row['kind'] for row in containers.readLedger()]
+    kinds = [row['kind'] for row in containers.readLedger() if row['tag'] == TAG]
     assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'void', 'update', 'update'], kinds
 
     # The dashboard history lists every reading newest first; changes skip voided readings.
-    containers.ITEMS_URL = 'http://127.0.0.1:9/api/storage?key=protein-loadout%3Av1'
-    assert containers.itemNames() == {}
-    history = containers.containerHistory(containers.readContainers()[TAG], {})
+    history = containers.containerHistory(containers.readContainers()[TAG])
     readings = history['readings']
     assert history['name'] == history['item_key'] and history['note'] == 'IKEA jar'
     assert len(readings) == 4 and [reading['at'] for reading in readings] == sorted([reading['at'] for reading in readings], reverse=True)
@@ -142,8 +155,29 @@ def main():
     assert kept[0]['change_g'] == round(kept[0]['gross_g'] - kept[1]['gross_g'], 1)
     assert all(reading['change_g'] == None for reading in readings if reading['voided'])
     assert all(reading['net_g'] == round(reading['gross_g'] - 212.4, 1) for reading in readings)
-    named = containers.containerHistory(containers.readContainers()[TAG], {history['item_key']: 'Oats'})
-    assert named['name'] == 'Oats'
+
+    # The site's requests carry the item's name; only a request about the container's own item records it.
+    item_key = history['item_key']
+    control('lookup', item_key='other-item', name='Rice')
+    assert containers.readContainers()[TAG]['name'] == ''
+    control('lookup', item_key=item_key, name='Oats')
+    control('lookup', item_key=item_key, name='Oats')
+    assert containers.containerHistory(containers.readContainers()[TAG])['name'] == 'Oats'
+    reply = control('lookup', item_key=item_key, name='Rolled oats')
+    assert find(reply)['name'] == 'Rolled oats'
+    assert [row['name'] for row in containers.readLedger() if row['kind'] == 'update' and row['name']] == ['Oats', 'Rolled oats']
+    assert find(control('lookup', item_key=item_key, name='bad\tname'))['name'] == 'Rolled oats'
+
+    # A ledger written before the name column gains it in its header; old rows read a blank name.
+    old_columns = containers.LEDGER_COLUMNS[:-1]
+    containers.ledger_path = fixture.name + '/old-ledger.csv'
+    water.appendRow(containers.ledger_path, ['id1', '2026-12-18T18:00:12-06:00', 'pair', '04:ee', 'oats1', 'jar', '', '', '', '', '', ''], old_columns)
+    assert containers.readContainers()['04:ee']['name'] == ''
+    control('lookup', tag='04:ee', item_key='oats1', name='Oats')
+    handle = open(containers.ledger_path)
+    assert handle.readline().strip() == ','.join(containers.LEDGER_COLUMNS)
+    handle.close()
+    assert containers.readContainers()['04:ee']['name'] == 'Oats' and containers.readContainers()['04:ee']['note'] == 'jar'
     print('PASS: container pairing, tare-independent readings, repeat taps, voids, updates and history')
 
 
