@@ -1,23 +1,32 @@
 #!/bin/sh
 set -eu
 
-# Deploys a complete snapshot of the site to the Pi, never a diff against the Pi's state.
+# Deploys the site to the Pi as a snapshot of HEAD, never a guess about the Pi's state.
 #
-#   deploy.sh                    the committed files (HEAD); uncommitted edits are ignored. Then
-#                                pushes HEAD to every remote and resets the Pi checkout's git to it
-#   deploy.sh --wip PATH...      HEAD plus the working-tree versions of the named files
-#   deploy.sh --wip              HEAD plus every uncommitted change, after confirmation
+#   deploy.sh [--full]                 the committed files (HEAD); uncommitted edits are ignored. Then
+#                                      pushes HEAD to every remote and resets the Pi checkout's git to it
+#   deploy.sh [--full] --wip PATH...   HEAD plus the working-tree versions of the named files
+#   deploy.sh [--full] --wip           HEAD plus every uncommitted change, after confirmation
 #
-# The Pi keeps a manifest of the files the last deploy installed. Files that drop out of the
-# snapshot are moved into that deploy's backup; anything the Pi made itself (data, logs) is
-# never touched. deploy-version.json tells the site which commit, and which WIP files, it runs.
+# deploy-version.json on the Pi records the commit and WIP files the last deploy installed, so a
+# deploy sends only what differs from that: files changed between that commit and HEAD, plus the
+# last deploy's WIP files and this one's. --full, or a Pi whose commit is unknown here, sends every
+# file and lets rsync compare checksums, which also repairs edits made on the Pi itself.
+#
+# The Pi keeps a manifest of the files the snapshot holds. Files that drop out of it are moved into
+# that deploy's backup; anything the Pi made itself (data, logs) is never touched.
 
 usage()
 {
-    printf '%s\n' 'Usage: deploy.sh [--wip [PATH...]]' >&2
+    printf '%s\n' 'Usage: deploy.sh [--full] [--wip [PATH...]]' >&2
     exit 2
 }
 
+full=0
+if [ "$#" -gt 0 ] && [ "$1" = --full ]; then
+    full=1
+    shift
+fi
 wip=0
 if [ "$#" -gt 0 ]; then
     if [ "$1" != --wip ]; then
@@ -48,24 +57,24 @@ isExcluded()
     return 1
 }
 
+# grep exits 1 when nothing matches; only a real error should stop the deploy.
+filterLines()
+{
+    grep "$@" || [ "$?" -eq 1 ]
+}
+
 snapshot_dir=$(mktemp -d "${TMPDIR:-/tmp}/protein-deploy.XXXXXXXX")
 trap 'rm -rf "$snapshot_dir"' EXIT
 site=$snapshot_dir/site
 mkdir "$site"
-git -C "$repo_dir" archive --format=tar HEAD | tar -x -C "$site"
-for path in .aws .env .agents .claude .codex data/backups data/restored-scale shared-storage.json \
-    data/shared-storage.json data/workout-data.tsv data/workout-library.tsv data/wii/wiiboard_weights.csv
-do
-    rm -rf "$site/$path"
-done
 
 wip_list=$snapshot_dir/wip
 : > "$wip_list"
 if [ "$wip" -eq 1 ]; then
     if [ "$#" -eq 0 ]; then
         # Every uncommitted change: edited, deleted and new files that git does not ignore.
-        git -C "$repo_dir" diff --name-only HEAD > "$snapshot_dir/changed"
-        git -C "$repo_dir" ls-files --others --exclude-standard >> "$snapshot_dir/changed"
+        git -C "$repo_dir" -c core.quotePath=false diff --name-only HEAD > "$snapshot_dir/changed"
+        git -C "$repo_dir" -c core.quotePath=false ls-files --others --exclude-standard >> "$snapshot_dir/changed"
         while IFS= read -r path; do
             if isExcluded "$path"; then
                 continue
@@ -89,61 +98,52 @@ if [ "$wip" -eq 1 ]; then
             printf '%s\n' "$path" >> "$wip_list"
         done
     fi
-    while IFS= read -r path; do
-        if isExcluded "$path"; then
-            printf 'Refusing to deploy %s: it stays on this machine.\n' "$path" >&2
-            exit 2
-        fi
-        if [ -d "$repo_dir/$path" ] && [ ! -L "$repo_dir/$path" ]; then
-            printf 'Name files, not directories: %s\n' "$path" >&2
-            exit 2
-        fi
-        if [ -e "$repo_dir/$path" ] || [ -L "$repo_dir/$path" ]; then
-            mkdir -p "$site/$(dirname "$path")"
-            rm -f "$site/$path"
-            cp -P "$repo_dir/$path" "$site/$path"
-        elif git -C "$repo_dir" cat-file -e "HEAD:$path" 2>/dev/null; then
-            rm -f "$site/$path"
-        else
-            printf 'No such file in the working tree or HEAD: %s\n' "$path" >&2
-            exit 2
-        fi
-    done < "$wip_list"
 fi
 
-# The site reads this instead of running git on the Pi. A WIP deploy is versioned by its
-# deploy time, so the page knows it is newer than the commit underneath it.
-git -C "$repo_dir" log -1 --format='%H%n%cI%n%B' HEAD > "$snapshot_dir/commit"
-python3 - "$snapshot_dir/commit" "$wip_list" "$site/deploy-version.json" <<'EOF'
-import datetime
-import json
-import sys
+# The files the snapshot holds: HEAD's tracked files minus the excluded ones, with the WIP files
+# that exist added and the ones deleted from the working tree taken out.
+: > "$snapshot_dir/wip-present"
+: > "$snapshot_dir/wip-deleted"
+while IFS= read -r path; do
+    if isExcluded "$path"; then
+        printf 'Refusing to deploy %s: it stays on this machine.\n' "$path" >&2
+        exit 2
+    fi
+    if [ -d "$repo_dir/$path" ] && [ ! -L "$repo_dir/$path" ]; then
+        printf 'Name files, not directories: %s\n' "$path" >&2
+        exit 2
+    fi
+    if [ -e "$repo_dir/$path" ] || [ -L "$repo_dir/$path" ]; then
+        printf '%s\n' "$path" >> "$snapshot_dir/wip-present"
+    elif git -C "$repo_dir" cat-file -e "HEAD:$path" 2>/dev/null; then
+        printf '%s\n' "$path" >> "$snapshot_dir/wip-deleted"
+    else
+        printf 'No such file in the working tree or HEAD: %s\n' "$path" >&2
+        exit 2
+    fi
+done < "$wip_list"
+git -C "$repo_dir" -c core.quotePath=false ls-tree -r --full-tree HEAD | sed -n 's/^[0-7]* blob [0-9a-f]*\t//p' > "$snapshot_dir/tree"
+while IFS= read -r path; do
+    if ! isExcluded "$path"; then
+        printf '%s\n' "$path"
+    fi
+done < "$snapshot_dir/tree" > "$snapshot_dir/head-files"
+{
+    filterLines -vxF -f "$snapshot_dir/wip-deleted" "$snapshot_dir/head-files"
+    cat "$snapshot_dir/wip-present"
+    printf '%s\n' deploy-version.json
+} | sort -u > "$snapshot_dir/files"
 
-commit_text = open(sys.argv[1]).read()
-commit, commit_date, message = commit_text.split('\n', 2)
-wip = [line for line in open(sys.argv[2]).read().split('\n') if line]
-deployed_at = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
-version = {'commit': commit, 'commit_date': commit_date, 'message': message.strip(), 'deployed_at': deployed_at,
-           'wip': wip, 'version': deployed_at if wip else commit_date}
-handle = open(sys.argv[3], 'w')
-json.dump(version, handle, indent=2)
-handle.write('\n')
-handle.close()
-EOF
-(cd "$site" && find . \( -type f -o -type l \) ! -name .deploy-manifest.new -print0 | sed -z 's|^\./||' | sort -z) > "$site/.deploy-manifest.new"
-
-# tests/deploy-snapshot.py builds the snapshot without contacting the Pi.
+# The commit and WIP files the Pi runs now. A test passes them in a file instead of asking the Pi.
 if [ -n "${DEPLOY_SNAPSHOT_ONLY-}" ]; then
-    mv "$site" "$DEPLOY_SNAPSHOT_ONLY"
-    exit 0
-fi
-
-printf 'Deploying %s' "$(git -C "$repo_dir" log -1 --format='%h %s' HEAD)"
-if [ -s "$wip_list" ]; then
-    printf ' plus %s uncommitted file(s)' "$(wc -l < "$wip_list" | tr -d ' ')"
-fi
-printf '\n%s\n' 'Connecting to rpi to back up live data...'
-backup_dir=$($ssh_command rpi '
+    cp "${DEPLOY_BASE_VERSION:-/dev/null}" "$snapshot_dir/base.json"
+else
+    printf 'Deploying %s' "$(git -C "$repo_dir" log -1 --format='%h %s' HEAD)"
+    if [ -s "$wip_list" ]; then
+        printf ' plus %s uncommitted file(s)' "$(wc -l < "$wip_list" | tr -d ' ')"
+    fi
+    printf '\n%s\n' 'Connecting to rpi to back up live data...'
+    pi_reply=$($ssh_command rpi '
 set -eu
 umask 077
 cd "$HOME"
@@ -171,9 +171,95 @@ printf "%s\n" "Verifying the archive..." >&2
 tar -tzf "$backup/site-data.tar.gz.partial" >/dev/null
 mv "$backup/site-data.tar.gz.partial" "$backup/site-data.tar.gz"
 printf "%s\n" "$backup"
+cat dev/norcalisthenics/deploy-version.json 2>/dev/null || true
 ')
-printf 'Pi data backup: %s\n' "$backup_dir/site-data.tar.gz"
+    backup_dir=$(printf '%s\n' "$pi_reply" | sed -n 1p)
+    printf '%s\n' "$pi_reply" | sed 1d > "$snapshot_dir/base.json"
+    printf 'Pi data backup: %s\n' "$backup_dir/site-data.tar.gz"
+fi
+python3 - "$snapshot_dir/base.json" > "$snapshot_dir/base" <<'EOF'
+import json
+import sys
 
+handle = open(sys.argv[1])
+text = handle.read()
+handle.close()
+try:
+    version = json.loads(text)
+except ValueError:
+    version = {}
+print(version.get('commit', ''))
+for path in version.get('wip', []):
+    print(path)
+EOF
+base_commit=$(sed -n 1p "$snapshot_dir/base")
+sed 1d "$snapshot_dir/base" > "$snapshot_dir/base-wip"
+if [ "$full" -eq 0 ] && { [ -z "$base_commit" ] || ! git -C "$repo_dir" cat-file -e "$base_commit^{commit}" 2>/dev/null; }; then
+    printf '%s\n' "The Pi's deployed commit is unknown here, so every file is sent."
+    full=1
+fi
+
+# Files to send: all of them, or those that changed since the Pi's commit, its WIP files and
+# this deploy's. Changed files the snapshot no longer holds are left to the manifest step.
+if [ "$full" -eq 1 ]; then
+    cp "$snapshot_dir/files" "$snapshot_dir/send"
+else
+    {
+        git -C "$repo_dir" -c core.quotePath=false diff --name-only --no-renames "$base_commit" HEAD
+        cat "$snapshot_dir/base-wip" "$wip_list"
+        printf '%s\n' deploy-version.json
+    } | sort -u > "$snapshot_dir/candidates"
+    filterLines -xF -f "$snapshot_dir/files" "$snapshot_dir/candidates" > "$snapshot_dir/send"
+fi
+{
+    cat "$snapshot_dir/wip-present"
+    printf '%s\n' deploy-version.json
+} > "$snapshot_dir/not-from-head"
+filterLines -vxF -f "$snapshot_dir/not-from-head" "$snapshot_dir/send" > "$snapshot_dir/from-head"
+if [ -s "$snapshot_dir/from-head" ]; then
+    # Literal pathspecs, so names with * or ? match only themselves; tar -i reads every archive
+    # when xargs splits a long list into several git archive runs.
+    sed 's/^/:(literal)/' "$snapshot_dir/from-head" |
+        xargs -d '\n' git -C "$repo_dir" archive --format=tar HEAD -- | tar -x -i -C "$site"
+fi
+while IFS= read -r path; do
+    mkdir -p "$site/$(dirname "$path")"
+    cp -P "$repo_dir/$path" "$site/$path"
+done < "$snapshot_dir/wip-present"
+
+# The site reads this instead of running git on the Pi. A WIP deploy is versioned by its
+# deploy time, so the page knows it is newer than the commit underneath it.
+git -C "$repo_dir" log -1 --format='%H%n%cI%n%B' HEAD > "$snapshot_dir/commit"
+python3 - "$snapshot_dir/commit" "$wip_list" "$site/deploy-version.json" <<'EOF'
+import datetime
+import json
+import sys
+
+commit_text = open(sys.argv[1]).read()
+commit, commit_date, message = commit_text.split('\n', 2)
+wip = [line for line in open(sys.argv[2]).read().split('\n') if line]
+deployed_at = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+version = {'commit': commit, 'commit_date': commit_date, 'message': message.strip(), 'deployed_at': deployed_at,
+           'wip': wip, 'version': deployed_at if wip else commit_date}
+handle = open(sys.argv[3], 'w')
+json.dump(version, handle, indent=2)
+handle.write('\n')
+handle.close()
+EOF
+tr '\n' '\0' < "$snapshot_dir/files" > "$site/.deploy-manifest.new"
+
+# tests/deploy-snapshot.py builds the snapshot without contacting the Pi.
+if [ -n "${DEPLOY_SNAPSHOT_ONLY-}" ]; then
+    mv "$site" "$DEPLOY_SNAPSHOT_ONLY"
+    exit 0
+fi
+
+if [ "$full" -eq 1 ]; then
+    printf 'Comparing all %s files with rpi...\n' "$(wc -l < "$snapshot_dir/files" | tr -d ' ')"
+else
+    printf 'Sending %s file(s) that differ from the Pi'"'"'s %s...\n' "$(wc -l < "$snapshot_dir/send" | tr -d ' ')" \
+        "$(git -C "$repo_dir" log -1 --format='%h' "$base_commit")"
+fi
 printf '%s\n' 'Uploading the snapshot to rpi...'
 (
     rsync_status=0

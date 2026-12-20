@@ -80,12 +80,19 @@ To deploy to the live Pi, run [deploy.sh](deploy.sh) from the repo root:
 ./deploy.sh                              # the committed files (HEAD)
 ./deploy.sh --wip protein-loadout.html   # HEAD plus your uncommitted copy of each named file
 ./deploy.sh --wip                        # HEAD plus every uncommitted change, after you confirm
+./deploy.sh --full                       # compare and send every file, e.g. after editing on the Pi
 ```
 
-Each deploy sends a complete snapshot, so the Pi always ends up matching it,
-whatever it had before. Plain `./deploy.sh` ignores uncommitted edits, including
-other people's. `--wip` lets you test on the phone before committing. Name
-files relative to the repo root.
+Each deploy leaves the Pi matching a complete snapshot, whatever it had before.
+Plain `./deploy.sh` ignores uncommitted edits, including other people's. `--wip`
+lets you test on the phone before committing. Name files relative to the repo
+root.
+
+The Pi's `deploy-version.json` records the commit and `--wip` files it runs. A
+deploy sends only the files that changed since that commit, plus the Pi's last
+`--wip` files and the new ones, so a small change uploads in a few seconds.
+When the Pi's commit is unknown here, or with `--full`, every file is compared
+by checksum.
 
 First it backs up the Pi's live storage, scale readings, and desk-water state
 under `~/protein-deploy-backups/`. Replaced files go into that backup. So do
