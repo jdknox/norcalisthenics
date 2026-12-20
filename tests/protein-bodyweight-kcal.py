@@ -81,7 +81,8 @@ def checkWaterIntake(connection, browser, session, evaluate, waitFor):
       document.querySelector('[data-tab="mass"]').click();''')
     waitFor(browser, session, 'document.querySelector("[data-water-session]") && !g_load_in_flight')
     assert evaluate(browser, session, '''document.querySelector('.mass-desk-water-subtotal').textContent == '(16 mL desk)' &&
-      document.querySelector('.mass-summary-top .val.water').textContent.trim() == '16 mL' ''')
+      document.querySelector('.mass-summary-top .val.water').textContent.trim() == '16 mL' &&
+      document.querySelector('.mass-desk-flasks').textContent == '0.02 flasks' ''')
     assert evaluate(browser, session, '''(() => {
       let groups = document.querySelectorAll('[data-water-session]');
       let group = groups[0];

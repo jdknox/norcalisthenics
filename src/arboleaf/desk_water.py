@@ -102,7 +102,10 @@ def applyWaterControl(body, scale_state):
         return 400, {'error': 'Invalid NFC tag ID.'}
     if action == 'status':
         if body.get('recording_only') == True:
-            return 200, {'recording': water.readSession() != None}
+            # The page polls this every few seconds; the latest weight draws the desk flask's water level.
+            reply = waterReply(tag)
+            latest_g = reply['weights'][0]['grams'] if reply['weights'] else None
+            return 200, {'recording': reply['recording'], 'latest_g': latest_g}
         return 200, waterReply(tag)
     if not tag or action not in ('tap', 'register', 'check', 'anchor', 'log', 'cancel'):
         return 400, {'error': 'Supply a tag and a desk-water action.'}

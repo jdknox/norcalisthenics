@@ -68,7 +68,7 @@ def main():
     reply = control('check')
     assert reply['mode'] == 'choose' and not reply['weights']
     assert control('anchor', measurement=reply['measurement']['id'])['recording']
-    assert control('status', recording_only=True) == {'recording': True}
+    assert control('status', recording_only=True) == {'recording': True, 'latest_g': 420}
     tracker = water.newTracker()
     water.trackSips(tracker, 420, hold(420), now)
     drink(tracker, 400)
@@ -76,7 +76,7 @@ def main():
     drink(tracker, 380)
     reply = tap()
     assert not reply['recording']
-    assert control('status', recording_only=True) == {'recording': False}
+    assert control('status', recording_only=True) == {'recording': False, 'latest_g': 380}
     weights = reply['weights']
     assert [weight['grams'] for weight in weights] == [380, 390, 400]
     assert all(weight['sip_id'] for weight in weights)

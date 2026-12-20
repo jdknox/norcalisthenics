@@ -232,7 +232,21 @@ def main(chrome):
     assert names == {'04:aa:10': 'Oats', '04:bb:20': 'Rice'}, names
     kinds = [row['kind'] for row in containers.readLedger()]
     assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'update', 'pair', 'reading'], kinds
-    print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list')
+
+    # The Hydration tab's desk flask fills to the latest desk-water weight minus the empty flask.
+    assert evaluate(browser, session, '''(() => {
+      g_active_tab = 'mass';
+      g_view_date = todayISO();
+      g_desk_water_latest_g = 735;
+      render();
+      let cell = document.getElementById('desk-flask-cell');
+      let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL' &&
+        Math.min(...[...cell.querySelectorAll('.desk-flask-water')].map(pixel => Number(pixel.getAttribute('y')))) == 71;
+      g_desk_water_latest_g = null;
+      updateDeskFlask();
+      return shown && document.getElementById('desk-flask-cell').hidden;
+    })()''')
+    print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list, desk flask')
 
 
 if __name__ == '__main__':

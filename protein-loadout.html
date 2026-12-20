@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261219-container-amounts">
+<link rel="stylesheet" href="protein.css?v=20261220-desk-flask-count">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -173,6 +173,9 @@ const DESK_WATER_NFC_KEY = 'protein-loadout:desk-water-nfc';
 const DESK_WATER_TAP_INTERVAL = 1500;
 const DESK_WATER_STATUS_INTERVAL = 5000;
 const DESK_WATER_STATUS_RETRY = 10000;
+// The desk flask: 1075 g holding 740 mL, which reaches the bottom of its shoulder.
+const DESK_FLASK_EMPTY_G = 335;
+const DESK_FLASK_SHOULDER_ML = 740;
 const MOBILE_FONT_SIZE_DEFAULT = 20;
 const MOBILE_FONT_SIZE_MIN = 16;
 const MOBILE_FONT_SIZE_MAX = 26;
@@ -901,6 +904,7 @@ let g_desk_water_nfc_status = '';
 let g_desk_water_nfc_error = false;
 let g_desk_water_state = null;
 let g_desk_water_recording = null;
+let g_desk_water_latest_g = null;
 let g_desk_water_status_request = null;
 let g_desk_water_status_retry_at = 0;
 let g_desk_water_status_error = false;
@@ -9588,11 +9592,17 @@ function renderMassSummaryTop(totals)
   let desk_water = totals.desk_water_ml > 0
     ? ` <span class="mass-desk-water-subtotal">(${Math.round(totals.desk_water_ml)} mL desk)</span>`
     : '';
+  // Desk water in flasks filled to the shoulder, to compare with the refills actually made.
+  let flasks = totals.desk_water_ml/DESK_FLASK_SHOULDER_ML;
+  let desk_flasks = totals.desk_water_ml > 0
+    ? `<div class="mass-desk-flasks">${flasks.toFixed(2)} ${flasks.toFixed(2) == '1.00' ? 'flask' : 'flasks'}</div>`
+    : '';
   return `<div class="summary mass-summary-top">
     <div class="cell"><div class="lab">water in${desk_water}</div><div class="val water">
-      ${Math.round(totals.water_in_ml)} mL</div></div>
-    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn (kcal)</div>
+      ${Math.round(totals.water_in_ml)} mL</div>${desk_flasks}</div>
+    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn</div>
       <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
+    ${renderDeskFlaskCell()}
   </div>`;
 }
 
@@ -12269,6 +12279,7 @@ function requestDeskWater(body)
       if (reply.measurement?.id != g_desk_water_state?.measurement?.id)
         g_desk_water_reference = reply.weights[0]?.id || '';
       g_desk_water_state = reply;
+      if (!reply.measurement && reply.weights[0]) g_desk_water_latest_g = reply.weights[0].grams;
       g_desk_water_status_retry_at = 0;
       g_desk_water_status_error = false;
       g_desk_water_recording = reply.recording;
@@ -12874,6 +12885,83 @@ function deskWaterStatusLabel(indicator = deskWaterIndicatorState())
   return g_desk_water_recording ? 'Desk water recording' : 'Desk water off';
 }
 
+/* The desk flask traced from a photo, in units 82 wide and 205 tall: a neck 32 wide from the
+   rim at y 1 to y 21, a shoulder curving out to 72 wide at y 50, then a straight body with
+   rounded corners to the bottom at y 204. 740 mL fills it from y 204 to y 50. */
+const DESK_FLASK_PIXEL_HEIGHT = 120;
+const DESK_FLASK_PIXEL_WIDTH = 48;
+
+function deskFlaskHalfWidth(y)
+{
+  if (y < 1 || y > 204) return -1;
+  if (y < 21) return 16;
+  if (y < 50) return 20 + 16*Math.sqrt(1 - ((50 - y)/29)**2);
+  if (y < 199) return 36;
+  return 31 + Math.sqrt(25 - (y - 199)**2);
+}
+
+/* Drawn as pixel art. The outline is a one-pixel line traced down each side: a row's run
+   reaches over to touch the neighbouring rows' edges only at a corner, so steps never double up.
+   The top and bottom rows are solid. Water fills the cells between the two sides. */
+function renderDeskFlaskPixels(level)
+{
+  let scale = DESK_FLASK_PIXEL_HEIGHT/205;
+  let left = [];
+  for (let row = 0; row < DESK_FLASK_PIXEL_HEIGHT; row += 1)
+  {
+    let half = deskFlaskHalfWidth((row + 0.5)/scale);
+    let column = 0;
+    while (column < DESK_FLASK_PIXEL_WIDTH/2 && Math.abs((column + 0.5)/scale - 41) > half) column += 1;
+    left.push(column < DESK_FLASK_PIXEL_WIDTH/2 ? column : null);
+  }
+  let first = left.findIndex(column => column != null);
+  let last = left.findLastIndex(column => column != null);
+  let h = '';
+  for (let row = first; row <= last; row += 1)
+  {
+    let edge = left[row];
+    let width = DESK_FLASK_PIXEL_WIDTH - 2*edge;
+    if (row == first || row == last)
+    {
+      h += `<rect class="desk-flask-outline" x="${edge}" y="${row}" width="${width}" height="1"/>`;
+      continue;
+    }
+    let run_end = Math.max(edge, left[row - 1] - 1, left[row + 1] - 1);
+    let run = run_end - edge + 1;
+    h += `<rect class="desk-flask-outline" x="${edge}" y="${row}" width="${run}" height="1"/>`;
+    h += `<rect class="desk-flask-outline" x="${DESK_FLASK_PIXEL_WIDTH - edge - run}" y="${row}" width="${run}" height="1"/>`;
+    if ((row + 0.5)/scale >= level)
+      h += `<rect class="desk-flask-water" x="${edge + run}" y="${row}" width="${width - 2*run}" height="1"/>`;
+  }
+  return h;
+}
+
+function renderDeskFlask()
+{
+  if (g_desk_water_latest_g == null || g_view_date != todayISO()) return '';
+  let ml = Math.max(0, g_desk_water_latest_g - DESK_FLASK_EMPTY_G);
+  let level = Math.max(1, 204 - ml*154/DESK_FLASK_SHOULDER_ML);
+  // Each art pixel covers a whole number of device pixels, so none come out wider than the rest.
+  let device_pixels = Math.max(1, Math.round(window.devicePixelRatio || 1));
+  let css_per_pixel = device_pixels/(window.devicePixelRatio || 1);
+  return `<svg class="desk-flask" width="${DESK_FLASK_PIXEL_WIDTH*css_per_pixel}" height="${DESK_FLASK_PIXEL_HEIGHT*css_per_pixel}"
+      viewBox="0 0 ${DESK_FLASK_PIXEL_WIDTH} ${DESK_FLASK_PIXEL_HEIGHT}" shape-rendering="crispEdges"
+      role="img" aria-label="${Math.round(ml)} mL in the desk flask">${renderDeskFlaskPixels(level)}</svg>
+    <div class="lab">${Math.round(ml)} mL</div>`;
+}
+
+function renderDeskFlaskCell()
+{
+  let flask = renderDeskFlask();
+  return `<div id="desk-flask-cell" class="cell desk-flask-cell"${flask ? '' : ' hidden'}>${flask}</div>`;
+}
+
+function updateDeskFlask()
+{
+  let cell = document.getElementById('desk-flask-cell');
+  if (cell) cell.outerHTML = renderDeskFlaskCell();
+}
+
 function updateDeskWaterIndicator()
 {
   let indicator = deskWaterIndicatorState();
@@ -12909,7 +12997,9 @@ function refreshDeskWaterIndicator()
     g_desk_water_status_retry_at = confirmed ? 0 : performance.now() + DESK_WATER_STATUS_RETRY;
     g_desk_water_recording = confirmed ? recording : null;
     g_desk_water_status_error = !confirmed;
+    if (confirmed) g_desk_water_latest_g = request.response.latest_g ?? null;
     updateDeskWaterIndicator();
+    updateDeskFlask();
   };
   request.send('{"action":"status","recording_only":true}');
 }
@@ -12917,6 +13007,7 @@ function refreshDeskWaterIndicator()
 function updateDeskWaterControls()
 {
   updateDeskWaterIndicator();
+  updateDeskFlask();
   let controls = document.getElementById('desk-water-controls');
   if (controls) controls.innerHTML = renderDeskWaterControls();
   let history = document.getElementById('desk-water-history');

@@ -675,7 +675,15 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 #mass-summary-details>summary{width:fit-content;margin:0 0 8px}
 .mass-summary-top .cell:first-child{flex:none}
 .mass-desk-water-subtotal{color:var(--muted);letter-spacing:0;text-transform:none}
+.mass-desk-flasks{margin-top:4px;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
 .mass-summary-top .mass-burn-cell{min-width:0}
+/* The desk flask: about 1.2 px per 10 mL, tall enough to see a sip. */
+.mass-summary-top .desk-flask-cell{flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 14px}
+.desk-flask-cell[hidden]{display:none}
+.mass-summary-top .cell:has(+ .desk-flask-cell[hidden]){border-right:none}
+.desk-flask{display:block;shape-rendering:crispEdges}
+.desk-flask-outline{fill:var(--blue)}
+.desk-flask-water{fill:var(--blue);fill-opacity:.55}
 [data-mass-burn-date]{white-space:nowrap}
 .mass-fat-change{color:var(--body-weight-muted)}
 .mass-summary-top .mass-fat-change{font-size:clamp(0.625rem,calc(3.2vw*var(--text-size-ratio,1)),0.875rem);font-weight:400}
