@@ -130,7 +130,7 @@ def main(chrome):
     })()''')
     waitFor(browser, session, 'g_container_tap.mode == "recorded" && !g_container_request')
     first = evaluate(browser, session, 'g_container_tap.reading_id')
-    assert evaluate(browser, session, '''document.querySelector('#container-pair-controls .container-line').textContent.includes('Oats (IKEA jar) · 612.0 g with container')''')
+    assert evaluate(browser, session, '''document.querySelector('#container-pair-controls .container-line').innerText.includes('Oats (IKEA jar)\\n612.0 g with container @')''')
     # A paired tag scanned in the edit panel is only identified.
     evaluate(browser, session, 'tapTestTag("04:aa:10")')
     waitFor(browser, session, '''!g_container_request && g_container_tap.mode == "paired" &&
@@ -167,8 +167,10 @@ def main(chrome):
     waitFor(browser, session, 'g_container_tap.mode == "settling"')
     settleScale(0.0, 570.5)
     waitFor(browser, session, '!g_container_request && g_container_tap.mode == "recorded" && g_container_tap.reading_id != ' + json.dumps(first))
-    assert evaluate(browser, session, '''document.querySelector('#container-weigh-controls .container-line').textContent.includes('570.5 g with container') &&
-      document.querySelector('#container-weigh-controls .container-line').textContent.includes('-41.5 g since')''')
+    assert evaluate(browser, session, '''document.querySelector('#container-weigh-controls .container-line').innerText.includes('570.5 g with container @') &&
+      document.querySelector('#container-weigh-controls .container-line').innerText.includes('\\n-41.5 g since ') &&
+      document.querySelector('#container-weigh-controls .container-used').textContent == '-41.5 g' &&
+      !document.querySelector('#container-weigh-controls .container-line').innerText.includes(todayISO())''')
     evaluate(browser, session, '''document.querySelector('[data-a="container-void"]').click()''')
     waitFor(browser, session, '!g_container_request && g_container_tap.message == "Reading voided."')
     assert evaluate(browser, session, '''document.querySelector('#container-weigh-controls .container-line').textContent.includes('612.0 g with container')''')
@@ -195,7 +197,7 @@ def main(chrome):
     evaluate(browser, session, 'closeScaleEdit(); stopNfcScan(""); saveLocalText(DESK_WATER_NFC_KEY, null)')
     evaluate(browser, session, '''document.querySelector('[data-a="tab-open"][data-tab="inventory"]').click()''')
     waitFor(browser, session, '''!g_container_request &&
-      document.getElementById('container-inventory').textContent.includes('Oats (IKEA jar) · 0.0 g net')''')
+      document.getElementById('container-inventory').innerText.includes('Oats (IKEA jar)\\n0.0 g net @')''')
 
     # Inventory pairs a new tag: the pantry rows offer themselves, then the item returns to Inventory.
     evaluate(browser, session, '''document.querySelector('[data-a="container-listen"]').click()''')
@@ -219,12 +221,12 @@ def main(chrome):
     evaluate(browser, session, '''(function pairInventoryTag()
     {
       let note = document.getElementById('container-note');
-      note.value = 'Shelf bin';
+      note.value = 'Shelf <bin>';
       note.dispatchEvent(new Event('input', {bubbles:true}));
       document.querySelector('[data-a="container-pair"]').click();
     })()''')
     waitFor(browser, session, '''!g_container_request && !g_container_pairing &&
-      document.getElementById('container-inventory').textContent.includes('Rice (Shelf bin) · 300.0 g with container') &&
+      document.getElementById('container-inventory').innerText.includes('Rice (Shelf <bin>)\\n300.0 g with container @') &&
       document.getElementById('container-inventory').textContent.includes('Tag paired.')''')
     names = {tag: container['name'] for tag, container in containers.readContainers().items()}
     assert names == {'04:aa:10': 'Oats', '04:bb:20': 'Rice'}, names

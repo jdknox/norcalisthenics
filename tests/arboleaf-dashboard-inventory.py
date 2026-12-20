@@ -89,6 +89,8 @@ def main(chrome):
     waitFor(browser, session, 'document.querySelectorAll("#inventory tr").length == 3')
     summary = evaluate(browser, session, 'document.querySelector("#inventory summary").textContent')
     assert summary.startswith('Water (glass flask)') and summary.endswith('-342.6 g net'), summary
+    # Use shows blue and a fill yellow, like the protein site.
+    assert evaluate(browser, session, 'document.querySelector("#inventory td.used").textContent') == '-342.7 g'
 
     # The first press asks for confirmation; the second voids the reading.
     button = '#inventory button[data-id="' + bad['id'] + '"]'

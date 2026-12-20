@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261219-tab-outline">
+<link rel="stylesheet" href="protein.css?v=20261219-container-amounts">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -12563,10 +12563,25 @@ function containerTimeText(at)
   return at.slice(0, 10) + ' ' + at.slice(11, 16);
 }
 
-function containerWeightText(reading)
+/* The reading's time, with its date only when that isn't today. */
+function containerShortTime(at)
 {
-  if (reading.net_g != null) return fmt1(reading.net_g) + ' g net';
-  return fmt1(reading.gross_g) + ' g with container';
+  if (at.slice(0, 10) == currentCalendarISO(new Date())) return at.slice(11, 16);
+  return containerTimeText(at);
+}
+
+/* Grams in mono white, the unit words in mono grey, the time in grey; a change is blue when
+   used and yellow when filled, so a fill stands out to check. */
+function renderContainerAmount(grams, words, at, change_class = 'container-grams')
+{
+  return `<span class="${change_class}">${esc(fmt1(grams))} g</span> <span class="container-unit">${esc(words)}</span> <span class="container-when">${esc(at)}</span>`;
+}
+
+/* The latest weight line, shared by the item panels and the Inventory list. */
+function renderContainerLatest(reading)
+{
+  let net = reading.net_g != null;
+  return renderContainerAmount(net ? reading.net_g : reading.gross_g, net ? 'net' : 'with container', '@' + containerShortTime(reading.at));
 }
 
 function containerLabel(container)
@@ -12614,17 +12629,24 @@ function renderContainerPairFields(tag, disabled)
 function renderContainerLine(container, reading_id)
 {
   let latest = container.readings[0];
-  let text = containerLabel(container);
-  if (!latest) return `<div class="container-line">${esc(text)} · no readings yet</div>`;
+  let label = containerLabel(container);
+  if (!latest) return `<div class="container-line">${esc(label)} · no readings yet</div>`;
 
-  text += ' · ' + containerWeightText(latest) + ' · ' + containerTimeText(latest.at);
+  /* Escaped line by line: the label holds the item name and container note as typed. */
+  let lines = [esc(label), renderContainerLatest(latest)];
   let previous = container.readings[1];
   if (previous)
   {
     let change = round1(latest.gross_g - previous.gross_g);
-    text += ` · ${change > 0 ? '+' : ''}${fmt1(change)} g since ${containerTimeText(previous.at)}`;
+    let change_class = 'container-grams';
+    if (change < 0) change_class = 'container-grams container-used';
+    if (change > 0) change_class = 'container-grams container-filled';
+    lines.push(
+      (change > 0 ? `<span class="${change_class}">+</span>` : '')
+    + renderContainerAmount(change, 'since', containerShortTime(previous.at), change_class)
+    );
   }
-  let h = `<div class="container-line"><span>${esc(text)}</span>`;
+  let h = `<div class="container-line"><span>${lines.join('<br>')}</span>`;
   if (latest.id == reading_id)
   {
     let disabled = g_container_request ? ' disabled' : '';
@@ -12704,7 +12726,9 @@ function renderContainerInventory()
     let item = findScoopItem(pairing.item_key);
     h += `<div id="container-pairing" class="addform">
       <span>New tag for <strong>${esc(item ? item.name : 'no item yet')}</strong></span>
-      <button type="button" class="smallbtn" data-a="container-choose">${item ? 'Change item' : 'Choose item'}</button>
+      <button type="button" class="smallbtn" data-a="container-choose">
+        ${item ? 'Change item' : 'Choose item'}
+      </button>
       ${item ? renderContainerPairFields(pairing.tag, disabled) : ''}
       <button type="button" class="smallbtn" data-a="container-pair-cancel">Cancel</button>
     </div>`;
@@ -12721,9 +12745,9 @@ function renderContainerInventory()
   for (let container of containers)
   {
     let latest = container.readings[0];
-    let text = containerLabel(container);
-    text += latest ? ' · ' + containerWeightText(latest) + ' · ' + containerTimeText(latest.at) : ' · no readings yet';
-    h += `<li>${esc(text)}</li>`;
+    let text = esc(containerLabel(container));
+    text += latest ? '<br>' + renderContainerLatest(latest) : ' · no readings yet';
+    h += `<li>${text}</li>`;
   }
   return h + '</ul>';
 }

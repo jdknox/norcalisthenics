@@ -70,6 +70,9 @@
         .inventory table { margin: 0 0 8px; font-size: 13px; }
         .inventory td { padding: 4px 0; }
         .inventory tr.voided td { color: #6f7d76; text-decoration: line-through; }
+        /* The protein site's colors: blue for use, yellow for a fill worth checking. */
+        .inventory td.used { color: #7d98e3; }
+        .inventory td.filled { color: #cbbb7f; }
         .inventory td.void { width: 1%; padding-left: 12px; text-align: right; white-space: nowrap; }
         .inventory td.void button { padding: 2px 8px; font-size: 12px; }
         .inventory td.void button.confirm { border-color: #c96b5f; color: #f0a69c; }
@@ -1258,7 +1261,10 @@ function renderInventory(list)
             let row = document.createElement('tr');
             row.className = reading.voided ? 'voided' : '';
             addCell(row, inventoryTimeText(reading.at), '');
-            addCell(row, reading.change_g == null ? '' : signedGrams(reading.change_g), 'hold-length');
+            let change_class = 'hold-length';
+            if (reading.change_g != null && reading.change_g < 0) change_class = 'hold-length used';
+            if (reading.change_g != null && reading.change_g > 0) change_class = 'hold-length filled';
+            addCell(row, reading.change_g == null ? '' : signedGrams(reading.change_g), change_class);
             addCell(row, reading.net_g == null ? '' : formatGrams(reading.net_g) + ' g net', 'hold-length');
             addCell(row, formatGrams(reading.gross_g) + ' g', 'grams');
             addCell(row, '', 'void');
