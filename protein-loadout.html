@@ -1724,7 +1724,7 @@ function massTimestampForNewEvent(time_text = '', date_text = '')
   let current = localLoggingTimestamp();
   if (!/^[0-9][0-9]:[0-9][0-9]$/.test(t) || t == current.slice(11, 16))
     return date + current.slice(10);
-  return date + 'T' + t;
+  return loggingDayTimestampForTime(g_view_date, t, current);
 }
 
 function massEventTimeText(event)
@@ -2427,11 +2427,45 @@ function cancelMassEventEdit()
   render();
 }
 
+// An open logging day can hold times a little past now, since typed minutes may run ahead of the clock.
+const OPEN_DAY_SLACK_MS = 60*60*1000;
+
+function loggingDayTimeFits(timestamp, start, end)
+{
+  let value = loggingTimestampValue(timestamp);
+  return value >= start && value <= end;
+}
+
+function loggingDayTimestampForTime(date, time, reference)
+{
+  // A clock time can land on the logging date or the next morning; keep the one inside the logging day.
+  let start = date + 'T00:00:00.000';
+  let end = localLoggingTimestamp(new Date(Date.now() + OPEN_DAY_SLACK_MS));
+  for (let day of loggingDays())
+  {
+    if (day.date != date) continue;
+    start = day.started_at;
+    if (day.closed_at) end = day.closed_at;
+  }
+  let same_day = date + 'T' + time;
+  let next_day = shiftDateISO(date, 1) + 'T' + time;
+  let same_fits = loggingDayTimeFits(same_day, start, end);
+  let next_fits = loggingDayTimeFits(next_day, start, end);
+  if (same_fits && !next_fits) return same_day;
+  if (next_fits && !same_fits) return next_day;
+  let reference_ms = Date.parse(loggingTimestampValue(reference));
+  let same_distance = Math.abs(Date.parse(same_day) - reference_ms);
+  let next_distance = Math.abs(Date.parse(next_day) - reference_ms);
+  return same_distance <= next_distance ? same_day : next_day;
+}
+
 function editedMassEventTimestamp(event, time)
 {
-  if (!time || time == massEventTimeText(event)) return event.timestamp;
-  let date = event.timestamp?.includes('T') ? event.timestamp.slice(0, 10) : g_view_date;
-  return date + 'T' + time;
+  if (!time) return event.timestamp;
+  if (!event.timestamp?.includes('T')) return time == massEventTimeText(event) ? event.timestamp : g_view_date + 'T' + time;
+  let timestamp = loggingDayTimestampForTime(g_view_date, time, event.timestamp);
+  if (event.timestamp.slice(0, 16) == timestamp) return event.timestamp;
+  return timestamp;
 }
 
 function updateFoodWaterTiming(entry, source, draft)
@@ -10282,26 +10316,78 @@ function startLoggingDay(date = g_view_date)
   return true;
 }
 
-function closeLoggingDay(timestamp = localLoggingTimestamp())
+function loggingDayRecord(date)
 {
-  if (g_view_date != todayISO()) return false;
-  let closed_at = loggingTimestampValue(timestamp);
-  let entries = massEventsForDate(g_view_date);
-  for (let entry of g_log[g_view_date] || [])
+  for (let day of loggingDays())
+  {
+    if (day.date == date) return day;
+  }
+  return null;
+}
+
+function loggingDayCanReclose(date)
+{
+  // The last closed day can move its close while the next day is still open and directly follows it.
+  let days = loggingDays();
+  let latest = days.at(-1);
+  if (!latest) return false;
+  if (latest.date == date) return !!latest.closed_at;
+  let previous = days.at(-2);
+  return latest.date == shiftDateISO(date, 1) && !latest.closed_at &&
+    previous?.date == date && !!previous.closed_at && previous.closed_at == latest.started_at;
+}
+
+function timedLoggingEntries(date)
+{
+  let entries = [];
+  for (let entry of massEventsForDate(date))
+  {
+    if (entry.timestamp) entries.push(entry);
+  }
+  for (let entry of g_log[date] || [])
   {
     if (!logEntryIsDeleted(entry) && entry.timestamp) entries.push(entry);
   }
-  for (let entry of entries)
+  return entries;
+}
+
+function loggingEntryTimeText(entry, date)
+{
+  let entry_time = massEventTimestampValue(entry, date);
+  return entry_time.slice(0, 10) + ' ' + entry_time.slice(11, 16);
+}
+
+function closeLoggingDay(timestamp = localLoggingTimestamp())
+{
+  let date = g_view_date;
+  if (date != todayISO() && !loggingDayCanReclose(date)) return false;
+  let closed_at = loggingTimestampValue(timestamp);
+  for (let entry of timedLoggingEntries(date))
   {
-    if (!entry.timestamp || massEventTimestampValue(entry) <= closed_at) continue;
-    g_logging_day_status = 'There are entries after that time. Choose a later weigh-in or use End day.';
+    if (massEventTimestampValue(entry, date) <= closed_at) continue;
+    g_logging_day_status = 'An entry at ' + loggingEntryTimeText(entry, date) + ' is after that time. Move it or choose a later weigh-in.';
     return false;
   }
-  startLoggingDay();
-  let day = loggingDays().at(-1);
+  let next_date = shiftDateISO(date, 1);
+  for (let entry of timedLoggingEntries(next_date))
+  {
+    if (massEventTimestampValue(entry, next_date) > closed_at) continue;
+    g_logging_day_status = 'An entry on ' + next_date + ' at ' + loggingEntryTimeText(entry, next_date) + ' is before that time. Move it or choose an earlier weigh-in.';
+    return false;
+  }
+  if (date == todayISO()) startLoggingDay();
+  let day = loggingDayRecord(date);
   if (!day || closed_at < day.started_at) return false;
-  let {date, ...value} = day;
-  appendScaleRecord(date, 'logging_day', {...value, closed_at});
+  let next = loggingDayRecord(next_date);
+  {
+    let {date:day_date, ...value} = day;
+    appendScaleRecord(day_date, 'logging_day', {...value, closed_at});
+  }
+  if (next)
+  {
+    let {date:next_day_date, ...value} = next;
+    appendScaleRecord(next_day_date, 'logging_day', {...value, started_at:closed_at});
+  }
   g_logging_day_status = '';
   return true;
 }
@@ -10976,12 +11062,13 @@ function renderScaleLabelEditor(reading, records)
       ${edit_reading}
       ${ignore}
     </div>
+    ${g_logging_day_status ? `<span class="hint" role="status">${esc(g_logging_day_status)}</span>` : ''}
     </div></div>`;
 }
 
 function scaleContextSaveText(edit)
 {
-  return edit.labels.context == 'night_reference' && edit.date == todayISO() ? 'Save & close day' : 'Save context';
+  return edit.labels.context == 'night_reference' && (edit.date == todayISO() || loggingDayCanReclose(edit.date)) ? 'Save & close day' : 'Save context';
 }
 
 function renderScaleContextMenu(reading)
@@ -11001,7 +11088,7 @@ function saveScaleLabelEdit()
 {
   let edit = g_scale_label_edit;
   if (edit?.date != g_view_date) return;
-  if (edit.labels.context == 'night_reference' && edit.date == todayISO() &&
+  if (edit.labels.context == 'night_reference' && (edit.date == todayISO() || loggingDayCanReclose(edit.date)) &&
       !closeLoggingDay(edit.reading.end_timestamp || edit.reading.timestamp))
   {
     render();

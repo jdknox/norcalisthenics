@@ -94,6 +94,26 @@ def checkLoggingDay(browser, session, connection, directory, evaluate, waitFor):
     rows = [row for row in exportRows(connection, '/api/protein-water-mass.csv') if row['date'] == '2026-12-07']
     assert [row['timestamp'][:16] for row in rows] == ['2026-12-07T23:55', '2026-12-08T00:20', '2026-12-08T01:42']
     assert evaluate(browser, session, '''(() => {
+      g_admin_mode = true;
+      let water = massEventsForDate(g_view_date).find(event => event.water_volume_ml == 200);
+      let moved = [];
+      for (let [stored, typed] of [['2026-12-08T01:42', '23:58'], ['2026-12-08T23:20', '23:20'], ['2026-12-07T23:20', '01:42']])
+      {
+        water.timestamp = stored;
+        render();
+        document.querySelector('[data-a="mass-event-edit"][data-event="' + water.id + '"]').click();
+        let time = document.querySelector('[data-massedit="timestamp"]');
+        time.value = typed;
+        time.dispatchEvent(new Event('input', {bubbles:true}));
+        document.querySelector('[data-a="mass-event-save"]').click();
+        moved.push(water.timestamp);
+      }
+      g_admin_mode = false;
+      render();
+      return moved.join() == '2026-12-07T23:58,2026-12-07T23:20,2026-12-08T01:42';
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    assert evaluate(browser, session, '''(() => {
       g_admin_mode = false;
       render();
       document.querySelector('[data-a="logging-day-reopen"]').click();
@@ -109,6 +129,29 @@ def checkLoggingDay(browser, session, connection, directory, evaluate, waitFor):
       addMassWater(60);
       return g_view_date == '2026-12-08' && computeMassLedger(g_view_date).totals.water_in_ml == 60 &&
         !document.querySelector('[data-a="logging-day-reopen"]');
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    assert evaluate(browser, session, '''(() => {
+      g_view_date = '2026-12-07';
+      g_admin_mode = true;
+      render();
+      let groups = document.querySelectorAll('.scale-group-row');
+      groups[1].querySelector('[data-a="scale-context-open"]').click();
+      let button = document.querySelector('[data-a="scale-context-save"]');
+      if (button.textContent != 'Save & close day') return false;
+      button.click();
+      let blocked_by_late_water = loggingDays().at(-2).closed_at == '2026-12-08T02:06:00.000' &&
+        document.querySelector('.scale-edit-card [role="status"]')?.textContent.includes('02:05');
+      cancelMassEventEdit();
+      let blocked_by_next_day = !closeLoggingDay('2026-12-08T02:08:00');
+      let moved = closeLoggingDay('2026-12-08T02:05:30');
+      let days = loggingDays();
+      g_admin_mode = false;
+      g_view_date = todayISO();
+      render();
+      return blocked_by_late_water && blocked_by_next_day && moved &&
+        days.at(-2).closed_at == '2026-12-08T02:05:30.000' && days.at(-1).started_at == '2026-12-08T02:05:30.000' &&
+        loggingDateForTimestamp('2026-12-08T02:05:45', days) == '2026-12-08' && todayISO() == '2026-12-08';
     })()''')
     waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
 
