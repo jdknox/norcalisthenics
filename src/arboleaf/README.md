@@ -84,7 +84,7 @@ with a warning.
 readings and voids. The container list is rebuilt from it. Tags already used
 for desk water are left to desk water.
 
-The dashboard's KITCHEN tab lists every container under INVENTORY with its latest weight. Expand one to see its full history: each reading with its change, net weight, voided readings struck through, and the pairing. `GET /api/containers` serves it; the item name is the one the protein site sent with its last request about that container, kept in the ledger; the item key shows until one arrives.
+The dashboard's KITCHEN tab lists every container under INVENTORY with its latest weight. Expand one to see its full history: each reading with its change, net weight, voided readings struck through, and the pairing. Each unvoided reading has a Void button; press it twice to void the reading. `GET /api/containers` serves it; the item name is the one the protein site sent with its last request about that container, kept in the ledger; the item key shows until one arrives.
 
 
 ## Debug tools

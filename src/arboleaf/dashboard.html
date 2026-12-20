@@ -70,6 +70,9 @@
         .inventory table { margin: 0 0 8px; font-size: 13px; }
         .inventory td { padding: 4px 0; }
         .inventory tr.voided td { color: #6f7d76; text-decoration: line-through; }
+        .inventory td.void { width: 1%; padding-left: 12px; text-align: right; white-space: nowrap; }
+        .inventory td.void button { padding: 2px 8px; font-size: 12px; }
+        .inventory td.void button.confirm { border-color: #c96b5f; color: #f0a69c; }
         .spread { display: inline-block; width: 6ch; text-align: right; color: #85968d; font-size: 13px; }
         .cs10e table { font-size: 13px; }
         .cs10e th { padding: 0 0 6px; color: #85968d; font-size: 11px; font-weight: 600; text-align: right; }
@@ -1171,6 +1174,8 @@ const INVENTORY_POLL_MS = 15000;
 let inventory_text = '';
 // Tags whose history is expanded, kept open across refreshes.
 let inventory_open = {};
+// The reading whose Void button was pressed once; a second press voids it.
+let inventory_void_id = '';
 
 function inventoryTimeText(at)
 {
@@ -1256,6 +1261,18 @@ function renderInventory(list)
             addCell(row, reading.change_g == null ? '' : signedGrams(reading.change_g), 'hold-length');
             addCell(row, reading.net_g == null ? '' : formatGrams(reading.net_g) + ' g net', 'hold-length');
             addCell(row, formatGrams(reading.gross_g) + ' g', 'grams');
+            addCell(row, '', 'void');
+            if (!reading.voided)
+            {
+                let button = document.createElement('button');
+                button.type = 'button';
+                button.className = reading.id == inventory_void_id ? 'context-button confirm' : 'context-button';
+                button.textContent = reading.id == inventory_void_id ? 'Confirm void' : 'Void';
+                button.setAttribute('data-tag', container.tag);
+                button.setAttribute('data-id', reading.id);
+                button.addEventListener('click', clickVoid);
+                row.lastChild.appendChild(button);
+            }
             body.appendChild(row);
         }
         let paired = document.createElement('tr');
@@ -1263,6 +1280,7 @@ function renderInventory(list)
         addCell(paired, 'paired', 'hold-length');
         addCell(paired, container.empty_g == null ? '' : 'empty ' + formatGrams(container.empty_g) + ' g', 'hold-length');
         addCell(paired, '', 'grams');
+        addCell(paired, '', 'void');
         body.appendChild(paired);
         table.appendChild(body);
         details.appendChild(table);
@@ -1270,7 +1288,46 @@ function renderInventory(list)
     }
 }
 
-function pollInventory()
+// A void can't be undone, so the first press only asks for a second one.
+function clickVoid(event)
+{
+    let button = event.currentTarget;
+    let reading_id = button.getAttribute('data-id');
+    if (reading_id != inventory_void_id)
+    {
+        inventory_void_id = reading_id;
+        renderInventory(JSON.parse(inventory_text).containers);
+        return;
+    }
+    button.disabled = true;
+    let request = new XMLHttpRequest();
+    request.open('POST', '/api/containers');
+    request.setRequestHeader('X-Arboleaf-Control', 'dashboard');
+    request.setRequestHeader('Content-Type', 'application/json');
+    request.timeout = 5000;
+    request.onload = function ()
+    {
+        inventory_void_id = '';
+        inventory_text = '';
+        loadInventory(false);
+        if (request.status != 200)
+        {
+            document.getElementById('inventory-detail').textContent = 'Void failed: ' + request.status + ' ' + request.responseText;
+        }
+    };
+    request.onerror = function ()
+    {
+        inventory_void_id = '';
+        button.disabled = false;
+        document.getElementById('inventory-detail').textContent = 'Void failed: Pi unreachable';
+    };
+    request.ontimeout = request.onerror;
+    request.onabort = request.onerror;
+    request.send(JSON.stringify({action: 'void', tag: button.getAttribute('data-tag'), reading_id: reading_id}));
+}
+
+// Fetches the inventory and renders it when it changed; the poll schedules the next fetch.
+function loadInventory(schedule)
 {
     let request = new XMLHttpRequest();
     request.open('GET', '/api/containers');
@@ -1287,17 +1344,28 @@ function pollInventory()
             inventory_text = request.responseText;
             renderInventory(JSON.parse(inventory_text).containers);
         }
-        window.setTimeout(pollInventory, INVENTORY_POLL_MS);
+        if (schedule)
+        {
+            window.setTimeout(pollInventory, INVENTORY_POLL_MS);
+        }
     };
     request.onerror = function ()
     {
         document.getElementById('inventory-detail').textContent = 'Inventory failed: Pi unreachable';
         inventory_text = '';
-        window.setTimeout(pollInventory, INVENTORY_POLL_MS);
+        if (schedule)
+        {
+            window.setTimeout(pollInventory, INVENTORY_POLL_MS);
+        }
     };
     request.ontimeout = request.onerror;
     request.onabort = request.onerror;
     request.send();
+}
+
+function pollInventory()
+{
+    loadInventory(true);
 }
 
 // The hash keeps the chosen tab across reloads and makes each tab linkable.
