@@ -176,6 +176,8 @@ const DESK_WATER_STATUS_RETRY = 10000;
 // The desk flask: 1075 g holding 740 mL, which reaches the bottom of its shoulder.
 const DESK_FLASK_EMPTY_G = 335;
 const DESK_FLASK_SHOULDER_ML = 740;
+// The last flask weight the Pi confirmed, kept so the flask still shows off the LAN.
+const DESK_FLASK_KEY = 'protein-loadout:desk-flask';
 const MOBILE_FONT_SIZE_DEFAULT = 20;
 const MOBILE_FONT_SIZE_MIN = 16;
 const MOBILE_FONT_SIZE_MAX = 26;
@@ -905,6 +907,8 @@ let g_desk_water_nfc_error = false;
 let g_desk_water_state = null;
 let g_desk_water_recording = null;
 let g_desk_water_latest_g = null;
+let g_desk_water_latest_at = '';
+let g_desk_water_latest_live = false;
 let g_desk_water_status_request = null;
 let g_desk_water_status_retry_at = 0;
 let g_desk_water_status_error = false;
@@ -12279,7 +12283,7 @@ function requestDeskWater(body)
       if (reply.measurement?.id != g_desk_water_state?.measurement?.id)
         g_desk_water_reference = reply.weights[0]?.id || '';
       g_desk_water_state = reply;
-      if (!reply.measurement && reply.weights[0]) g_desk_water_latest_g = reply.weights[0].grams;
+      if (!reply.measurement && reply.weights[0]) setDeskFlaskWeight(reply.weights[0].grams);
       g_desk_water_status_retry_at = 0;
       g_desk_water_status_error = false;
       g_desk_water_recording = reply.recording;
@@ -12936,6 +12940,23 @@ function renderDeskFlaskPixels(level)
   return h;
 }
 
+function setDeskFlaskWeight(grams)
+{
+  g_desk_water_latest_g = grams;
+  g_desk_water_latest_at = localLoggingTimestamp();
+  g_desk_water_latest_live = true;
+  saveLocalText(DESK_FLASK_KEY, grams == null ? null : JSON.stringify({grams, at:g_desk_water_latest_at}));
+}
+
+function loadDeskFlask()
+{
+  let saved = readLocalJson(DESK_FLASK_KEY);
+  if (typeof saved?.grams != 'number' || typeof saved.at != 'string') return;
+  g_desk_water_latest_g = saved.grams;
+  g_desk_water_latest_at = saved.at;
+  g_desk_water_latest_live = false;
+}
+
 function renderDeskFlask()
 {
   if (g_desk_water_latest_g == null || g_view_date != todayISO()) return '';
@@ -12947,7 +12968,16 @@ function renderDeskFlask()
   return `<svg class="desk-flask" width="${DESK_FLASK_PIXEL_WIDTH*css_per_pixel}" height="${DESK_FLASK_PIXEL_HEIGHT*css_per_pixel}"
       viewBox="0 0 ${DESK_FLASK_PIXEL_WIDTH} ${DESK_FLASK_PIXEL_HEIGHT}" shape-rendering="crispEdges"
       role="img" aria-label="${Math.round(ml)} mL in the desk flask">${renderDeskFlaskPixels(level)}</svg>
-    <div class="lab">${Math.round(ml)} mL</div>`;
+    <div class="lab">${Math.round(ml)} mL${renderDeskFlaskAge()}</div>`;
+}
+
+/* When the Pi can't be reached, the saved level shows with the time it was last confirmed. */
+function renderDeskFlaskAge()
+{
+  if (g_desk_water_latest_live) return '';
+  let at = g_desk_water_latest_at;
+  let when = at.slice(0, 10) == currentCalendarISO() ? at.slice(11, 16) : at.slice(0, 10) + ' ' + at.slice(11, 16);
+  return `<br><span class="desk-flask-age">@${esc(when)}</span>`;
 }
 
 function renderDeskFlaskCell()
@@ -12982,7 +13012,9 @@ function refreshDeskWaterIndicator()
   {
     g_desk_water_recording = null;
     g_desk_water_status_error = true;
+    g_desk_water_latest_live = false;
     updateDeskWaterIndicator();
+    updateDeskFlask();
     return;
   }
   if (performance.now() < g_desk_water_status_retry_at) return;
@@ -12997,7 +13029,8 @@ function refreshDeskWaterIndicator()
     g_desk_water_status_retry_at = confirmed ? 0 : performance.now() + DESK_WATER_STATUS_RETRY;
     g_desk_water_recording = confirmed ? recording : null;
     g_desk_water_status_error = !confirmed;
-    if (confirmed) g_desk_water_latest_g = request.response.latest_g ?? null;
+    if (confirmed) setDeskFlaskWeight(request.response.latest_g ?? null);
+    else g_desk_water_latest_live = false;
     updateDeskWaterIndicator();
     updateDeskFlask();
   };
@@ -16242,6 +16275,7 @@ if (readUnsyncedFlag())
   }
 }
 resumeDeskWaterNfc();
+loadDeskFlask();
 refreshDeskWaterIndicator();
 requestContainers({action:'list'}, 'list');
 load();

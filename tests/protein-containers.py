@@ -237,14 +237,21 @@ def main(chrome):
     assert evaluate(browser, session, '''(() => {
       g_active_tab = 'mass';
       g_view_date = todayISO();
-      g_desk_water_latest_g = 735;
+      setDeskFlaskWeight(735);
       render();
       let cell = document.getElementById('desk-flask-cell');
       let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL' &&
         Math.min(...[...cell.querySelectorAll('.desk-flask-water')].map(pixel => Number(pixel.getAttribute('y')))) == 71;
+      // Off the LAN the saved weight still draws the flask, marked with when it was confirmed.
+      g_desk_water_latest_g = null;
+      loadDeskFlask();
+      updateDeskFlask();
+      cell = document.getElementById('desk-flask-cell');
+      let saved = !cell.hidden && g_desk_water_latest_g == 735 &&
+        /^400 mL@[0-9][0-9]:[0-9][0-9]$/.test(cell.querySelector('.lab').textContent);
       g_desk_water_latest_g = null;
       updateDeskFlask();
-      return shown && document.getElementById('desk-flask-cell').hidden;
+      return shown && saved && document.getElementById('desk-flask-cell').hidden;
     })()''')
     print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list, desk flask')
 
