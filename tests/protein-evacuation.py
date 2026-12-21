@@ -154,6 +154,54 @@ def checkLoggingDay(browser, session, connection, directory, evaluate, waitFor):
         loggingDateForTimestamp('2026-12-08T02:05:45', days) == '2026-12-08' && todayISO() == '2026-12-08';
     })()''')
     waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
+    checkNightPartner(browser, session, directory, evaluate, waitFor)
+
+
+def checkNightPartner(browser, session, directory, evaluate, waitFor):
+    etekcity = open(directory + '/impedance_data.csv', 'a', encoding='utf-8')
+    for timestamp in ['2026-12-08T23:50:00-06:00', '2026-12-08T23:50:15-06:00', '2026-12-08T23:50:30-06:00']:
+        seconds = int(datetime.fromisoformat(timestamp).timestamp())
+        etekcity.write(f'{seconds},{timestamp},78.300,525\n')
+    etekcity.close()
+    cs10e = open(directory + '/cs10e_step_ons.csv', 'a', encoding='utf-8')
+    for timestamp in ['2026-12-08T23:52:00-06:00', '2026-12-08T23:52:20-06:00', '2026-12-08T23:52:40-06:00']:
+        seconds = int(datetime.fromisoformat(timestamp).timestamp())
+        cs10e.write(f'{seconds},{timestamp},78.200,,B1,295,262,297,262,270,235,269,234,26.5,22.3,,,b1\n')
+    cs10e.close()
+    evaluate(browser, session, '''setLoggingTestTime('2026-12-08T23:55:00'); g_view_date = todayISO(); render(); refreshBluetoothWeighIns();''')
+    waitFor(browser, session, 'document.querySelectorAll(".scale-group-row").length == 2 && !g_bluetooth_weigh_ins_pending')
+    assert evaluate(browser, session, '''(() => {
+      let records = scaleRecordsForDate(g_view_date);
+      let groups = selectableScaleReadings(records).filter(reading => reading.source == 'bluetooth_average');
+      let etekcity = groups.find(group => group.scale != 'cs10e');
+      let cs10e = groups.find(group => group.scale == 'cs10e');
+      document.querySelector('.scale-group-row[data-reading="' + etekcity.id + '"] [data-a="scale-context-open"]').click();
+      let select = document.querySelector('[data-scale-context]');
+      select.value = 'night_reference';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('[data-a="scale-context-save"]').click();
+      records = scaleRecordsForDate('2026-12-08');
+      let tagged = cs10e.readings.every(reading => records['context:' + reading.id] == 'night_reference') &&
+        etekcity.readings.every(reading => records['context:' + reading.id] == 'night_reference');
+      let closed = loggingDayRecord('2026-12-08').closed_at == '2026-12-08T23:52:40.000';
+      g_view_date = '2026-12-08';
+      g_admin_mode = true;
+      render();
+      document.querySelector('.scale-group-row[data-reading="' + cs10e.id + '"] [data-a="scale-context-open"]').click();
+      document.querySelector('[data-a="scale-context-save"]').click();
+      let kept = loggingDayRecord('2026-12-08').closed_at == '2026-12-08T23:52:40.000';
+      cancelMassEventEdit();
+      closeLoggingDay('2026-12-08T23:50:30');
+      render();
+      let pushed_out = !selectableScaleReadings(scaleRecordsForDate(g_view_date)).some(reading => reading.scale == 'cs10e');
+      document.querySelector('.scale-group-row[data-reading="' + etekcity.id + '"] [data-a="scale-context-open"]').click();
+      document.querySelector('[data-a="scale-context-save"]').click();
+      let pulled_back = loggingDayRecord('2026-12-08').closed_at == '2026-12-08T23:52:40.000' &&
+        selectableScaleReadings(scaleRecordsForDate(g_view_date)).some(reading => reading.id == cs10e.id);
+      g_admin_mode = false;
+      return tagged && closed && kept && pushed_out && pulled_back && todayISO() == '2026-12-09';
+    })()''')
+    waitFor(browser, session, '!g_sync_in_flight && !readUnsyncedFlag()')
 
 
 def main(chrome):

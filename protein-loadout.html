@@ -11110,18 +11110,85 @@ function renderScaleContextBadge(reading, labels)
   return `<button class="scale-row-chip scale-context-badge" data-a="scale-context-open" data-reading="${esc(reading.id)}">${esc(text)}</button>`;
 }
 
+// The other scale's weigh-in group nearest a Before bed weigh-in, within this gap, is the same bedtime check.
+const NIGHT_PARTNER_MS = 5*60*1000;
+
+function nightPartnerReadings(edit)
+{
+  if (!edit.reading.scale) return [];
+  let start_ms = Date.parse(edit.reading.timestamp);
+  let end_ms = Date.parse(edit.reading.end_timestamp || edit.reading.timestamp);
+  let records = {...storedScaleRecordsForDate(shiftDateISO(edit.date, 1)), ...scaleRecordsForDate(edit.date)};
+  let nearest = null;
+  let nearest_gap = NIGHT_PARTNER_MS + 1;
+  for (let reading of g_bluetooth_weigh_ins || [])
+  {
+    if (!reading.scale || reading.scale == edit.reading.scale || !scaleReadingIncluded(reading, records)) continue;
+    let time_ms = Date.parse(reading.timestamp);
+    let gap = time_ms < start_ms ? start_ms - time_ms : time_ms > end_ms ? time_ms - end_ms : 0;
+    if (gap >= nearest_gap) continue;
+    nearest = reading;
+    nearest_gap = gap;
+  }
+  if (!nearest) return [];
+
+  // Take the whole weigh-in group the nearest reading belongs to on its scale.
+  let group_id = records['group:' + nearest.id] || nearest.group_id;
+  if (!group_id) return [nearest];
+  let partners = [];
+  for (let reading of g_bluetooth_weigh_ins)
+  {
+    if (reading.scale != nearest.scale || !scaleReadingIncluded(reading, records)) continue;
+    if ((records['group:' + reading.id] || reading.group_id) == group_id) partners.push(reading);
+  }
+  return partners;
+}
+
+function nightPartnerGroupReadings(partners)
+{
+  let records = scaleRecordsForDate(g_view_date);
+  let visible = selectableScaleReadings(records);
+  let readings = [];
+  for (let partner of partners)
+  {
+    let group = scaleReadingGroup(partner.id, visible);
+    let members = group ? group.readings : [findScaleReadingById(visible, partner.id)];
+    for (let member of members)
+    {
+      if (member && !findScaleReadingById(readings, member.id)) readings.push(member);
+    }
+  }
+  return readings;
+}
+
 function saveScaleLabelEdit()
 {
   let edit = g_scale_label_edit;
   if (edit?.date != g_view_date) return;
-  if (edit.labels.context == 'night_reference' && (edit.date == todayISO() || loggingDayCanReclose(edit.date)) &&
-      !closeLoggingDay(edit.reading.end_timestamp || edit.reading.timestamp))
+  let closing = edit.labels.context == 'night_reference' && (edit.date == todayISO() || loggingDayCanReclose(edit.date));
+  let partners = closing ? nightPartnerReadings(edit) : [];
+  if (closing)
   {
-    render();
-    return;
+    let closed_at = loggingTimestampValue(edit.reading.end_timestamp || edit.reading.timestamp);
+    for (let partner of partners)
+    {
+      let partner_time = loggingTimestampValue(partner.timestamp);
+      if (partner_time > closed_at) closed_at = partner_time;
+    }
+    if (!closeLoggingDay(closed_at))
+    {
+      render();
+      return;
+    }
   }
   startLoggingDay();
   saveScaleLabels(edit.readings, scaleRecordsForDate(g_view_date), edit);
+  let partner_readings = nightPartnerGroupReadings(partners);
+  if (partner_readings.length)
+  {
+    let labels = {context:'night_reference', workout_movements:'', session_type:''};
+    saveScaleLabels(partner_readings, scaleRecordsForDate(g_view_date), {labels, original_labels:{context:'', workout_movements:'', session_type:''}});
+  }
   g_scale_label_edit = null;
   render();
   save();
