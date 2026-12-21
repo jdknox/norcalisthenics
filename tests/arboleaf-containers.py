@@ -145,6 +145,29 @@ def main():
     reply = control('tap', tag=fill_tag)
     assert find(reply, fill_tag)['readings'][0]['gross_g'] == 380.5, find(reply, fill_tag)['readings']
 
+    # A weight that arrived over 30 s ago, drifting by 0.5 g at most, only opens the item.
+    stale_tag = '04:57:01'
+    settleScale(0.0, 400.0)
+    control('pair', tag=stale_tag, item_key='oats1', empty_g=150.0)
+    now += 100
+    scale['history'] = [hold(now - 90, now - 80, 0.0), hold(now - 70, now - 40, 612.0), hold(now - 39, now - 20, 612.5),
+                        hold(now - 19, now, 612.1)]
+    scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
+    reply = control('tap', tag=stale_tag)
+    assert reply['mode'] == 'unchanged' and len(find(reply, stale_tag)['readings']) == 1, reply
+    reply = control('tap', tag=stale_tag, force=True)
+    assert reply['mode'] == 'recorded' and find(reply, stale_tag)['readings'][0]['gross_g'] == 612.1
+    # A change over 0.5 g is a new weight.
+    scale['history'].append(hold(now + 1, now + 9, 590.0))
+    now += 9
+    scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
+    assert control('tap', tag=stale_tag)['mode'] == 'recorded'
+    # Lighter than the empty container is something else on the scale.
+    now += 60
+    settleScale(0.0, 90.0)
+    reply = control('tap', tag=stale_tag)
+    assert reply['mode'] == 'too_light' and len(find(reply, stale_tag)['readings']) == 3, reply
+
     # Desk-water tags stay with desk water.
     water.writeWaterJson(f'{water.state_dir}/water-containers.json', {'04:dd:01': 'Desk glass'})
     assert control('tap', tag='04:dd:01') == {'tag': '04:dd:01', 'desk_water': True}

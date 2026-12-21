@@ -31,6 +31,11 @@ MAX_EMPTY_G = 20000.0
 # A hold this close to the container's last weight is taken to be the container itself.
 SAME_CONTAINER_G = 5.0
 RECENT_READINGS = 5
+# A scan weighs only a weight that arrived within FRESH_SECONDS; otherwise it just opens the item, so
+# a jar left on the scale or a stray drawer weight isn't recorded. Holds within DRIFT_G of the
+# current one count as the same weight.
+FRESH_SECONDS = 30.0
+DRIFT_G = 0.5
 
 
 def readLedger():
@@ -194,15 +199,32 @@ def stepWeight(state, last_reading):
     return None, 'waiting', 'Lift the container off the scale for a moment, put it back and scan again.'
 
 
-def recordReading(containers, tag, scale_state):
+def weightArrivedAt(state):
+    # When the current weight arrived: the start of the run of holds, back from the current one,
+    # that stay within DRIFT_G of it.
+    current = state['history'][-1]
+    arrived_at = current['start']
+    for hold in reversed(state['history'][:-1]):
+        if abs(hold['mean'] - current['mean']) > DRIFT_G:
+            break
+        arrived_at = hold['start']
+    return arrived_at
+
+
+def recordReading(containers, tag, scale_state, force):
     container = containers[tag]
     last_reading = latestReading(container)
-    weight, mode, message = stepWeight(scale_state(), last_reading)
+    state = scale_state()
+    weight, mode, message = stepWeight(state, last_reading)
     if not weight:
         return {'mode': mode, 'message': message}
     # A repeated tap on the same settled hold returns its reading instead of adding another.
     if last_reading and last_reading['hold_start'] == weight['hold_start']:
         return {'mode': 'recorded', 'reading_id': last_reading['id'], 'message': ''}
+    if not force and time.time() - weightArrivedAt(state) > FRESH_SECONDS:
+        return {'mode': 'unchanged', 'message': f'Not weighed: the scale has not changed in {FRESH_SECONDS:g} s.'}
+    if container['empty_g'] != None and weight['gross_g'] < container['empty_g'] - SAME_CONTAINER_G:
+        return {'mode': 'too_light', 'message': f'Not weighed: {weight["gross_g"]:g} g is below the container\'s empty weight of {container["empty_g"]:g} g.'}
     row = appendLedger({'kind': 'reading', 'tag': tag, 'item_key': container['item_key'],
                         'scale_g': f'{weight["scale_g"]:.1f}', 'base_g': f'{weight["base_g"]:.1f}',
                         'gross_g': f'{weight["gross_g"]:.1f}', 'hold_start': f'{weight["hold_start"]:.3f}'})
@@ -259,14 +281,15 @@ def applyContainerControl(body, scale_state):
         appendLedger({'kind': 'pair', 'tag': tag, 'item_key': item_key, 'name': name.strip() if name else '', 'note': body.get('note', '').strip(),
                       'empty_g': '' if empty_g == None else f'{empty_g:.1f}'})
         containers = readContainers()
-        reply = recordReading(containers, tag, scale_state)
+        # Pairing happens at the scale on purpose, so a jar already sitting there is weighed.
+        reply = recordReading(containers, tag, scale_state, True)
     elif tag not in containers:
         reply['mode'] = 'unpaired'
     elif action == 'lookup':
         # Pairing asks whether a tag is new without weighing anything.
         reply['mode'] = 'paired'
     elif action == 'tap':
-        reply = recordReading(containers, tag, scale_state)
+        reply = recordReading(containers, tag, scale_state, body.get('force') == True)
     elif action == 'update':
         has_note = 'note' in body
         note = body.get('note')

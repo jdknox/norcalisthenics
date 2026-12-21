@@ -12806,8 +12806,11 @@ function renderContainerWeighControls()
   let tap = g_container_tap;
   let disabled = g_container_request ? ' disabled' : '';
   let h = '<div class="mass-section-head">Containers</div>' + containerPanelMessage();
-  if (tap?.mode == 'waiting')
+  if (tap?.mode == 'waiting' || tap?.mode == 'too_light')
     h += `<button type="button" class="smallbtn" data-a="container-tap" data-tag="${esc(tap.tag)}"${disabled}>Weigh again</button>`;
+  /* A scan with an unchanged weight only opens the item; weighing it anyway is a deliberate tap. */
+  if (tap?.mode == 'unchanged')
+    h += `<button type="button" class="smallbtn" data-a="container-tap" data-tag="${esc(tap.tag)}" data-force="1"${disabled}>Weigh now</button>`;
   if (tap?.mode == 'unpaired')
     h += '<span class="hint">This tag is not paired yet. Pair it from the ✎ beside the item\'s name or the Inventory tab.</span>';
   for (let container of g_containers || [])
@@ -15611,7 +15614,7 @@ document.addEventListener('click', function handleProteinClick(ev)
       return;
 
     case 'container-tap':
-      requestContainers({action:'tap', tag:target.dataset.tag}, 'panel');
+      requestContainers({action:'tap', tag:target.dataset.tag, force:target.dataset.force == '1'}, 'panel');
       return;
 
     case 'container-pair':
