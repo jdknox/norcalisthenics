@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261221-summary-split">
+<link rel="stylesheet" href="protein.css?v=20261221-tab-target2">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -168,6 +168,8 @@ let g_storage_key = 'protein-loadout:v1';
 let g_unsynced_key = g_storage_key + ':unsynced';
 const WEEKLY_KCAL_FULL_WEIGHT_KEY = 'protein-loadout:weekly-kcal-full-weight';
 const MOBILE_FONT_SIZE_KEY = 'protein-loadout:mobile-font-size';
+// The open tab, so a reload comes back to it.
+const ACTIVE_TAB_KEY = 'protein-loadout:active-tab';
 const NFC_TEST_ENABLED_KEY = 'protein-loadout:nfc-test-enabled';
 const DESK_WATER_NFC_KEY = 'protein-loadout:desk-water-nfc';
 const DESK_WATER_TAP_INTERVAL = 1500;
@@ -8801,6 +8803,11 @@ function renderTabBar()
     <button class="tabbtn${mass_on}" data-a="tab-open" data-tab="mass"><span class="tab-long">hydration &amp; mass balance</span><span class="tab-short">hydro</span></button>
     <button class="tabbtn${trends_on}" data-a="tab-open" data-tab="trends"><span class="tab-long">trends &amp; estimates</span><span class="tab-short">trends</span></button>
     <button class="tabbtn${inventory_on}" data-a="tab-open" data-tab="inventory"><span class="tab-long">inventory</span><span class="tab-short">inv.</span></button>
+    <button type="button" class="tabbtn tab-jump tab-target"
+      data-a="tab-target"
+      aria-label="Jump to this tab's main spot" title="Jump to this tab's main spot">
+        ⌖
+    </button>
     <button type="button" class="tabbtn tab-jump" data-a="tab-bottom" aria-label="Jump to bottom" title="Jump to bottom">↓</button>
   </div>${renderDateControls()}${search}</div>`;
 
@@ -9243,7 +9250,7 @@ function renderTrendsEstimates()
     </dl><p class="note">${averages.kcal_days} of 7 days have logged calories.
       Unlogged days are excluded. Today’s weight follows your historical hourly intake and reaches 100% early if intake exceeds the average of the prior logged days.</p></section>
 
-      <section class="trends-card"><h2>Body composition estimate</h2>
+      <section class="trends-card" data-tab-target><h2>Body composition estimate</h2>
       <dl class="trends-values">
         <dt>Average bodyweight</dt><dd class="body-weight">${fmt1(projection.mass)} kg</dd>
         <dt>Lean mass</dt><dd>${lean_text}</dd>
@@ -13118,6 +13125,7 @@ function updateDeskWaterControls()
 
 function render(preserve_pantry_position = false)
 {
+  if (readLocalText(ACTIVE_TAB_KEY) != g_active_tab) saveLocalText(ACTIVE_TAB_KEY, g_active_tab);
   // Keep the tab content in place when Admin controls above it appear or disappear.
   let anchor = null;
   if (window.scrollY && document.body.classList.contains('admin-mode') != g_admin_mode)
@@ -15486,6 +15494,17 @@ document.addEventListener('click', function handleProteinClick(ev)
       syncAfterTabSwitch();
       return;
 
+    case 'tab-target':
+    {
+      // Pantry: quick log. Hydro: the day's first reference weigh-in. Trends: the body composition estimate.
+      let spot = null;
+      if (g_active_tab == 'pantry') spot = document.querySelector('.quick-log');
+      if (g_active_tab == 'mass') spot = document.querySelector('.scale-group-row.scale-reference');
+      if (g_active_tab == 'trends') spot = document.querySelector('[data-tab-target]');
+      if (spot) scrollBelowTabs(spot);
+      return;
+    }
+
     case 'tab-bottom':
     {
       let bottom = document.querySelector('[data-tab-bottom]');
@@ -16501,11 +16520,15 @@ if (readUnsyncedFlag())
     }
   }
 }
+let saved_tab = readLocalText(ACTIVE_TAB_KEY);
+if (['trends', 'mass', 'inventory'].includes(saved_tab)) g_active_tab = saved_tab;
+if (g_active_tab == 'inventory') requestDeskWater({action:'status'});
 resumeDeskWaterNfc();
 loadDeskFlask();
 refreshDeskWaterIndicator();
 requestContainers({action:'list'}, 'list');
 load();
+if (g_active_tab == 'mass') refreshBluetoothWeighIns();
 </script>
 </body>
 </html>

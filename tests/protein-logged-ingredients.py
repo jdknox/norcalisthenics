@@ -68,7 +68,7 @@ def main(chrome):
       let navigation = document.querySelector('.app-navigation');
       let tabs = navigation.querySelector('.apptabs');
       return navigation.lastElementChild.classList.contains('scoopsearch') &&
-        tabs.innerText.split(/\\s+/).join(' ').trim() == 'pantry hydro trends inv. ↓' && getComputedStyle(tabs).display != 'none';
+        tabs.innerText.split(/\\s+/).join(' ').trim() == 'pantry hydro trends inv. ⌖ ↓' && getComputedStyle(tabs).display != 'none';
     })()''')
     visible = 'getComputedStyle(document.querySelector(".app-navigation ' + '%s' + '")).display != "none"'
     evaluate(browser, session, 'document.getElementById("scoop-search").focus(); true')

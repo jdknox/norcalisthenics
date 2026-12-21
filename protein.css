@@ -237,6 +237,10 @@ body[data-desk-water-indicator="error"]{--desk-water-signal:var(--red)}
 .tab-short{display:none}
 .app-navigation .scoopsearch{margin:8px 0 0}
 .apptabs .tab-jump{margin-left:auto;flex:none;padding-inline:5px;font-size:1rem}
+/* The target sits just left of the down arrow, which keeps the push to the right edge. */
+.apptabs .tab-target + .tab-jump{margin-left:0;}
+/* The ⌖ glyph draws small; line-height:1 keeps it from making the tab bar taller. */
+.apptabs .tab-target{font-size:1.75rem;line-height:1}
 [data-tab-bottom]{scroll-margin-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
 .smallbtn{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 9px;background:var(--panel);cursor:pointer}
 .smallbtn:hover{color:var(--text);border-color:var(--line2)}

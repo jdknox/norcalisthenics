@@ -266,8 +266,12 @@ def main(chrome):
     waitFor(browser, session, 'window.workerUpdated')
     os.remove(fixture.name + '/worker-update')
     stopProcess(server)
+    tab_before_reload = evaluate(browser, session, 'g_active_tab')
     cdp(browser, 'Page.reload', {}, session)
     waitFor(browser, session, 'document.querySelector(".cached-version-status")')
+    # A reload comes back to the tab that was open.
+    assert evaluate(browser, session, 'g_active_tab') == tab_before_reload, tab_before_reload
+    evaluate(browser, session, 'document.querySelector(\'[data-a="tab-open"][data-tab="pantry"]\').click(); true')
     assert evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent.includes("Matches the newest version")')
     assert evaluate(browser, session, '''quickLogIcon({key:'apple-juice-test', name:'  APPLE JUICE  '}) == '🧃' &&
       quickLogIcon({key:'mw8d4n5iwo6qr8', name:'Kvas barley protein'}) == '🥤' &&
@@ -358,6 +362,8 @@ def main(chrome):
     waitFor(browser, session, '!window.beforeOfflineRefresh && document.querySelector(".cached-version-status") && g_scoop_items.some(item => item.name == "Offline test tea")')
     banner = evaluate(browser, session, 'document.querySelector(".cached-version-status").textContent')
     assert version in banner and new_version in banner and 'newer version was seen' in banner
+    assert evaluate(browser, session, 'g_active_tab') == 'mass'
+    evaluate(browser, session, 'document.querySelector(\'[data-a="tab-open"][data-tab="pantry"]\').click(); true')
     assert evaluate(browser, session, '''document.querySelector('.body-comp-day-estimate').textContent.trim().endsWith('Estimated burn 2340');''')
     assert evaluate(browser, session, '''historicalBurnKcalText(shiftDateISO(todayISO(), -1)) == '2352';''')
     assert evaluate(browser, session, '''document.querySelector('[data-tab="mass"]').click();
