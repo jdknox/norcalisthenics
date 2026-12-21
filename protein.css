@@ -575,12 +575,12 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .mass-action:hover,.mass-primary-action:hover{filter:brightness(1.08)}
 .mass-action:disabled,.mass-primary-action:disabled{opacity:.45;cursor:default;filter:none}
 .mass-water-slider {
-  --mass-water-input-width: 36%;
+  --mass-water-input-width: 30%;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) var(--mass-water-input-width);
+  grid-template-columns: auto auto minmax(0, 1fr) var(--mass-water-input-width);
   grid-template-areas:
-    "scan log amount"
-    "slider slider slider"
+    "add scan log amount"
+    "slider slider slider slider"
     ;
   gap: 8px;
   align-items: center;
@@ -593,10 +593,13 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .mass-slider-label{grid-area:label;font-family:var(--mono);font-size:0.6875rem;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
 .mass-water-slider input[type=range]{grid-area:slider;width:100%;margin:0;accent-color:var(--green)}
 .mass-water-input{grid-area:amount;align-self:stretch;justify-self:end;min-height:46px}
-.mass-water-input input{width:100%;height:100%;color:var(--blue);font-size:1.5rem;font-weight:666;text-align:right;padding:7px 42px 7px 10px}
+.mass-water-input input{width:100%;height:100%;color:var(--blue);font-size:1.375rem;font-weight:666;text-align:right;padding:7px 34px 7px 6px}
 .mass-water-input .unitghost{top:50%;bottom:auto;transform:translateY(-50%);font-size:0.875rem}
-.mass-slider-scan{grid-area:scan;height:100%;white-space:nowrap}
-.mass-slider-log{grid-area:log;width:100%;height:100%}
+.mass-slider-scan{grid-area:scan;height:100%;line-height:1.1;padding:4px 10px}
+.mass-slider-add{grid-area:add;height:100%;min-height:0;padding:0 10px;white-space:nowrap}
+/* Mass delta and Checkpoint float beside the Mass summary toggle. */
+.mass-summary-actions{float:right;display:flex;gap:6px}
+.mass-slider-log{grid-area:log;width:100%;min-width:44px;height:100%}
 .recipe-editor{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .recipe-editor .mass-section-head{margin:0}
 .recipe-editor label{display:flex;flex-direction:column;gap:3px;min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
@@ -642,7 +645,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .mass-activity-input{display:block;min-height:54px}
 .mass-activity-input .mass-slider-label{display:block;margin:0 0 4px}
 .mass-activity-input input{width:100%;font-size:1.25rem;font-weight:666;text-align:right;padding:7px 10px}
-.mass-activity-input select{width:100%;font-size:1rem;padding:9px 6px}
+/* Dark like the text inputs beside it, in the site's mono font. */
+.mass-activity-input select{width:100%;font-size:1rem;padding:9px 6px;font-family:var(--mono);color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:4px;color-scheme:dark}
 .mass-activity-input[data-watch-steps-status="match"] input,
 .mass-activity-input[data-watch-steps-status="match"] input::placeholder,
 .mass-summary .val[data-watch-steps-status="match"]{color:var(--green-hi);opacity:1}
@@ -706,6 +710,10 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .mass-desk-water-subtotal{color:var(--muted);letter-spacing:0;text-transform:none}
 .mass-desk-flasks{margin-top:4px;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
 .mass-summary-top .mass-burn-cell{min-width:0}
+/* In the row the flask makes tall, water in and est. burn keep their titles at the top and values at the bottom;
+   one column keeps their widths as before.
+   .mass-summary-top .cell:not(.desk-flask-cell){display:grid;grid-template-columns:minmax(0,1fr);align-content:space-between}
+*/
 /* The desk flask: about 1.2 px per 10 mL, tall enough to see a sip. */
 .mass-summary-top .desk-flask-cell{flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 14px}
 .desk-flask-cell[hidden]{display:none}

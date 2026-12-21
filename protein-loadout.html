@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261220-sticky-groups">
+<link rel="stylesheet" href="protein.css?v=20261221-summary-split">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -9440,14 +9440,9 @@ function renderMassQuickActions()
 {
   let h = '';
 
-  h += `<div class="mass-actions">
-    <button class="mass-primary-action" data-a="mass-water-add" data-ml="${g_default_water_ml}">+${g_default_water_ml} mL</button>
-    <button class="mass-action" data-a="mass-entry-open" data-type="food_mass">Mass delta</button>
-    <button class="mass-action" data-a="mass-entry-open" data-type="checkpoint_weight">Checkpoint</button>
-  </div>`;
-
   h += `<div class="mass-water-slider">
-    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open" data-log-mode="drink">Scan drink</button>
+    <button class="mass-primary-action mass-slider-add" data-a="mass-water-add" data-ml="${g_default_water_ml}">+${g_default_water_ml} mL</button>
+    <button class="smallbtn mass-slider-scan" data-a="drink-scan-open" data-log-mode="drink" aria-label="Scan drink">Scan<br>drink</button>
     <input id="mass-water-slider" type="range" aria-label="Water amount"
       min="${g_water_slider_min_ml}" max="${g_water_slider_max_ml}"
       step="${g_water_slider_step_ml}" value="${g_water_slider_ml}"
@@ -9563,7 +9558,6 @@ function renderLoggingDayControls()
   let latest = loggingDays().at(-1);
   let status = g_logging_day_status ? `<span class="hint" role="status">${esc(g_logging_day_status)}</span>` : '';
   let h = '';
-  if (g_view_date == todayISO()) h += '<button type="button" class="smallbtn" data-a="logging-day-end">End day</button>';
   if (latest?.closed_at && (g_view_date == latest.date || g_view_date == todayISO()))
   {
     if (g_view_date == latest.date)
@@ -9962,6 +9956,8 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
     h += `<div class="logged-foods-empty">no mass events logged</div>`;
   }
 
+  // End day sits at the bottom of the hydration log, out of the way of everyday entries.
+  if (g_view_date == todayISO()) h += '<div class="logging-day-controls"><button type="button" class="smallbtn" data-a="logging-day-end">End day</button></div>';
   h += renderIgnoredScaleReadings(grouping.ignored) + '</div>';
 
   return h;
@@ -11963,11 +11959,16 @@ function renderMassSection()
   let summary_open = document.getElementById('mass-summary-details')?.open ? ' open' : '';
   let h = '';
 
-  h += renderMassSummaryTop(ledger.totals);
   h += renderMassQuickActions();
+  h += renderMassSummaryTop(ledger.totals);
   h += renderLoggingDayControls();
   h += renderDailyActivityControls();
   h += renderMassEntryDraft();
+  // Mass delta and Checkpoint sit beside the Mass summary toggle.
+  h += `<div class="mass-summary-actions">
+    <button class="smallbtn" data-a="mass-entry-open" data-type="food_mass">Mass delta</button>
+    <button class="smallbtn" data-a="mass-entry-open" data-type="checkpoint_weight">Checkpoint</button>
+  </div>`;
   h += `<details id="mass-summary-details"${summary_open}>
     <summary class="smallbtn">Mass summary</summary>
     ${renderMassSummary(ledger.totals)}
