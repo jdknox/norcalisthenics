@@ -68,7 +68,7 @@ def main():
     reply = control('check')
     assert reply['mode'] == 'choose' and not reply['weights']
     assert control('anchor', measurement=reply['measurement']['id'])['recording']
-    assert control('status', recording_only=True) == {'recording': True, 'latest_g': 420}
+    assert control('status', recording_only=True) == {'recording': True, 'latest_g': 420, 'empty_g': None, 'full_ml': None}
     tracker = water.newTracker()
     water.trackSips(tracker, 420, hold(420), now)
     drink(tracker, 400)
@@ -76,11 +76,23 @@ def main():
     drink(tracker, 380)
     reply = tap()
     assert not reply['recording']
-    assert control('status', recording_only=True) == {'recording': False, 'latest_g': 380}
+    assert control('status', recording_only=True) == {'recording': False, 'latest_g': 380, 'empty_g': None, 'full_ml': None}
     weights = reply['weights']
     assert [weight['grams'] for weight in weights] == [380, 390, 400]
     assert all(weight['sip_id'] for weight in weights)
     assert control('tap')['ignored']
+
+    # Bottle settings draw the level; blank clears, bad values are refused.
+    reply = control('bottle', empty_g=300, full_ml=500)
+    assert reply['empty_g'] == 300 and reply['full_ml'] == 500
+    assert reply['bottles'] == [{'tag': reply['tag'], 'name': 'Desk glass', 'empty_g': 300, 'full_ml': 500,
+                                 'latest_g': 380, 'latest_at': reply['weights'][0]['at']}]
+    assert control('status', recording_only=True)['full_ml'] == 500
+    assert water.readWaterJson(desk_water.bottles_path, {})
+    assert control('bottle', empty_g='', full_ml=None)['full_ml'] == None
+    for bad in ({'empty_g': -1}, {'full_ml': 0}, {'empty_g': True}, {'full_ml': '500'}):
+        code, reply = desk_water.applyWaterControl(dict(bad, action='bottle', tag='04:a0:15:21'), lambda: {})
+        assert code == 400, bad
 
     now += 5
     settleScale(370)

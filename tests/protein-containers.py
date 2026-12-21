@@ -237,7 +237,7 @@ def main(chrome):
     assert evaluate(browser, session, '''(() => {
       g_active_tab = 'mass';
       g_view_date = todayISO();
-      setDeskFlaskWeight(735);
+      setDeskFlaskWeight(735, 335, 740);
       render();
       let cell = document.getElementById('desk-flask-cell');
       let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL' &&

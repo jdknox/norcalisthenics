@@ -5,10 +5,25 @@ import uuid
 import water
 
 containers_path = f'{water.state_dir}/water-containers.json'
+# Per bottle: the empty weight and how much water fills it, to draw its level. Either may be unset.
+bottles_path = f'{water.state_dir}/water-bottles.json'
 pending_weight = None
 last_tap = {'tag': '', 'at': 0}
 TAP_INTERVAL = 1.5
 LIVE_SECONDS = 3
+
+
+def bottleList(containers, sessions):
+    # Every paired bottle with its settings and latest weight, for the Inventory tab.
+    settings = water.readWaterJson(bottles_path, {})
+    bottles = []
+    for tag, name in containers.items():
+        weights = water.knownWeights(tag, sessions)
+        bottle = {'tag': tag, 'name': name, 'empty_g': None, 'full_ml': None,
+                  'latest_g': weights[0]['grams'] if weights else None, 'latest_at': weights[0]['at'] if weights else None}
+        bottle.update(settings.get(tag, {}))
+        bottles.append(bottle)
+    return bottles
 
 
 def waterReply(tag='', message='', mode='ready', measurement=None):
@@ -25,10 +40,32 @@ def waterReply(tag='', message='', mode='ready', measurement=None):
     weights = water.knownWeights(tag, sessions) if tag else []
     if measurement:
         weights = pending_weight['weights']
+    settings = water.readWaterJson(bottles_path, {}).get(tag, {})
     return {'tag': tag, 'name': containers.get(tag, ''), 'recording': active != None,
             'active_name': containers.get(active['tag'], '') if active else '',
-            'weights': weights,
+            'weights': weights, 'empty_g': settings.get('empty_g'), 'full_ml': settings.get('full_ml'),
+            'bottles': bottleList(containers, sessions),
             'mode': mode, 'message': message, 'measurement': measurement}
+
+
+def optionalAmount(value):
+    # A bottle setting: blank clears it, otherwise a number from 0 to 5000.
+    if value == None or value == '':
+        return None, True
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 5000:
+        return None, False
+    return round(float(value), 1), True
+
+
+def saveBottle(tag, body):
+    empty_g, empty_ok = optionalAmount(body.get('empty_g'))
+    full_ml, full_ok = optionalAmount(body.get('full_ml'))
+    if not empty_ok or not full_ok or full_ml == 0:
+        return 400, {'error': 'Enter an empty weight and a full amount from 0 to 5000, or leave them blank.'}
+    settings = water.readWaterJson(bottles_path, {})
+    settings[tag] = {'empty_g': empty_g, 'full_ml': full_ml}
+    water.writeWaterJson(bottles_path, settings)
+    return 200, waterReply('', 'Bottle saved.')
 
 
 def settledWeight(state):
@@ -105,9 +142,10 @@ def applyWaterControl(body, scale_state):
             # The page polls this every few seconds; the latest weight draws the desk flask's water level.
             reply = waterReply(tag)
             latest_g = reply['weights'][0]['grams'] if reply['weights'] else None
-            return 200, {'recording': reply['recording'], 'latest_g': latest_g}
+            return 200, {'recording': reply['recording'], 'latest_g': latest_g,
+                         'empty_g': reply['empty_g'], 'full_ml': reply['full_ml']}
         return 200, waterReply(tag)
-    if not tag or action not in ('tap', 'register', 'check', 'anchor', 'log', 'cancel'):
+    if not tag or action not in ('tap', 'register', 'check', 'anchor', 'log', 'cancel', 'bottle'):
         return 400, {'error': 'Supply a tag and a desk-water action.'}
     containers = water.readWaterJson(containers_path, {})
     if action == 'register' and tag not in containers:
@@ -118,6 +156,8 @@ def applyWaterControl(body, scale_state):
         water.writeWaterJson(containers_path, containers)
     if tag not in containers:
         return 200, waterReply(tag, 'Name this container to pair its NFC tag.', 'unpaired')
+    if action == 'bottle':
+        return saveBottle(tag, body)
     if action == 'tap':
         now = time.monotonic()
         if last_tap['tag'] == tag and now - last_tap['at'] < TAP_INTERVAL:

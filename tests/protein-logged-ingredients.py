@@ -46,7 +46,7 @@ def main(chrome):
     toggle = '[data-a="logged-ingredients-toggle"][data-entry="stew"]'
     assert evaluate(browser, session, f'''(() => {{
       let toggle = document.querySelector('{toggle}');
-      return toggle.textContent == '▸Stew' && toggle.getAttribute('aria-expanded') == 'false' &&
+      return toggle.textContent.trim() == '▸Stew' && toggle.getAttribute('aria-expanded') == 'false' &&
         document.querySelectorAll('[data-a="logged-ingredients-toggle"]').length == 1 &&
         !document.querySelector('.logged-recipe-ingredients [data-a="recipe-from-log"]');
     }})()''')
@@ -54,11 +54,11 @@ def main(chrome):
     assert evaluate(browser, session, f'''(() => {{
       let toggle = document.querySelector('{toggle}');
       let list = document.querySelector('.logged-recipe-ingredients');
-      return toggle.textContent == '▾Stew' && toggle.getAttribute('aria-expanded') == 'true' &&
+      return toggle.textContent.trim() == '▾Stew' && toggle.getAttribute('aria-expanded') == 'true' &&
         list.textContent.includes('Food') && Boolean(list.querySelector('[data-a="recipe-from-log"]'));
     }})()''')
     evaluate(browser, session, f'document.querySelector(\'{toggle}\').click()')
-    assert evaluate(browser, session, f'''document.querySelector('{toggle}').textContent == '▸Stew' &&
+    assert evaluate(browser, session, f'''document.querySelector('{toggle}').textContent.trim() == '▸Stew' &&
       !document.querySelector('.logged-recipe-ingredients [data-a="recipe-from-log"]')''')
     print('PASS: logged recipe names open and close their ingredients')
 

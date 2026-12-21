@@ -55,6 +55,9 @@ Files in `~/.local/state/norcalisthenics-arboleaf/`:
 - `water-containers.json` and `water-weights-<tag>.json`: container names and
   recent settled weights. Tagged starts also store their confirmed anchor in
   `water-sessions.csv`.
+- `water-bottles.json`: each desk-water bottle's empty weight and full amount,
+  set on the protein site's Inventory tab. The Hydration tab draws the active
+  bottle's water level from them and counts desk water in full bottles.
 
 ## Pantry containers (`containers.py`)
 

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261220-compact-recipe">
+<link rel="stylesheet" href="protein.css?v=20261220-desk-bottles">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -173,9 +173,6 @@ const DESK_WATER_NFC_KEY = 'protein-loadout:desk-water-nfc';
 const DESK_WATER_TAP_INTERVAL = 1500;
 const DESK_WATER_STATUS_INTERVAL = 5000;
 const DESK_WATER_STATUS_RETRY = 10000;
-// The desk flask: 1075 g holding 740 mL, which reaches the bottom of its shoulder.
-const DESK_FLASK_EMPTY_G = 335;
-const DESK_FLASK_SHOULDER_ML = 740;
 // The last flask weight the Pi confirmed, kept so the flask still shows off the LAN.
 const DESK_FLASK_KEY = 'protein-loadout:desk-flask';
 const MOBILE_FONT_SIZE_DEFAULT = 20;
@@ -907,6 +904,9 @@ let g_desk_water_nfc_error = false;
 let g_desk_water_state = null;
 let g_desk_water_recording = null;
 let g_desk_water_latest_g = null;
+// The active bottle's empty weight and full amount, set per bottle on the Inventory tab.
+let g_desk_water_empty_g = null;
+let g_desk_water_full_ml = null;
 let g_desk_water_latest_at = '';
 let g_desk_water_latest_live = false;
 let g_desk_water_status_request = null;
@@ -9598,15 +9598,17 @@ function renderMassSummaryTop(totals)
   let desk_water = totals.desk_water_ml > 0
     ? ` <span class="mass-desk-water-subtotal">(${Math.round(totals.desk_water_ml)} mL desk)</span>`
     : '';
-  // Desk water in flasks filled to the shoulder, to compare with the refills actually made.
-  let flasks = totals.desk_water_ml/DESK_FLASK_SHOULDER_ML;
-  let desk_flasks = totals.desk_water_ml > 0
+  // Desk water in full bottles of the active bottle, to compare with the refills actually made.
+  let flasks = totals.desk_water_ml/g_desk_water_full_ml;
+  let desk_flasks = totals.desk_water_ml > 0 && g_desk_water_full_ml
     ? `<div class="mass-desk-flasks">${flasks.toFixed(2)} ${flasks.toFixed(2) == '1.00' ? 'flask' : 'flasks'}</div>`
     : '';
   return `<div class="summary mass-summary-top">
     <div class="cell"><div class="lab">water in${desk_water}</div><div class="val water">
       ${Math.round(totals.water_in_ml)} mL</div>${desk_flasks}</div>
-    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO() ? 'Estimated from today’s activity' : 'Desktop estimate with any step or training edits for this date'}">est. burn</div>
+    <div class="cell mass-burn-cell"><div class="lab" title="${g_view_date == todayISO()
+      ? 'Estimated from today’s activity'
+      : 'Desktop estimate with any step or training edits for this date'}">est. burn</div>
       <div class="val" data-mass-burn-date="${esc(g_view_date)}">${massBurnEstimateHtml(g_view_date)}</div></div>
     ${renderDeskFlaskCell()}
   </div>`;
@@ -12285,7 +12287,7 @@ function requestDeskWater(body)
       if (reply.measurement?.id != g_desk_water_state?.measurement?.id)
         g_desk_water_reference = reply.weights[0]?.id || '';
       g_desk_water_state = reply;
-      if (!reply.measurement && reply.weights[0]) setDeskFlaskWeight(reply.weights[0].grams);
+      if (!reply.measurement) setDeskFlaskWeight(reply.weights[0]?.grams ?? null, reply.empty_g, reply.full_ml);
       g_desk_water_status_retry_at = 0;
       g_desk_water_status_error = false;
       g_desk_water_recording = reply.recording;
@@ -12723,6 +12725,57 @@ function renderContainerWeighControls()
   return h;
 }
 
+/* Desk-water bottles, each with the empty weight and full amount that draw its level. */
+function renderDeskWaterBottles()
+{
+  let bottles = g_desk_water_state?.bottles;
+  let h = '<div class="mass-section-head">Desk-water bottles</div>';
+  if (g_desk_water_error) h += `<p class="hint" role="status">${esc(g_desk_water_error)}</p>`;
+  else if (g_desk_water_state?.message == 'Bottle saved.') h += '<p class="hint" role="status">Bottle saved.</p>';
+  if (!bottles) return h + '<p class="hint">Loading desk-water bottles…</p>';
+  if (!bottles.length) return h + '<p class="hint">No desk-water bottles yet. Scan a new tag with desk water on to pair one.</p>';
+  let disabled = g_desk_water_request ? ' disabled' : '';
+  h += '<ul class="container-inventory desk-water-bottles">';
+  for (let bottle of bottles)
+  {
+    let line = esc(bottle.name);
+    if (bottle.latest_g != null)
+    {
+      let at = localLoggingTimestamp(new Date(bottle.latest_at*1000));
+      let amount = `<span class="container-grams">${esc(fmt1(bottle.latest_g))} g</span> <span class="container-unit">with bottle</span>`;
+      if (bottle.empty_g != null)
+        amount = `<span class="container-grams">${Math.round(Math.max(0, bottle.latest_g - bottle.empty_g))} mL</span> <span class="container-unit">in it</span>`;
+      line += `<br>${amount} <span class="container-when">@${esc(containerShortTime(at))}</span>`;
+    }
+    h += `<li>${line}
+      <div class="desk-water-bottle-fields">
+        <label class="unitinput"><input inputmode="decimal" aria-label="${esc(bottle.name)} empty weight" data-bottle-empty="${esc(bottle.tag)}" value="${bottle.empty_g ?? ''}" placeholder="empty"><span class="unitghost">g</span></label>
+        <label class="unitinput"><input inputmode="decimal" aria-label="${esc(bottle.name)} full amount" data-bottle-full="${esc(bottle.tag)}" value="${bottle.full_ml ?? ''}" placeholder="full"><span class="unitghost">mL</span></label>
+        <button type="button" class="smallbtn" data-a="desk-bottle-save" data-tag="${esc(bottle.tag)}"${disabled}>Save</button>
+      </div></li>`;
+  }
+  return h + '</ul>';
+}
+
+function saveDeskWaterBottle(tag)
+{
+  // Blank clears a setting; anything else must be a number, which the Pi range-checks.
+  let amounts = {};
+  for (let field of ['empty', 'full'])
+  {
+    let input = document.querySelector(`[data-bottle-${field}="${CSS.escape(tag)}"]`);
+    let text = input.value.trim();
+    amounts[field] = text == '' ? null : Number(text);
+    if (text != '' && !Number.isFinite(amounts[field]))
+    {
+      g_desk_water_error = 'Enter numbers for the empty weight and full amount, or leave them blank.';
+      updateDeskWaterControls();
+      return;
+    }
+  }
+  requestDeskWater({action:'bottle', tag, empty_g:amounts.empty, full_ml:amounts.full});
+}
+
 function renderContainerInventory()
 {
   let disabled = g_container_request ? ' disabled' : '';
@@ -12942,12 +12995,15 @@ function renderDeskFlaskPixels(level)
   return h;
 }
 
-function setDeskFlaskWeight(grams)
+function setDeskFlaskWeight(grams, empty_g, full_ml)
 {
   g_desk_water_latest_g = grams;
+  g_desk_water_empty_g = empty_g ?? null;
+  g_desk_water_full_ml = full_ml ?? null;
   g_desk_water_latest_at = localLoggingTimestamp();
   g_desk_water_latest_live = true;
-  saveLocalText(DESK_FLASK_KEY, grams == null ? null : JSON.stringify({grams, at:g_desk_water_latest_at}));
+  let saved = {grams, empty_g:g_desk_water_empty_g, full_ml:g_desk_water_full_ml, at:g_desk_water_latest_at};
+  saveLocalText(DESK_FLASK_KEY, grams == null ? null : JSON.stringify(saved));
 }
 
 function loadDeskFlask()
@@ -12955,15 +13011,18 @@ function loadDeskFlask()
   let saved = readLocalJson(DESK_FLASK_KEY);
   if (typeof saved?.grams != 'number' || typeof saved.at != 'string') return;
   g_desk_water_latest_g = saved.grams;
+  g_desk_water_empty_g = saved.empty_g ?? null;
+  g_desk_water_full_ml = saved.full_ml ?? null;
   g_desk_water_latest_at = saved.at;
   g_desk_water_latest_live = false;
 }
 
 function renderDeskFlask()
 {
-  if (g_desk_water_latest_g == null || g_view_date != todayISO()) return '';
-  let ml = Math.max(0, g_desk_water_latest_g - DESK_FLASK_EMPTY_G);
-  let level = Math.max(1, 204 - ml*154/DESK_FLASK_SHOULDER_ML);
+  if (g_desk_water_latest_g == null || g_desk_water_empty_g == null || !g_desk_water_full_ml) return '';
+  if (g_view_date != todayISO()) return '';
+  let ml = Math.max(0, g_desk_water_latest_g - g_desk_water_empty_g);
+  let level = Math.max(1, 204 - ml*154/g_desk_water_full_ml);
   // Each art pixel covers a whole number of device pixels, so none come out wider than the rest.
   let device_pixels = Math.max(1, Math.round(window.devicePixelRatio || 1));
   let css_per_pixel = device_pixels/(window.devicePixelRatio || 1);
@@ -13031,7 +13090,7 @@ function refreshDeskWaterIndicator()
     g_desk_water_status_retry_at = confirmed ? 0 : performance.now() + DESK_WATER_STATUS_RETRY;
     g_desk_water_recording = confirmed ? recording : null;
     g_desk_water_status_error = !confirmed;
-    if (confirmed) setDeskFlaskWeight(request.response.latest_g ?? null);
+    if (confirmed) setDeskFlaskWeight(request.response.latest_g ?? null, request.response.empty_g, request.response.full_ml);
     else g_desk_water_latest_live = false;
     updateDeskWaterIndicator();
     updateDeskFlask();
@@ -13047,6 +13106,8 @@ function updateDeskWaterControls()
   if (controls) controls.innerHTML = renderDeskWaterControls();
   let history = document.getElementById('desk-water-history');
   if (history) history.innerHTML = renderDeskWaterHistory();
+  let bottles = document.getElementById('desk-water-bottles');
+  if (bottles) bottles.innerHTML = renderDeskWaterBottles();
 }
 
 function render(preserve_pantry_position = false)
@@ -13107,7 +13168,11 @@ function render(preserve_pantry_position = false)
   if (g_active_tab == 'trends') h += renderTrendsSection();
   else if (g_active_tab == 'loadout') h += renderLoadoutSection();
   else if (g_active_tab == 'mass') h += renderMassSection();
-  else if (g_active_tab == 'inventory') h += `<section id="container-inventory">${renderContainerInventory()}</section>`;
+  else if (g_active_tab == 'inventory')
+  {
+    h += `<section id="container-inventory">${renderContainerInventory()}</section>`;
+    h += `<section id="desk-water-bottles">${renderDeskWaterBottles()}</section>`;
+  }
   else h += renderScoopSection();
 
   app.innerHTML = h;
@@ -15206,6 +15271,10 @@ document.addEventListener('click', function handleProteinClick(ev)
       else startNfcScan('desk');
       return;
 
+    case 'desk-bottle-save':
+      saveDeskWaterBottle(target.dataset.tag);
+      return;
+
     case 'desk-water-action':
       let command = target.dataset.command;
       requestDeskWater({action:command, tag:g_desk_water_state?.tag || '', name:g_desk_water_name.trim(),
@@ -15282,6 +15351,7 @@ document.addEventListener('click', function handleProteinClick(ev)
       g_active_tab = ['trends', 'mass', 'inventory'].includes(target.dataset.tab) ? target.dataset.tab : 'pantry';
       if (g_active_tab == 'mass') refreshBluetoothWeighIns();
       if (g_active_tab == 'inventory') requestContainers({action:'list'}, 'list');
+      if (g_active_tab == 'inventory') requestDeskWater({action:'status'});
       render();
       document.getElementById('tab-top').scrollIntoView({behavior:'instant', block:'start'});
       g_tab_sync_pending = true;

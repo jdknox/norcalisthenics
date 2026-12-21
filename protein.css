@@ -10,9 +10,10 @@
   --muted:#848985;
   --faint:#666e69;
   --green:#7fae7a;
-  --blue:#7d98e3;
+  --blue:#6291ff;
   --body-weight:#88c0d0;
   --body-weight-muted:#839da5;
+  --kcal:#608ebb;
   --kcal-protein-ratio:#d39bbb;
   --green-p:#86b076;
   --green-hi:#95c78f;
@@ -77,7 +78,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 .targetrow label{display:inline-flex;align-items:center;gap:10px;font-family:var(--mono);font-size:0.75rem;color:var(--faint);letter-spacing:.08em;text-transform:uppercase}
 .targetrow input{width:80px;text-align:center;font-size:0.9375rem}
 .targetrow input#target-input{color:var(--search-hi)}
-.targetrow input#target-kcal-input{color:var(--blue)}
+.targetrow input#target-kcal-input{color:var(--kcal)}
 .targetrow input.cut-input{color:var(--coral)}
 .target-cut-estimate{flex-basis:100%;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
 .protein-target-control{display:inline-flex;flex-direction:column;align-items:center;gap:3px}
@@ -92,7 +93,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 .summary .val.bodymass{color:var(--body-weight-muted)}
 .summary .val.over{color:var(--green-hi)}
 .summary .val.under{color:var(--coral)}
-.summary .val.kval{color:var(--blue)}
+.summary .val.kval{color:var(--kcal)}
 .body-comp-day-estimate{margin:-12px 0 24px;color:var(--muted);font-size:0.8125rem}
 .body-comp-day-estimate strong{color:var(--text)}
 .body-comp-day-estimate small{display:block;margin-top:4px;color:var(--faint);font-size:0.6875rem}
@@ -112,7 +113,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 .trends-values dd{margin:0;font-family:var(--mono);overflow-wrap:anywhere}
 #watch-steps-status dd{white-space:pre-line}
 #watch-steps-status .watch-time-zone{color:var(--muted)}
-.trends-kcal{color:var(--blue)}
+.trends-kcal{color:var(--kcal)}
 .trends-kcal span:not(.body-weight){color:var(--text)}
 .lean-mass-date,.trends-height{color:var(--muted)}
 .trends-settings{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px;font-size:0.75rem}
@@ -173,7 +174,7 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
   margin-bottom: -12px;
 }
 .protein-kg-note-protein{color:var(--search-hi);font-weight:666}
-.protein-kg-note-kcal{color:var(--blue);font-weight:666}
+.protein-kg-note-kcal{color:var(--kcal);font-weight:666}
 .protein-kg-note-bodyweight{font-weight:666}
 table{width:100%;border-collapse:collapse;margin-bottom:20px}
 .pantrytable{table-layout:fixed}
@@ -206,7 +207,7 @@ td.pack input{width:48px;}
 .protein-out{font-family:var(--mono);color:var(--green-hi);font-weight:666}
 .pack-out{font-family:var(--mono);color:var(--muted);font-size:0.78125rem}
 .pack-out.protein{color:var(--search-hi);font-weight:666;}
-.pack-out.kcal{color:var(--blue);font-weight:666}
+.pack-out.kcal{color:var(--kcal);font-weight:666}
 .pantry-macro-ratio{display:block;margin-top:2px;color:var(--muted);font-size:0.6875rem;font-weight:400}
 tfoot td{border-top:2px solid var(--line2);font-family:var(--mono);font-weight:666;padding-top:12px}
 .note{font-size:0.75rem;color:var(--faint);margin-top:-8px;margin-bottom:20px}
@@ -423,7 +424,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
   text-overflow: ellipsis;
 }
 .logged-food-protein{color:var(--search-hi);font-weight:666}
-.logged-food-kcal{color:var(--blue);font-weight:666}
+.logged-food-kcal{color:var(--kcal);font-weight:666}
 .logged-food-grams{color:var(--muted)}
 
 .logged-food-remove{flex:0 0 auto;width:24px;height:24px;font-family:var(--mono);font-size:0.8125rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;background:var(--panel2);cursor:pointer}
@@ -449,7 +450,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .scaleunitbox input{position:relative;z-index:2;width:124px;background:transparent}
 /* .scaleunitbox input[data-scaledraft="grams"] { color: var(--muted); } */
 .scaleunitbox input[data-scaledraft="protein_g"] { color: var(--search-hi); }
-.scaleunitbox input[data-scaledraft="kcal"] { color: var(--blue); }
+.scaleunitbox input[data-scaledraft="kcal"] { color: var(--kcal); }
 .scaleunitbox span{position:absolute;z-index:1;right:8px;top:50%;transform:translateY(-50%);font-family:var(--mono);font-size:0.6875rem;color:var(--faint);letter-spacing:.05em;pointer-events:none}
 .scalerow input[type=range]{flex:1;width:100%;min-width:120px;accent-color:var(--green)}
 .scale-entry-list{display:flex;flex-direction:column;gap:4px}
@@ -506,15 +507,18 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .container-when{font-family:var(--sans);color:var(--muted)}
 .container-inventory{margin:0 0 16px;padding-left:1.2em;font-size:smaller}
 .container-inventory li{margin-bottom:6px}
+.desk-water-bottle-fields{display:flex;align-items:center;gap:6px;margin-top:4px}
+.desk-water-bottle-fields .unitinput{width:96px;flex:none}
+.desk-water-bottle-fields input{padding-right:30px}
 .pantry-extra-nutrition{flex:0 0 100%;min-width:0}
 .pantry-extra-nutrition summary{cursor:pointer}
 .pantry-extra-nutrition-fields{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
 .pantry-extra-nutrition-fields label{display:grid;gap:4px}
 .pantry-extra-nutrition [role="status"]:empty{display:none}
-.addform input[data-adddraft="macro_kcal"],.addform input[data-editdraft="macro_kcal"]{color:var(--blue)}
+.addform input[data-adddraft="macro_kcal"],.addform input[data-editdraft="macro_kcal"]{color:var(--kcal)}
 .addform input[data-adddraft="macro_protein"],.addform input[data-editdraft="macro_protein"]{color:var(--search-hi)}
 .pantry-serving-protein{color:var(--search-hi)}
-.pantry-serving-kcal{color:var(--blue)}
+.pantry-serving-kcal{color:var(--kcal)}
 .pantry-nutrition-prompt{color:var(--search-hi);font-size:0.8125rem}
 .barcode-entry{display:flex;gap:6px;min-width:0;max-width:100%}
 .addform .barcode-entry input{flex:1 1 120px;min-width:0}
