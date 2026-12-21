@@ -379,6 +379,9 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .logged-food-main > *{min-width:max-content}
 .logged-recipe-ingredients{min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
 .logged-recipe-ingredients summary{cursor:pointer;padding:4px 0}
+/* A logged recipe's name is its ingredients toggle, with the arrow in front. */
+.logged-food-toggle{background:none;border:0;padding:0;margin:0;font-family:inherit;text-align:left;cursor:pointer}
+.logged-food-arrow{margin-right:0em;color:var(--muted);font-weight:400}
 .logged-recipe-ingredients ul{margin:4px 0;padding-left:18px}
 .logged-recipe-ingredients li{margin:4px 0}
 #logged-vitamins > .logged-foods-list{padding-inline-start:1em}
@@ -575,22 +578,29 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .mass-water-input .unitghost{top:50%;bottom:auto;transform:translateY(-50%);font-size:0.875rem}
 .mass-slider-scan{grid-area:scan;height:100%;white-space:nowrap}
 .mass-slider-log{grid-area:log;width:100%;height:100%}
-.recipe-editor{display:flex;flex-direction:column;align-items:stretch;gap:14px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.recipe-editor{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .recipe-editor .mass-section-head{margin:0}
-.recipe-editor label{display:flex;flex-direction:column;gap:5px;min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
-.recipe-editor input{width:100%;min-width:0;box-sizing:border-box;min-height:42px;font-size:1rem;color:var(--text)}
+.recipe-editor label{display:flex;flex-direction:column;gap:3px;min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
+.recipe-editor input{width:100%;min-width:0;box-sizing:border-box;min-height:30px;padding-top:2px;padding-bottom:2px;font-size:1rem;color:var(--text)}
 .recipe-editor .unitinput{flex:none}
 .recipe-editor input.recipe-mass-diff{color:var(--red);border-color:var(--red)}
 .recipe-ingredients{display:grid;gap:0}
-.recipe-ingredient{display:grid;grid-template-columns:minmax(0,1fr) 120px 36px 36px;align-items:center;gap:8px;padding:8px 0 24px;border-bottom:1px solid var(--line)}
-.recipe-ingredient-ratio{position:absolute;top:100%;right:0;margin-top:3px;font-family:var(--mono);font-size:0.625rem;color:var(--faint);white-space:nowrap}
+.recipe-ingredient {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 36px 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0 0px;
+  border-bottom: 1px solid var(--line)
+}
+.recipe-ingredient-ratio{position:absolute;top:100%;right:0;margin-top:0;line-height:1.2;font-family:var(--mono);font-size:0.625rem;color:var(--faint);white-space:nowrap}
 .recipe-ingredient>span{font-size:1rem;overflow-wrap:anywhere}
 .recipe-ingredient-brand{display:block;font-size:0.75rem;color:var(--faint)}
-.recipe-ingredient .smallbtn{width:36px;height:42px;padding:0}
+.recipe-ingredient .smallbtn{width:36px;height:30px;padding:0}
 .recipe-editor .recipe-amount input{padding-right:28px;text-align:left;font-weight:600}
 .recipe-ingredient-total{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px 12px;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
-.recipe-ingredient-total>span{flex:1 1 auto;padding-bottom:11px}
-.recipe-ingredient-total output{font-size:1rem;line-height:42px;font-weight:600;color:var(--text);white-space:nowrap}
+.recipe-ingredient-total>span{flex:1 1 auto;padding-bottom:0px}
+.recipe-ingredient-total output{font-size:1rem;line-height:30px;font-weight:600;color:var(--text);white-space:nowrap}
 .recipe-save-fields{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .recipe-log-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
 .recipe-editor .recipe-save-toggle{display:inline-flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261220-desk-flask-count">
+<link rel="stylesheet" href="protein.css?v=20261220-compact-recipe">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -990,6 +990,8 @@ let g_mass_import_status = '';
 let g_active_tab = 'pantry';
 let g_adjusted_log_open = false;
 let g_logged_foods_open = true;
+// Logged recipe entries whose ingredient lists are open, by entry id.
+let g_logged_ingredients_open = {};
 let g_logged_food_details_open = false;
 let g_temporary_meals = [];     /* session-only selections of logged entry IDs, grouped by date */
 let g_temporary_meal_edit = null;
@@ -13757,10 +13759,27 @@ function renderLoggedFoodMain(entry, is_today)
   let note_line_input = '';
   let detail_line = '';
   let ingredients = '';
+  let has_ingredients = entry.recipe_snapshot?.ingredients?.length > 0;
+  let ingredients_open = has_ingredients && g_logged_ingredients_open[entry.id] == true;
+  let arrow = `<span class="logged-food-arrow" aria-hidden="true">${ingredients_open ? '▾' : '▸'}</span>`;
+  let toggle_attributes = `type="button" data-a="logged-ingredients-toggle" data-entry="${esc(entry.id)}" aria-expanded="${ingredients_open}"`;
 
   if (custom_note_label)
   {
-    title_content = `*<input class="logged-food-note-input logged-food-custom-name has-note" type="text" data-lognote="${entry.id}" size="${note_size}" placeholder="Custom" value="${esc(note)}"${disabled}>`;
+    // The custom name is a text input, so only the arrow opens the ingredients.
+    title_content = has_ingredients
+      ? `<button class="logged-food-toggle" ${toggle_attributes} aria-label="ingredients">
+          ${arrow}
+        </button>`
+      : '';
+    title_content += `*<input class="logged-food-note-input logged-food-custom-name has-note" type="text" data-lognote="${entry.id}" size="${note_size}" placeholder="Custom" value="${esc(note)}"${disabled}>`;
+  }
+  else if (has_ingredients)
+  {
+    title_content = `<button
+      class="logged-food-name logged-food-toggle" ${toggle_attributes}>
+        ${arrow}${esc(loggedEntryLabel(entry))}
+      </button>`;
   }
   else
   {
@@ -13788,9 +13807,9 @@ function renderLoggedFoodMain(entry, is_today)
     detail_line = `<span class="logged-food-detail">${esc(time)}${loggedEntryDetail(entry)}</span>`;
   }
 
-  if (entry.recipe_snapshot && entry.recipe_snapshot.ingredients && entry.recipe_snapshot.ingredients.length)
+  if (ingredients_open)
   {
-    ingredients = `<details class="logged-recipe-ingredients"><summary>ingredients</summary>${renderRecipeIngredientList(entry.recipe_snapshot)}<button class="smallbtn" data-a="recipe-from-log" data-entry="${esc(entry.id)}">save as recipe</button></details>`;
+    ingredients = `<div class="logged-recipe-ingredients">${renderRecipeIngredientList(entry.recipe_snapshot)}<button class="smallbtn" data-a="recipe-from-log" data-entry="${esc(entry.id)}">save as recipe</button></div>`;
   }
 
   return `<div class="logged-food-titleline${empty_note_class}">
@@ -15372,6 +15391,11 @@ document.addEventListener('click', function handleProteinClick(ev)
 
     case 'logged-foods-toggle':
       g_logged_foods_open = !g_logged_foods_open;
+      render();
+      return;
+
+    case 'logged-ingredients-toggle':
+      g_logged_ingredients_open[target.dataset.entry] = !g_logged_ingredients_open[target.dataset.entry];
       render();
       return;
 
