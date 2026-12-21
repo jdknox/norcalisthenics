@@ -233,6 +233,24 @@ def main(chrome):
     kinds = [row['kind'] for row in containers.readLedger()]
     assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'update', 'pair', 'reading'], kinds
 
+    # A paired tag scanned while another item's edit panel is open jumps to its own item.
+    settleScale(0.0, 300.0)
+    evaluate(browser, session, '''g_active_tab = 'pantry'; render();
+      document.querySelector('[data-a="scoop-edit-open"][data-key="oats1"]').click();''')
+    waitFor(browser, session, 'containerPairItem() == "oats1"')
+    evaluate(browser, session, 'g_container_last_tag = ""; tapTestTag("04:bb:20")')
+    waitFor(browser, session, '''!g_container_request && !g_edit_draft && g_scale_item_key == "rice1" &&
+      containerWeighItem() == "rice1" && g_container_tap?.tag == "04:bb:20"''')
+    # Scanning the open item's own tag with its panel scrolled away brings the panel back.
+    evaluate(browser, session, 'window.scrollTo({top:0, behavior:"instant"}); g_container_last_tag = ""; tapTestTag("04:bb:20")')
+    waitFor(browser, session, '!g_container_request')
+    assert evaluate(browser, session, '''(function panelInView()
+    {
+      let top = document.getElementById('container-weigh-controls').closest('.scalepanel').getBoundingClientRect().top;
+      return window.scrollY > 0 && top >= 0 && top < window.innerHeight;
+    })()''')
+    evaluate(browser, session, 'closeScaleEdit()')
+
     # The Hydration tab's desk flask fills to the latest desk-water weight minus the empty flask.
     assert evaluate(browser, session, '''(() => {
       g_active_tab = 'mass';

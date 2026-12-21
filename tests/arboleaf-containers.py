@@ -122,6 +122,13 @@ def main():
     assert find(reply)['note'] == ''
     reply = control('update', note='IKEA jar')
     assert find(reply)['note'] == 'IKEA jar' and find(reply)['empty_g'] == 212.4
+    # The Inventory's note box replaces the note, and a blank one clears it.
+    reply = control('update', note='Shelf bin')
+    assert find(reply)['note'] == 'Shelf bin' and reply['message'] == 'Note saved.'
+    assert find(control('update', note=''))['note'] == '' and find(reply)['empty_g'] == 212.4
+    code, reply = containers.applyContainerControl({'action': 'update', 'tag': TAG, 'note': 'x'*65}, readScale)
+    assert code == 400
+    control('update', note='IKEA jar')
 
     # Filling on the scale: the last reading's hold is lighter, but it is the container, not the empty scale.
     fill_tag = '04:f1:11'
@@ -143,7 +150,7 @@ def main():
     assert control('tap', tag='04:dd:01') == {'tag': '04:dd:01', 'desk_water': True}
 
     kinds = [row['kind'] for row in containers.readLedger() if row['tag'] == TAG]
-    assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'void', 'update', 'update'], kinds
+    assert kinds == ['pair', 'reading', 'reading', 'reading', 'void', 'reading', 'void', 'update', 'note', 'note', 'note', 'note'], kinds
 
     # The dashboard history lists every reading newest first; changes skip voided readings.
     history = containers.containerHistory(containers.readContainers()[TAG])

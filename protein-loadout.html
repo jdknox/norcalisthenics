@@ -12478,14 +12478,18 @@ function receiveTagForContainers(serial)
     receivePairingTag(serial);
     return;
   }
-  if (containerContextKey())
-  {
-    receiveContainerTag(serial);
-    return;
-  }
-  if (findContainer(serial.trim().toLowerCase()))
+  // A paired tag always jumps to its own item, unless that item's panel is the one already open.
+  let container = findContainer(serial.trim().toLowerCase());
+  let open_item = containerPairItem() || containerWeighItem();
+  if (container && container.item_key != open_item)
   {
     jumpToContainer(serial);
+    return;
+  }
+  if (containerContextKey())
+  {
+    if (container) revealContainerControls();
+    receiveContainerTag(serial);
     return;
   }
   receiveDeskWaterTag(serial);
@@ -12522,7 +12526,14 @@ function receiveContainerTag(serial)
   if (tag) sendContainerTap(tag);
 }
 
-/* A paired tag scanned with no panel open opens its item's logged-amount panel and weighs it there. */
+// The open panel may be scrolled out of view; bring it back for a scan of its own item's tag.
+function revealContainerControls()
+{
+  let controls = document.getElementById(containerPairItem() ? 'container-pair-controls' : 'container-weigh-controls');
+  scrollBelowTabs(controls.closest('.scalepanel, .addform') || controls);
+}
+
+/* A paired tag scanned outside its own item's panel opens that item's logged-amount panel and weighs it there. */
 function jumpToContainer(serial)
 {
   let tag = containerTagFromSerial(serial);
@@ -12609,6 +12620,11 @@ function requestContainers(body, route)
         render();
       }
       else if (route == 'inventory' && body.action == 'lookup') receiveContainerLookup(reply);
+      else if (route == 'inventory' && body.action == 'update')
+      {
+        g_container_message = reply.message;
+        render();
+      }
       else if (route == 'inventory')
       {
         g_container_pairing = null;
@@ -12829,6 +12845,7 @@ function renderDeskWaterBottles()
     }
     h += `<li>${line}
       <div class="desk-water-bottle-fields">
+        <input class="container-note-input" aria-label="${esc(bottle.name)} name" data-bottle-name="${esc(bottle.tag)}" maxlength="64" placeholder="name" value="${esc(bottle.name)}">
         <label class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} empty weight" data-bottle-empty="${esc(bottle.tag)}" value="${bottle.empty_g ?? ''}" placeholder="empty"><span class="unitghost">g</span></label>
         <label class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} full weight with bottle" data-bottle-full-g="${esc(bottle.tag)}" value="${bottleFullGramsText(bottle.empty_g, bottle.full_ml)}" placeholder="full"><span class="unitghost">g</span></label>
         <label class="unitinput bottle-volume"><input inputmode="decimal" aria-label="${esc(bottle.name)} full amount" data-bottle-full="${esc(bottle.tag)}" value="${bottle.full_ml ?? ''}" placeholder="full"><span class="unitghost">mL</span></label>
@@ -12885,7 +12902,14 @@ function saveDeskWaterBottle(tag)
       return;
     }
   }
-  requestDeskWater({action:'bottle', tag, empty_g:amounts.empty, full_ml:amounts.full});
+  let name = document.querySelector(`[data-bottle-name="${CSS.escape(tag)}"]`).value.trim();
+  if (!name)
+  {
+    g_desk_water_error = 'Enter a name for the bottle.';
+    updateDeskWaterControls();
+    return;
+  }
+  requestDeskWater({action:'bottle', tag, name, empty_g:amounts.empty, full_ml:amounts.full});
 }
 
 function renderContainerInventory()
@@ -12929,7 +12953,11 @@ function renderContainerInventory()
     let latest = container.readings[0];
     let text = esc(containerLabel(container));
     text += latest ? '<br>' + renderContainerLatest(latest) : ' · no readings yet';
-    h += `<li>${text}</li>`;
+    h += `<li>${text}
+      <div class="desk-water-bottle-fields">
+        <input class="container-note-input" aria-label="${esc(containerLabel(container))} note" data-container-note="${esc(container.tag)}" maxlength="64" placeholder="note" value="${esc(container.note || '')}">
+        <button type="button" class="smallbtn" data-a="container-note-save" data-tag="${esc(container.tag)}"${disabled}>Save</button>
+      </div></li>`;
   }
   return h + '</ul>';
 }
@@ -15535,6 +15563,13 @@ document.addEventListener('click', function handleProteinClick(ev)
     case 'desk-bottle-save':
       saveDeskWaterBottle(target.dataset.tag);
       return;
+
+    case 'container-note-save':
+    {
+      let note = document.querySelector(`[data-container-note="${CSS.escape(target.dataset.tag)}"]`).value.trim();
+      requestContainers({action:'update', tag:target.dataset.tag, note}, 'inventory');
+      return;
+    }
 
     case 'desk-water-action':
       let command = target.dataset.command;

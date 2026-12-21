@@ -57,11 +57,21 @@ def optionalAmount(value):
     return round(float(value), 1), True
 
 
+def validContainerName(name):
+    return isinstance(name, str) and 0 < len(name.strip()) <= 64 and name.strip().isprintable()
+
+
 def saveBottle(tag, body):
     empty_g, empty_ok = optionalAmount(body.get('empty_g'))
     full_ml, full_ok = optionalAmount(body.get('full_ml'))
     if not empty_ok or not full_ok or full_ml == 0:
         return 400, {'error': 'Enter an empty weight and a full amount from 0 to 5000, or leave them blank.'}
+    if 'name' in body:
+        if not validContainerName(body['name']):
+            return 400, {'error': 'Enter a container name of up to 64 characters.'}
+        containers = water.readWaterJson(containers_path, {})
+        containers[tag] = body['name'].strip()
+        water.writeWaterJson(containers_path, containers)
     settings = water.readWaterJson(bottles_path, {})
     settings[tag] = {'empty_g': empty_g, 'full_ml': full_ml}
     water.writeWaterJson(bottles_path, settings)
@@ -150,7 +160,7 @@ def applyWaterControl(body, scale_state):
     containers = water.readWaterJson(containers_path, {})
     if action == 'register' and tag not in containers:
         name = body.get('name')
-        if not isinstance(name, str) or not 0 < len(name.strip()) <= 64 or not name.strip().isprintable():
+        if not validContainerName(name):
             return 400, {'error': 'Enter a container name of up to 64 characters.'}
         containers[tag] = name.strip()
         water.writeWaterJson(containers_path, containers)

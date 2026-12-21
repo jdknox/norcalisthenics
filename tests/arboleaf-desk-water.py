@@ -90,6 +90,10 @@ def main():
     assert control('status', recording_only=True)['full_ml'] == 500
     assert water.readWaterJson(desk_water.bottles_path, {})
     assert control('bottle', empty_g='', full_ml=None)['full_ml'] == None
+    # Saving with a name renames the bottle; a blank name is refused.
+    assert control('bottle', name='Desk flask', empty_g=300, full_ml=500)['bottles'][0]['name'] == 'Desk flask'
+    code, reply = desk_water.applyWaterControl({'action':'bottle', 'tag':reply['tag'], 'name':' '}, lambda: {})
+    assert code == 400
     for bad in ({'empty_g': -1}, {'full_ml': 0}, {'empty_g': True}, {'full_ml': '500'}):
         code, reply = desk_water.applyWaterControl(dict(bad, action='bottle', tag='04:a0:15:21'), lambda: {})
         assert code == 400, bad

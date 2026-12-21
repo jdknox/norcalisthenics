@@ -87,6 +87,9 @@ def readContainers():
                 containers[tag]['name'] = row['name']
             if row['empty_g']:
                 containers[tag]['empty_g'] = float(row['empty_g'])
+        elif row['kind'] == 'note':
+            # A note row sets the note outright, so a blank one clears it.
+            containers[tag]['note'] = row['note']
         elif row['kind'] == 'reading':
             reading = {'id': row['id'], 'at': row['at'], 'item_key': row['item_key'], 'scale_g': float(row['scale_g']),
                        'base_g': float(row['base_g']), 'gross_g': float(row['gross_g']),
@@ -265,16 +268,20 @@ def applyContainerControl(body, scale_state):
     elif action == 'tap':
         reply = recordReading(containers, tag, scale_state)
     elif action == 'update':
+        has_note = 'note' in body
         note = body.get('note')
         empty_g = body.get('empty_g')
-        if not note and empty_g == None:
+        if not has_note and empty_g == None:
             return 400, {'error': 'Supply a new note or empty weight.'}
-        if note and not validNote(note):
+        if has_note and not validNote(note):
             return 400, {'error': 'Keep the container note to 64 characters.'}
         if empty_g != None and not validEmptyGrams(empty_g):
             return 400, {'error': f'Enter an empty weight from 0 to {MAX_EMPTY_G:g} g.'}
-        appendLedger({'kind': 'update', 'tag': tag, 'note': note.strip() if note else '',
-                      'empty_g': f'{empty_g:.1f}' if empty_g != None else ''})
+        if has_note:
+            appendLedger({'kind': 'note', 'tag': tag, 'note': note.strip()})
+            reply['message'] = 'Note saved.'
+        if empty_g != None:
+            appendLedger({'kind': 'update', 'tag': tag, 'empty_g': f'{empty_g:.1f}'})
     elif action == 'void':
         voidable = [reading['id'] for reading in containers[tag]['readings'] if not reading['voided']]
         if body.get('reading_id') not in voidable:

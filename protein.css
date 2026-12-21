@@ -530,6 +530,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 /* Sized in ch of the box's own font: the value's characters, then the unit, so neither covers the other.
    The full weight holds six characters (1075.5). */
 .desk-water-bottle-fields .unitinput{width:auto;flex:none}
+.desk-water-bottle-fields .container-note-input{width:18ch;flex:none;padding:6px}
 .desk-water-bottle-fields .unitghost{right:6px;font-size:1em}
 .desk-water-bottle-fields .unitinput input{width:calc(7ch + 18px);padding:6px calc(1ch + 10px) 6px 6px}
 .desk-water-bottle-fields .bottle-mass input{color:var(--search-hi)}
