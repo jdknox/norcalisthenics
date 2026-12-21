@@ -240,8 +240,23 @@ def main(chrome):
       setDeskFlaskWeight(735, 335, 740);
       render();
       let cell = document.getElementById('desk-flask-cell');
-      let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL' &&
-        Math.min(...[...cell.querySelectorAll('.desk-flask-water')].map(pixel => Number(pixel.getAttribute('y')))) == 71;
+      let waterCells = function waterCells(cell)
+      {
+        let total = 0;
+        for (let pixel of cell.querySelectorAll('.desk-flask-water')) total += Number(pixel.getAttribute('width'));
+        return total;
+      };
+      let part = waterCells(cell);
+      let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL';
+      // A full flask fills every row below the neck's straight sides; 400 of 740 mL fills that share of the pixels.
+      setDeskFlaskWeight(1075, 335, 740);
+      render();
+      cell = document.getElementById('desk-flask-cell');
+      let full = waterCells(cell);
+      let top = Math.min(...[...cell.querySelectorAll('.desk-flask-water')].map(pixel => Number(pixel.getAttribute('y'))));
+      shown = shown && top == 12 && Math.abs(part/full - 400/740) < 0.03;
+      setDeskFlaskWeight(735, 335, 740);
+      render();
       // Off the LAN the saved weight still draws the flask, marked with when it was confirmed.
       g_desk_water_latest_g = null;
       loadDeskFlask();
@@ -252,6 +267,29 @@ def main(chrome):
       g_desk_water_latest_g = null;
       updateDeskFlask();
       return shown && saved && document.getElementById('desk-flask-cell').hidden;
+    })()''')
+    # The bottle's full weight and full amount stay in step: grams = empty grams + mL.
+    assert evaluate(browser, session, '''(() => {
+      let box = document.createElement('div');
+      box.innerHTML = `<input data-bottle-empty="t1" value="69"><input data-bottle-full-g="t1" value="">` +
+        `<input data-bottle-full="t1" value="">`;
+      document.body.append(box);
+      let type = function type(field, value)
+      {
+        let input = box.querySelector('[data-bottle-' + field + ']');
+        input.value = value;
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+      };
+      let volume = box.querySelector('[data-bottle-full]');
+      let mass = box.querySelector('[data-bottle-full-g]');
+      type('full-g', '807.5');
+      let from_mass = volume.value == '738.5';
+      type('full', '740');
+      let from_volume = mass.value == '809';
+      type('empty', '70');
+      let from_empty = mass.value == '810' && volume.value == '740';
+      box.remove();
+      return from_mass && from_volume && from_empty && bottleFullGramsText(69, 738.5) == '807.5';
     })()''')
     print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list, desk flask')
 

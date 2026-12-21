@@ -526,8 +526,10 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .container-when{font-family:var(--sans);color:var(--muted)}
 .container-inventory{margin:0 0 16px;padding-left:1.2em;font-size:smaller}
 .container-inventory li{margin-bottom:6px}
-.desk-water-bottle-fields{display:flex;align-items:center;gap:6px;margin-top:4px}
-.desk-water-bottle-fields .unitinput{width:96px;flex:none}
+.desk-water-bottle-fields{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
+.desk-water-bottle-fields .unitinput{width:88px;flex:none}
+.desk-water-bottle-fields .bottle-mass input{color:var(--search-hi)}
+.desk-water-bottle-fields .bottle-volume input{color:var(--blue)}
 .desk-water-bottle-fields input{padding-right:30px}
 .pantry-extra-nutrition{flex:0 0 100%;min-width:0}
 .pantry-extra-nutrition summary{cursor:pointer}

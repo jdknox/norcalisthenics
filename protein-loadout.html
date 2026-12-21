@@ -12829,12 +12829,44 @@ function renderDeskWaterBottles()
     }
     h += `<li>${line}
       <div class="desk-water-bottle-fields">
-        <label class="unitinput"><input inputmode="decimal" aria-label="${esc(bottle.name)} empty weight" data-bottle-empty="${esc(bottle.tag)}" value="${bottle.empty_g ?? ''}" placeholder="empty"><span class="unitghost">g</span></label>
-        <label class="unitinput"><input inputmode="decimal" aria-label="${esc(bottle.name)} full amount" data-bottle-full="${esc(bottle.tag)}" value="${bottle.full_ml ?? ''}" placeholder="full"><span class="unitghost">mL</span></label>
+        <label class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} empty weight" data-bottle-empty="${esc(bottle.tag)}" value="${bottle.empty_g ?? ''}" placeholder="empty"><span class="unitghost">g</span></label>
+        <label class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} full weight with bottle" data-bottle-full-g="${esc(bottle.tag)}" value="${bottleFullGramsText(bottle.empty_g, bottle.full_ml)}" placeholder="full"><span class="unitghost">g</span></label>
+        <label class="unitinput bottle-volume"><input inputmode="decimal" aria-label="${esc(bottle.name)} full amount" data-bottle-full="${esc(bottle.tag)}" value="${bottle.full_ml ?? ''}" placeholder="full"><span class="unitghost">mL</span></label>
         <button type="button" class="smallbtn" data-a="desk-bottle-save" data-tag="${esc(bottle.tag)}"${disabled}>Save</button>
       </div></li>`;
   }
   return h + '</ul>';
+}
+
+// Water weighs a gram per mL, so the full weight is the empty weight plus the full amount.
+function bottleFullGramsText(empty_g, full_ml)
+{
+  if (empty_g == null || full_ml == null) return '';
+  return String(Math.round((Number(empty_g) + Number(full_ml))*10)/10);
+}
+
+function bottleInputNumber(field, tag)
+{
+  let text = document.querySelector(`[data-bottle-${field}="${CSS.escape(tag)}"]`).value.trim();
+  if (text == '' || !Number.isFinite(Number(text))) return null;
+  return Number(text);
+}
+
+// Keep the full weight and full amount in step as either one, or the empty weight, changes.
+function syncDeskBottleInputs(target)
+{
+  let tag = target.dataset.bottleEmpty ?? target.dataset.bottleFullG ?? target.dataset.bottleFull;
+  let empty_g = bottleInputNumber('empty', tag);
+  if (empty_g == null) return;
+  if (target.dataset.bottleFullG != null)
+  {
+    let full_g = bottleInputNumber('full-g', tag);
+    let volume = document.querySelector(`[data-bottle-full="${CSS.escape(tag)}"]`);
+    volume.value = full_g == null ? '' : String(Math.round((full_g - empty_g)*10)/10);
+    return;
+  }
+  let full_ml = bottleInputNumber('full', tag);
+  document.querySelector(`[data-bottle-full-g="${CSS.escape(tag)}"]`).value = bottleFullGramsText(empty_g, full_ml);
 }
 
 function saveDeskWaterBottle(tag)
@@ -13026,7 +13058,7 @@ function deskWaterStatusLabel(indicator = deskWaterIndicatorState())
 
 /* The desk flask traced from a photo, in units 82 wide and 205 tall: a neck 32 wide from the
    rim at y 1 to y 21, a shoulder curving out to 72 wide at y 50, then a straight body with
-   rounded corners to the bottom at y 204. 740 mL fills it from y 204 to y 50. */
+   rounded corners to the bottom at y 204. A full flask fills it from y 204 up to the base of the neck at y 21. */
 const DESK_FLASK_PIXEL_HEIGHT = 120;
 const DESK_FLASK_PIXEL_WIDTH = 48;
 
@@ -13039,10 +13071,14 @@ function deskFlaskHalfWidth(y)
   return 31 + Math.sqrt(25 - (y - 199)**2);
 }
 
+// The neck's straight sides end here; a full flask fills every interior pixel below it.
+const DESK_FLASK_NECK_BASE = 21;
+
 /* Drawn as pixel art. The outline is a one-pixel line traced down each side: a row's run
    reaches over to touch the neighbouring rows' edges only at a corner, so steps never double up.
-   The top and bottom rows are solid. Water fills the cells between the two sides. */
-function renderDeskFlaskPixels(level)
+   The top and bottom rows are solid. Water fills the cells between the two sides, from the bottom
+   up, until the filled cells are that fraction of all the cells below the neck. */
+function renderDeskFlaskPixels(fraction)
 {
   let scale = DESK_FLASK_PIXEL_HEIGHT/205;
   let left = [];
@@ -13055,6 +13091,25 @@ function renderDeskFlaskPixels(level)
   }
   let first = left.findIndex(column => column != null);
   let last = left.findLastIndex(column => column != null);
+  let runs = [];
+  let fillable = 0;
+  for (let row = first + 1; row < last; row += 1)
+  {
+    let edge = left[row];
+    let run = Math.max(edge, left[row - 1] - 1, left[row + 1] - 1) - edge + 1;
+    runs[row] = run;
+    if ((row + 0.5)/scale >= DESK_FLASK_NECK_BASE) fillable += DESK_FLASK_PIXEL_WIDTH - 2*edge - 2*run;
+  }
+  let target = fraction*fillable;
+  let filled = 0;
+  let water_top = last;
+  for (let row = last - 1; row > first && (row + 0.5)/scale >= DESK_FLASK_NECK_BASE; row -= 1)
+  {
+    let cells = DESK_FLASK_PIXEL_WIDTH - 2*left[row] - 2*runs[row];
+    if (filled + cells/2 > target) break;
+    filled += cells;
+    water_top = row;
+  }
   let h = '';
   for (let row = first; row <= last; row += 1)
   {
@@ -13065,11 +13120,10 @@ function renderDeskFlaskPixels(level)
       h += `<rect class="desk-flask-outline" x="${edge}" y="${row}" width="${width}" height="1"/>`;
       continue;
     }
-    let run_end = Math.max(edge, left[row - 1] - 1, left[row + 1] - 1);
-    let run = run_end - edge + 1;
+    let run = runs[row];
     h += `<rect class="desk-flask-outline" x="${edge}" y="${row}" width="${run}" height="1"/>`;
     h += `<rect class="desk-flask-outline" x="${DESK_FLASK_PIXEL_WIDTH - edge - run}" y="${row}" width="${run}" height="1"/>`;
-    if ((row + 0.5)/scale >= level)
+    if (row >= water_top)
       h += `<rect class="desk-flask-water" x="${edge + run}" y="${row}" width="${width - 2*run}" height="1"/>`;
   }
   return h;
@@ -13102,13 +13156,13 @@ function renderDeskFlask()
   if (g_desk_water_latest_g == null || g_desk_water_empty_g == null || !g_desk_water_full_ml) return '';
   if (g_view_date != todayISO()) return '';
   let ml = Math.max(0, g_desk_water_latest_g - g_desk_water_empty_g);
-  let level = Math.max(1, 204 - ml*154/g_desk_water_full_ml);
+  let fraction = Math.min(1, ml/g_desk_water_full_ml);
   // Each art pixel covers a whole number of device pixels, so none come out wider than the rest.
   let device_pixels = Math.max(1, Math.round(window.devicePixelRatio || 1));
   let css_per_pixel = device_pixels/(window.devicePixelRatio || 1);
   return `<svg class="desk-flask" width="${DESK_FLASK_PIXEL_WIDTH*css_per_pixel}" height="${DESK_FLASK_PIXEL_HEIGHT*css_per_pixel}"
       viewBox="0 0 ${DESK_FLASK_PIXEL_WIDTH} ${DESK_FLASK_PIXEL_HEIGHT}" shape-rendering="crispEdges"
-      role="img" aria-label="${Math.round(ml)} mL in the desk flask">${renderDeskFlaskPixels(level)}</svg>
+      role="img" aria-label="${Math.round(ml)} mL in the desk flask">${renderDeskFlaskPixels(fraction)}</svg>
     <div class="lab">${Math.round(ml)} mL${renderDeskFlaskAge()}</div>`;
 }
 
@@ -14826,6 +14880,11 @@ document.addEventListener('input', function handleProteinInput(ev)
   if (target.id == 'container-note')
   {
     g_container_note = target.value;
+    return;
+  }
+  if (target.dataset.bottleEmpty != null || target.dataset.bottleFullG != null || target.dataset.bottleFull != null)
+  {
+    syncDeskBottleInputs(target);
     return;
   }
   if (target.id == 'container-empty')
