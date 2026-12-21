@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>protein_loadout</title>
-<link rel="stylesheet" href="protein.css?v=20261220-desk-bottles">
+<link rel="stylesheet" href="protein.css?v=20261220-sticky-groups">
 <link rel="icon" type="image/png" href="/data/protein.png">
 </head>
 <body>
@@ -4157,6 +4157,9 @@ function scrollBelowTabs(node)
 {
   let navigation = document.querySelector('.app-navigation');
   let offset = navigation.offsetHeight + parseFloat(getComputedStyle(navigation).top) + 8;
+  // A pantry row lands below its group's pinned name row, not under it.
+  let group = node.closest?.('#pantry-items') && !node.classList.contains('groupheader') ? document.querySelector('#pantry-items .groupheader') : null;
+  if (group) offset += group.offsetHeight;
   window.scrollTo({top:window.scrollY + node.getBoundingClientRect().top - offset, behavior:'instant'});
 }
 
@@ -8791,13 +8794,15 @@ function renderTabBar()
   let mass_on = g_active_tab == 'mass' ? ' on' : '';
   let inventory_on = g_active_tab == 'inventory' ? ' on' : '';
 
+  // On the pantry tab the pinned header ends with the pantry search.
+  let search = g_active_tab == 'pantry' ? renderScoopSearch() : '';
   h += `<div id="tab-top" aria-hidden="true"></div><div class="app-navigation"><div class="apptabs">
-    <button class="tabbtn${pantry_on}" data-a="tab-open" data-tab="pantry">pantry log</button>
-    <button class="tabbtn${mass_on}" data-a="tab-open" data-tab="mass">hydration &amp; mass balance</button>
-    <button class="tabbtn${trends_on}" data-a="tab-open" data-tab="trends">trends &amp; estimates</button>
-    <button class="tabbtn${inventory_on}" data-a="tab-open" data-tab="inventory">inventory</button>
+    <button class="tabbtn${pantry_on}" data-a="tab-open" data-tab="pantry"><span class="tab-long">pantry log</span><span class="tab-short">pantry</span></button>
+    <button class="tabbtn${mass_on}" data-a="tab-open" data-tab="mass"><span class="tab-long">hydration &amp; mass balance</span><span class="tab-short">hydro</span></button>
+    <button class="tabbtn${trends_on}" data-a="tab-open" data-tab="trends"><span class="tab-long">trends &amp; estimates</span><span class="tab-short">trends</span></button>
+    <button class="tabbtn${inventory_on}" data-a="tab-open" data-tab="inventory"><span class="tab-long">inventory</span><span class="tab-short">inv.</span></button>
     <button type="button" class="tabbtn tab-jump" data-a="tab-bottom" aria-label="Jump to bottom" title="Jump to bottom">↓</button>
-  </div>${renderDateControls()}</div>`;
+  </div>${renderDateControls()}${search}</div>`;
 
   return h;
 }
@@ -13176,6 +13181,15 @@ function render(preserve_pantry_position = false)
   else h += renderScoopSection();
 
   app.innerHTML = h;
+  // A redraw can replace the focused field without a focusout.
+  updateTypingMode(document.activeElement);
+  if (window.ResizeObserver && document.querySelector('.app-navigation'))
+  {
+    g_navigation_observer ||= new ResizeObserver(trackNavigationHeight);
+    g_navigation_observer.disconnect();
+    g_navigation_observer.observe(document.querySelector('.app-navigation'));
+  }
+  trackNavigationHeight();
   renderPrintList();
   fitDraftTextareas();
   syncContainerNfc();
@@ -13266,22 +13280,18 @@ function renderGroupHeader(g)
 {
   let collapsed = !!g_collapsed_groups[g.key];
   let h = '';
-  let totals = pantryGroupTotals(g);
   let is_match = groupMatchesSearch(g);
 
   let icon = (collapsed ? '▸' : '▾');
   let searchmatch = (is_match ? ' searchmatch' : '');
   h += `<tr class="groupheader${searchmatch}" data-pantry-group="${esc(g.key)}"${g_recipe_draft ? ' data-recipe-group="' + esc(g.key) + '"' : ''}>
-  <td colspan="3">
+  <td colspan="6">
     <button class="grouptoggle" data-a="group-toggle" data-group="${esc(g.key)}">
-      ${icon} ${esc(g.name)}<span class="unit">(${fmt0(totals.count)}/${g.members.length})</span>
+      ${icon} ${esc(g.name)}<span class="group-count">(${g.members.length})</span>
     </button>
     ${g.key != g_other ? `<button class="editbtn" data-a="group-rename-open" data-group="${esc(g.key)}"
       data-name="${esc(g.name)}" title="rename group">✎</button>` : ''}
   </td>
-    <td class="num pack-out protein">${fmt0(totals.protein)}</td>
-    <td class="num pack-out kcal">${fmt_1(totals.kcal)}</td>
-    <td class="num pack-out grams"></td>
   </tr>`;
 
   if (g_group_rename_key == g.key)
@@ -14007,6 +14017,118 @@ function renderLoggedFoodList()
   return h;
 }
 
+/* Typing mode, for phones: while a text field has focus the pinned header hides the date
+   controls, and for the pantry search the tabs too, so the keyboard leaves room to see.
+   Android's back gesture closes the keyboard but keeps the focus, so a window that grows
+   back by a keyboard's height also ends typing mode until the field is tapped again. */
+let g_keyboard_closed = false;
+let g_navigation_observer = null;
+let g_typing_window_height = window.innerHeight;
+
+function textFieldTakesKeyboard(element)
+{
+  return !!element?.matches?.('textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="range"]):not([type="color"]):not([type="file"])');
+}
+
+/* The header's height changes as typing starts and ends. Content under the header naturally stays
+   right below it, so it needs nothing. A field being edited in the page stays where it was on
+   screen, and only moves if the header would now cover it. */
+function updateTypingMode(focused, field = focused)
+{
+  let typing = textFieldTakesKeyboard(focused) && !g_keyboard_closed;
+  let search = typing && focused.id == 'scoop-search';
+  let body = document.body;
+  if (body.classList.contains('typing') == typing && body.classList.contains('typing-search') == search) return;
+  let navigation = document.querySelector('.app-navigation');
+  let kept = textFieldTakesKeyboard(field) && field.isConnected && navigation && !navigation.contains(field) ? field : null;
+  let before = kept ? kept.getBoundingClientRect().top : 0;
+  body.classList.toggle('typing', typing);
+  body.classList.toggle('typing-search', search);
+  if (!kept) return;
+  window.scrollBy({top:kept.getBoundingClientRect().top - before, behavior:'instant'});
+  let covered_by = navigation.getBoundingClientRect().bottom + 8 - kept.getBoundingClientRect().top;
+  if (covered_by > 0) window.scrollBy({top:-covered_by, behavior:'instant'});
+}
+
+/* Tell the browser how tall the pinned header is, so its own scrolling to a focused field stops
+   below the header instead of under it. */
+function trackNavigationHeight()
+{
+  let navigation = document.querySelector('.app-navigation');
+  let height = navigation ? navigation.offsetHeight : 0;
+  let bottom = navigation ? height + parseFloat(getComputedStyle(navigation).top) : 0;
+  document.documentElement.style.setProperty('--navigation-height', height + 'px');
+  // Where the pinned header ends on screen: pantry group rows pin just below it.
+  document.documentElement.style.setProperty('--navigation-bottom', bottom + 'px');
+}
+
+/* Focus moves on a tap before its click: with a mouse at the press, with a touchscreen after the
+   finger lifts but just before the click. Changing the header right then would shift the page
+   under the click and send it somewhere else, so every header change from focus moving waits
+   until the click is done: after this task, or after the mouse button comes up. */
+let g_pointer_down = false;
+let g_typing_change = null;
+
+function finishTypingChange()
+{
+  let change = g_typing_change;
+  g_typing_change = null;
+  if (change) updateTypingMode(change.focused, change.field);
+}
+
+function scheduleTypingChange(focused, field)
+{
+  g_typing_change = {focused, field};
+  if (!g_pointer_down) setTimeout(finishTypingChange, 0);
+}
+
+function startTyping(field)
+{
+  g_keyboard_closed = false;
+  g_typing_window_height = window.innerHeight;
+  scheduleTypingChange(field, field);
+}
+
+document.addEventListener('focusin', function enterTyping(ev) { startTyping(ev.target); });
+document.addEventListener('pointerdown', function retapField(ev)
+{
+  g_pointer_down = true;
+  if (ev.target == document.activeElement) startTyping(ev.target);
+}, true);
+function releasePointer()
+{
+  g_pointer_down = false;
+  // After the click that follows this pointerup.
+  if (g_typing_change) setTimeout(finishTypingChange, 0);
+}
+document.addEventListener('pointerup', releasePointer, true);
+document.addEventListener('pointercancel', releasePointer, true);
+document.addEventListener('focusout', function leaveTypingMode(ev)
+{
+  scheduleTypingChange(ev.relatedTarget, ev.relatedTarget || ev.target);
+});
+window.addEventListener('resize', function noticeKeyboardClosed()
+{
+  if (window.innerHeight - g_typing_window_height > 120) g_keyboard_closed = true;
+  g_typing_window_height = Math.min(g_typing_window_height, window.innerHeight);
+  updateTypingMode(document.activeElement);
+  // The keyboard opening shrinks the window; keep a pantry search's results in view.
+  if (document.activeElement?.id == 'scoop-search' && g_scoop_search_raw != '' && !g_keyboard_closed) showPantryListUnderSearch();
+});
+
+/* Puts the first group matching the search right under the pinned search, or else the top of the
+   item list. (The Custom entry row above quick log is also a .pantrytable, so the list is found by
+   its body.) It runs on the next frame, after any scrolling the browser does after a keystroke. */
+function showPantryListUnderSearch()
+{
+  requestAnimationFrame(function scrollPantryListUnderSearch()
+  {
+    if (document.activeElement?.id != 'scoop-search') return;
+    let target = document.querySelector('#pantry-items .groupheader.searchmatch') || document.getElementById('pantry-items')?.closest('table');
+    if (target) scrollBelowTabs(target);
+  });
+}
+
 function renderScoopSearch()
 {
   let h = '';
@@ -14014,7 +14136,9 @@ function renderScoopSearch()
   h += `<div class="scoopsearch">
     <input id="scoop-search" type="search" autocomplete="off" placeholder="search pantry" value="${esc(g_scoop_search_raw)}">
     <button type="button" class="editbtn" id="scoop-search-clear" data-a="scoop-search-clear"
-      title="Clear pantry search" aria-label="Clear pantry search"${g_scoop_search_raw ? '' : ' disabled'}>⌫</button>
+      title="Clear pantry search and type again" aria-label="Clear pantry search and type again"${g_scoop_search_raw ? '' : ' disabled'}>⌫</button>
+    <button type="button" class="editbtn" id="scoop-search-close" data-a="scoop-search-close"
+      title="Clear pantry search" aria-label="Clear pantry search"${g_scoop_search_raw ? '' : ' disabled'}>✕</button>
   </div>`;
 
   return h;
@@ -14456,7 +14580,6 @@ function renderScoopSection()
   }
 
   h += renderRecipeDraft();
-  h += renderScoopSearch();
 
   h += renderTagFilterBar();
 
@@ -14701,10 +14824,13 @@ document.addEventListener('input', function handleProteinInput(ev)
   {
     g_scoop_search_raw = target.value;
     document.getElementById('scoop-search-clear').disabled = g_scoop_search_raw == '';
+    document.getElementById('scoop-search-close').disabled = g_scoop_search_raw == '';
     // Keep the native editor attached so held backspace and composition continue.
     let items = document.getElementById('pantry-items');
     items.innerHTML = renderGroupedItems(viewDateIsEditable()) + renderArchivedItems();
     fitDraftTextareas();
+    // While typing, keep the top of the pantry list right under the search.
+    if (document.activeElement == target) showPantryListUnderSearch();
     return;
   }
 
@@ -15353,7 +15479,8 @@ document.addEventListener('click', function handleProteinClick(ev)
       if (g_active_tab == 'inventory') requestContainers({action:'list'}, 'list');
       if (g_active_tab == 'inventory') requestDeskWater({action:'status'});
       render();
-      document.getElementById('tab-top').scrollIntoView({behavior:'instant', block:'start'});
+      // Straight to the tab's top; scrollIntoView would stop short by the header's scroll padding.
+      window.scrollTo({top:window.scrollY + document.getElementById('tab-top').getBoundingClientRect().top, behavior:'instant'});
       g_tab_sync_pending = true;
       syncAfterTabSwitch();
       return;
@@ -15500,11 +15627,16 @@ document.addEventListener('click', function handleProteinClick(ev)
       return;
 
     case 'scoop-search-clear':
+    case 'scoop-search-close':
+    {
+      // ⌫ clears and keeps typing; ✕ clears and puts the keyboard away.
       let search_input = document.getElementById('scoop-search');
       search_input.value = '';
-      search_input.blur();
+      if (action == 'scoop-search-clear') search_input.focus();
+      else search_input.blur();
       search_input.dispatchEvent(new Event('input', {bubbles:true}));
       return;
+    }
 
     case 'scoop-add':
       if (!g_recipe_draft && !viewDateIsEditable()) return;

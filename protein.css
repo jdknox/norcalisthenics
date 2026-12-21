@@ -213,6 +213,14 @@ tfoot td{border-top:2px solid var(--line2);font-family:var(--mono);font-weight:6
 .note{font-size:0.75rem;color:var(--faint);margin-top:-8px;margin-bottom:20px}
 .reset{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 10px;background:var(--panel);cursor:pointer}
 .reset:hover{color:var(--text);border-color:var(--line2)}
+/* The browser's own scrolling to a focused field stops below the pinned header. */
+html{scroll-padding-top:calc(var(--navigation-height,0px) + env(safe-area-inset-top,0px) + 8px)}
+/* The pantry search sits inside the header: with the padding the browser would scroll the page up
+   to "uncover" it every time it shows the focused search. */
+html:has(body.typing-search){scroll-padding-top:0}
+/* The page keeps itself still when the pinned header changes height; Chrome's own scroll anchoring
+   would correct the same change a second time. */
+html,body{overflow-anchor:none}
 .app-navigation{position:sticky;top:env(safe-area-inset-top,0px);z-index:10;background:var(--page-bg,var(--bg));padding-bottom:12px}
 .apptabs{display:flex;gap:6px;border-bottom:1px solid var(--desk-water-signal,var(--line));margin:0 0 8px}
 #tab-top{scroll-margin-top:env(safe-area-inset-top,0px)}
@@ -226,6 +234,8 @@ body.admin-mode #tab-top{scroll-margin-top:calc(58px + env(safe-area-inset-top,0
 body[data-desk-water-indicator="recording"]{--desk-water-signal:var(--blue)}
 body[data-desk-water-indicator="prompt"]{--desk-water-signal:var(--search-hi)}
 body[data-desk-water-indicator="error"]{--desk-water-signal:var(--red)}
+.tab-short{display:none}
+.app-navigation .scoopsearch{margin:8px 0 0}
 .apptabs .tab-jump{margin-left:auto;flex:none;padding-inline:5px;font-size:1rem}
 [data-tab-bottom]{scroll-margin-bottom:calc(8px + env(safe-area-inset-bottom,0px))}
 .smallbtn{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 9px;background:var(--panel);cursor:pointer}
@@ -433,7 +443,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .measurestack span{display:block}
 .editbtn{font-size:0.6875rem;color:var(--faint);background:none;border:none;cursor:pointer;padding:0 2px;vertical-align:middle}
 .editbtn:hover{color:var(--text)}
-.editbtn[data-a="recipe-amount-edit"],.editbtn[data-a="recipe-field-clear"],.editbtn[data-a="scoop-search-clear"]{color:var(--search-hi)}
+.editbtn[data-a="recipe-amount-edit"],.editbtn[data-a="recipe-field-clear"],.editbtn[data-a="scoop-search-clear"],.editbtn[data-a="scoop-search-close"]{color:var(--search-hi)}
 .favoritebtn{font-size:1.1875rem;line-height:1;min-width:36px;min-height:36px;margin-right:3px;padding:4px;color:var(--faint);background:none;border:1px solid transparent;border-radius:4px;cursor:pointer;vertical-align:middle}
 .favoritebtn[aria-pressed="true"]{color:var(--orange)}
 .favoritebtn:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
@@ -457,12 +467,17 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .scale-entry{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--mono);font-size:0.75rem;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 8px}
 .scoopcount{text-align:right !important;font-family:var(--mono);font-weight:666;color:var(--green-hi)}
 .groupheader td{background:#20241f;border-top:1px solid var(--line);padding-top:8px;padding-bottom:8px}
+/* A group's name row pins just below the pinned header while its items scroll past; the next
+   group's row slides over it. */
+.groupheader td{position:sticky;top:calc(var(--navigation-bottom) - 1px);z-index:3}
 .groupheader td:first-child{text-align:left}
 .grouptoggle{font-family:var(--mono);font-weight:666;color:var(--green-hi);
   background:none;border:none;cursor:pointer;font-size:0.8125rem;padding:0;
   display:inline-flex;align-items:center;justify-content:flex-start;gap:6px;
   text-align:left;}
 .grouptoggle:hover{color:var(--green)}
+/* A group's member count, small and grey after its name. */
+.group-count{margin-left:4px;font-size:0.75em;font-weight:400;color:var(--muted)}
 .grouptoggle[data-group="~OTHER"]{color:var(--coral);border:1px solid var(--coral);border-radius:4px;padding:3px 6px}
 .grouptoggle[data-group="~OTHER"]:hover{background:var(--coral);color:var(--bg)}
 .groupmember td:first-child{padding-left:22px}
@@ -847,6 +862,13 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
   .targetrow input{font-size:calc(1rem*var(--mobile-text-scale))}
   .tabbtn{font-size:calc(0.8125rem*var(--mobile-text-scale));min-width:0;padding:8px 6px;overflow-wrap:anywhere}
   .tabbtn[data-tab="pantry"]{min-width:min-content;overflow-wrap:normal}
+  /* One-line tab labels on phones. */
+  .tab-long{display:none}
+  .tab-short{display:inline}
+  .tabbtn{padding:6px 8px;white-space:nowrap;overflow-wrap:normal}
+  /* While typing the pinned header drops the date controls; for the pantry search, the tabs too. */
+  body.typing .app-navigation .dateblock,body.typing-search .app-navigation .apptabs{display:none}
+  body.typing-search .app-navigation{padding-bottom:4px}
   .smallbtn{font-size:calc(0.78125rem*var(--mobile-text-scale));padding:6px 8px}
   .scoopactions .smallbtn{padding-left:0;padding-right:0}
   .scoopsearch input{font-size:calc(0.875rem*var(--mobile-text-scale))}
