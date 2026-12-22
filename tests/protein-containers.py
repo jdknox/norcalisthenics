@@ -155,6 +155,9 @@ def main(chrome):
     waitFor(browser, session, '!g_container_request && !g_desk_water_request && g_container_tap.mode == "desk_water"')
     assert {'action': 'tap', 'tag': '13:c7:9a:1f'} in [{'action': body.get('action'), 'tag': body.get('tag')} for body in desk_requests], desk_requests
     assert evaluate(browser, session, 'g_desk_water_state.tag == "13:c7:9a:1f"')
+    # The water drop brings the NFC controls at the top of the page into view.
+    evaluate(browser, session, 'window.scrollTo(0, document.body.scrollHeight); document.getElementById("desk-water-drop").click()')
+    assert evaluate(browser, session, 'Math.abs(document.getElementById("desk-water-controls").getBoundingClientRect().top - 8) < 2 || window.scrollY == 0')
     evaluate(browser, session, 'tapTestTag("04:aa:10")')
     waitFor(browser, session, '!g_container_request && g_container_tap.mode == "recorded"')
     first = evaluate(browser, session, 'g_container_tap.reading_id')

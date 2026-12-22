@@ -8841,7 +8841,8 @@ function renderDateControls()
     h += `<button class="smallbtn" data-a="date-today">${is_pantry ? 'back to today' : 'today'}</button>`;
   }
   let desk_water_status = deskWaterStatusLabel();
-  h += `<span id="desk-water-drop" class="desk-water-drop" role="img" aria-label="${desk_water_status}" title="${desk_water_status}"></span>`;
+  /* The drop shows desk water's state; clicking it brings up the NFC controls at the top of the page. */
+  h += `<button type="button" id="desk-water-drop" class="desk-water-drop" data-a="show-nfc-controls" aria-label="${desk_water_status}" title="${desk_water_status}"></button>`;
   return h + '</div>' + renderDateJumpButtons() + '</div>';
 }
 
@@ -13218,6 +13219,12 @@ function updateDeskFlask()
   if (cell) cell.outerHTML = renderDeskFlaskCell();
 }
 
+function showNfcControls()
+{
+  let controls = document.getElementById('desk-water-controls');
+  window.scrollTo({top:window.scrollY + controls.getBoundingClientRect().top - 8, behavior:'instant'});
+}
+
 function updateDeskWaterIndicator()
 {
   let indicator = deskWaterIndicatorState();
@@ -15551,6 +15558,10 @@ document.addEventListener('click', function handleProteinClick(ev)
         resumeDeskWaterNfc();
       }
       else startNfcScan('test');
+      return;
+
+    case 'show-nfc-controls':
+      showNfcControls();
       return;
 
     case 'desk-water-nfc':
