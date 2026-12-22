@@ -18,23 +18,22 @@ import water
 #   reading  tag, item_key, scale_g, base_g, gross_g, hold_start
 #   void     tag, ref_id (the voided reading)
 #
-# A reading weighs the container against the empty scale before it, or against its own last
-# reading when it stayed on the scale. A tare, reset or power cycle shifts both holds alike, so
-# the scale's zero doesn't matter.
+# A reading is the scale's settled weight at the scan, so the scale must be zeroed while empty.
+# Readings from before that change also kept base_g, the empty-scale hold they were measured from;
+# new readings write 0.
 ledger_path = f'{water.state_dir}/container-readings.csv'
 LEDGER_COLUMNS = ['id', 'at', 'kind', 'tag', 'item_key', 'note', 'empty_g', 'scale_g', 'base_g', 'gross_g', 'hold_start', 'ref_id', 'name']
-# The empty scale must be at least this much lighter than the container on it.
-MIN_STEP_G = 5.0
-# The hold before the container is expected at zero; further off, the reading is kept with a warning.
-ZERO_G = water.REZERO_G
+# A weight under this is an empty scale, not a container.
+MIN_CONTAINER_G = 5.0
 MAX_EMPTY_G = 20000.0
-# A hold this close to the container's last weight is taken to be the container itself.
-SAME_CONTAINER_G = 5.0
+# A reading may fall this far below the container's empty weight before it is refused.
+EMPTY_SLACK_G = 5.0
 RECENT_READINGS = 5
 # A scan weighs only a weight that arrived within FRESH_SECONDS; otherwise it just opens the item, so
 # a jar left on the scale or a stray drawer weight isn't recorded. Holds within DRIFT_G of the
 # current one count as the same weight.
 FRESH_SECONDS = 30.0
+GLITCH_SECONDS = 0.5
 DRIFT_G = 0.5
 
 
@@ -169,34 +168,27 @@ def latestReading(container):
     return None
 
 
-def stepWeight(state, last_reading):
-    # The container's weight from its settled hold, measured against the hold of its last reading
-    # when it never left the scale since, or else against the empty scale (the last hold at least
-    # MIN_STEP_G lighter). Both are differences, so the scale's zero doesn't matter. Brief holds
-    # count: every hold is made of frames the scale itself marked stable.
+def steadyHolds(history):
+    # Holds shorter than GLITCH_SECONDS are a frame or two of noise, not a weight anything rested at.
+    steady = []
+    for hold in history:
+        if hold['end'] - hold['start'] >= GLITCH_SECONDS:
+            steady.append(hold)
+    return steady
+
+
+def settledWeight(state):
+    # The container's weight: the scale's settled hold right now. Brief holds count: every hold is
+    # made of frames the scale itself marked stable.
     current, settled = currentHold(state)
     if not current:
         return None, 'waiting', 'Put the container on the scale.'
     if not settled:
         return None, 'settling', 'Waiting for the weight to settle…'
+    if current['mean'] < MIN_CONTAINER_G:
+        return None, 'waiting', 'Put the container on the scale.'
     scale_g = round(current['mean'], 1)
-    weight = {'scale_g': scale_g, 'hold_start': round(current['start'], 3)}
-    for hold in reversed(state['history'][:-1]):
-        # Checked first: filling on the scale makes the last reading's hold lighter, not the empty scale.
-        if last_reading and round(hold['start'], 3) == last_reading['hold_start']:
-            weight['gross_g'] = round(last_reading['gross_g'] + current['mean'] - last_reading['scale_g'], 1)
-            weight['base_g'] = round(scale_g - weight['gross_g'], 1)
-            return weight, 'recorded', ''
-        if hold['mean'] <= current['mean'] - MIN_STEP_G:
-            weight['base_g'] = round(hold['mean'], 1)
-            weight['gross_g'] = round(current['mean'] - hold['mean'], 1)
-            # A lighter hold off zero that weighs what the container last did is the container itself,
-            # put down without a scan and then filled.
-            if last_reading and abs(hold['mean']) > ZERO_G and abs(hold['mean'] - last_reading['gross_g']) <= SAME_CONTAINER_G:
-                weight['gross_g'] = round(last_reading['gross_g'] + current['mean'] - hold['mean'], 1)
-                weight['base_g'] = round(scale_g - weight['gross_g'], 1)
-            return weight, 'recorded', ''
-    return None, 'waiting', 'Lift the container off the scale for a moment, put it back and scan again.'
+    return {'scale_g': scale_g, 'gross_g': scale_g, 'hold_start': round(current['start'], 3)}, 'recorded', ''
 
 
 def weightArrivedAt(state):
@@ -204,7 +196,7 @@ def weightArrivedAt(state):
     # that stay within DRIFT_G of it.
     current = state['history'][-1]
     arrived_at = current['start']
-    for hold in reversed(state['history'][:-1]):
+    for hold in reversed(steadyHolds(state['history'][:-1])):
         if abs(hold['mean'] - current['mean']) > DRIFT_G:
             break
         arrived_at = hold['start']
@@ -215,7 +207,7 @@ def recordReading(containers, tag, scale_state, force):
     container = containers[tag]
     last_reading = latestReading(container)
     state = scale_state()
-    weight, mode, message = stepWeight(state, last_reading)
+    weight, mode, message = settledWeight(state)
     if not weight:
         return {'mode': mode, 'message': message}
     # A repeated tap on the same settled hold returns its reading instead of adding another.
@@ -223,14 +215,12 @@ def recordReading(containers, tag, scale_state, force):
         return {'mode': 'recorded', 'reading_id': last_reading['id'], 'message': ''}
     if not force and time.time() - weightArrivedAt(state) > FRESH_SECONDS:
         return {'mode': 'unchanged', 'message': f'Not weighed: the scale has not changed in {FRESH_SECONDS:g} s.'}
-    if container['empty_g'] != None and weight['gross_g'] < container['empty_g'] - SAME_CONTAINER_G:
+    if container['empty_g'] != None and weight['gross_g'] < container['empty_g'] - EMPTY_SLACK_G:
         return {'mode': 'too_light', 'message': f'Not weighed: {weight["gross_g"]:g} g is below the container\'s empty weight of {container["empty_g"]:g} g.'}
     row = appendLedger({'kind': 'reading', 'tag': tag, 'item_key': container['item_key'],
-                        'scale_g': f'{weight["scale_g"]:.1f}', 'base_g': f'{weight["base_g"]:.1f}',
+                        'scale_g': f'{weight["scale_g"]:.1f}', 'base_g': '0.0',
                         'gross_g': f'{weight["gross_g"]:.1f}', 'hold_start': f'{weight["hold_start"]:.3f}'})
-    if abs(weight['base_g']) > ZERO_G:
-        message = f'The scale read {weight["base_g"]:g} g without this container. If something else was on it, void this reading.'
-    return {'mode': 'recorded', 'reading_id': row['id'], 'message': message}
+    return {'mode': 'recorded', 'reading_id': row['id'], 'message': ''}
 
 
 def validName(name):

@@ -68,33 +68,37 @@ def main():
     status, reply = containers.applyContainerControl({'action': 'pair', 'tag': TAG, 'item_key': 'mvq1abc', 'note': 'Again'}, readScale)
     assert status == 400
 
-    # A re-tared scale reads below zero when empty; the rise is still the container's weight.
-    settleScale(-150.0, 612.4)
+    # A reading is the settled weight on the scale.
+    settleScale(0.0, 612.4)
     reply = control('tap')
-    assert reply['mode'] == 'recorded' and 'void' in reply['message']
+    assert reply['mode'] == 'recorded' and reply['message'] == ''
     first = find(reply)['readings'][0]
-    assert first['gross_g'] == 762.4 and first['base_g'] == -150.0 and first['net_g'] == None
+    assert first['gross_g'] == 612.4 and first['base_g'] == 0.0 and first['net_g'] == None
     assert control('tap')['reading_id'] == first['id']
     assert control('lookup')['mode'] == 'paired'
     assert len(find(control('tap'))['readings']) == 1
 
-    # A brief lift still counts: the empty scale held only 2 s before the container went back.
+    # A fresh but empty scale records nothing.
     now += 60
-    scale['history'] = [hold(now - 40, now - 30, 0.0), hold(now - 28, now - 20, 300.0), hold(now - 13, now - 11, -0.3),
-                        hold(now - 6, now, 540.2)]
+    settleScale(612.4, 0.2)
+    assert control('tap')['mode'] == 'waiting'
+
+    # Partial weights while setting it down don't matter.
+    now += 60
+    scale['history'] = [hold(now - 40, now - 30, 0.0), hold(now - 8, now - 7, 328.5), hold(now - 6, now, 540.2)]
     scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
     reply = control('tap')
     assert reply['mode'] == 'recorded' and reply['message'] == '', reply
     second = find(reply)['readings'][0]
-    assert second['gross_g'] == 540.5
+    assert second['gross_g'] == 540.2
 
-    # Scooping with the container left on the scale continues from its last reading.
+    # Scooping with the container left on the scale is a new weight.
     scale['history'].append(hold(now + 1, now + 20, 520.0))
     now += 20
     scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
     reply = control('tap')
     scooped = find(reply)['readings'][0]
-    assert reply['mode'] == 'recorded' and scooped['gross_g'] == 520.3, scooped
+    assert reply['mode'] == 'recorded' and scooped['gross_g'] == 520.0, scooped
     control('void', reading_id=scooped['id'])
 
     # A tap before the weight settles asks the site to try again.
@@ -104,7 +108,7 @@ def main():
     scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
     assert control('tap')['mode'] == 'settling'
     now += 60
-    settleScale(0.2, 540.2)
+    settleScale(0.2, 540.0)
     reply = control('tap')
     assert reply['mode'] == 'recorded' and reply['message'] == ''
     second = find(reply)['readings'][0]
@@ -113,12 +117,12 @@ def main():
     # Voiding keeps the row; the container shows the reading before it.
     reply = control('void', reading_id=second['id'])
     remaining = find(reply)['readings']
-    assert second['id'] not in [reading['id'] for reading in remaining] and remaining[0]['gross_g'] == 540.5
+    assert second['id'] not in [reading['id'] for reading in remaining] and remaining[0]['gross_g'] == 540.2
     status, reply = containers.applyContainerControl({'action': 'void', 'tag': TAG, 'reading_id': second['id']}, readScale)
     assert status == 400
 
     reply = control('update', empty_g=212.4)
-    assert find(reply)['readings'][0]['net_g'] == 328.1
+    assert find(reply)['readings'][0]['net_g'] == 327.8
     assert find(reply)['note'] == ''
     reply = control('update', note='IKEA jar')
     assert find(reply)['note'] == 'IKEA jar' and find(reply)['empty_g'] == 212.4
@@ -129,21 +133,6 @@ def main():
     code, reply = containers.applyContainerControl({'action': 'update', 'tag': TAG, 'note': 'x'*65}, readScale)
     assert code == 400
     control('update', note='IKEA jar')
-
-    # Filling on the scale: the last reading's hold is lighter, but it is the container, not the empty scale.
-    fill_tag = '04:f1:11'
-    settleScale(0.0, 348.1)
-    control('pair', tag=fill_tag, item_key='water1')
-    scale['history'].append(hold(now + 1, now + 9, 353.5))
-    scale['live_values'] = [{'time': now + 9, 'unit': 'g', 'flags': 8}]
-    reply = control('tap', tag=fill_tag)
-    readings = find(reply, fill_tag)['readings']
-    assert readings[0]['gross_g'] == 353.5 and readings[0]['base_g'] == 0.0, readings
-    # Put down unscanned, then filled: the container's own hold weighs what it last did.
-    scale['history'] = [hold(now + 20, now + 25, 0.0), hold(now + 30, now + 35, 353.0), hold(now + 40, now + 49, 380.0)]
-    scale['live_values'] = [{'time': now + 49, 'unit': 'g', 'flags': 8}]
-    reply = control('tap', tag=fill_tag)
-    assert find(reply, fill_tag)['readings'][0]['gross_g'] == 380.5, find(reply, fill_tag)['readings']
 
     # A weight that arrived over 30 s ago, drifting by 0.5 g at most, only opens the item.
     stale_tag = '04:57:01'
@@ -167,6 +156,21 @@ def main():
     settleScale(0.0, 90.0)
     reply = control('tap', tag=stale_tag)
     assert reply['mode'] == 'too_light' and len(find(reply, stale_tag)['readings']) == 3, reply
+
+    # Holds from the Pi on 2026-12-22: the empty scale glitched to -171.5 g for two frames.
+    bottle_tag = '04:73:c1'
+    now += 600
+    t = now - 100
+    scale['history'] = [hold(t, t + 7, 2.5), hold(t + 12, t + 13, 0.0), hold(t + 15, t + 16, 328.5), hold(t + 18, t + 38, 420.5)]
+    scale['live_values'] = [{'time': t + 38, 'unit': 'g', 'flags': 8}]
+    now = t + 38
+    reply = control('pair', tag=bottle_tag, item_key='water2')
+    assert find(reply, bottle_tag)['readings'][0]['gross_g'] == 420.5
+    scale['history'] += [hold(t + 168, t + 189, 0.0), hold(t + 191, t + 191.25, -171.5), hold(t + 196, t + 224, 0.0)]
+    now = t + 224
+    scale['live_values'] = [{'time': now, 'unit': 'g', 'flags': 8}]
+    reply = control('tap', tag=bottle_tag)
+    assert reply['mode'] == 'waiting' and len(find(reply, bottle_tag)['readings']) == 1, reply
 
     # Desk-water tags stay with desk water.
     water.writeWaterJson(f'{water.state_dir}/water-containers.json', {'04:dd:01': 'Desk glass'})
@@ -208,7 +212,7 @@ def main():
     assert handle.readline().strip() == ','.join(containers.LEDGER_COLUMNS)
     handle.close()
     assert containers.readContainers()['04:ee']['name'] == 'Oats' and containers.readContainers()['04:ee']['note'] == 'jar'
-    print('PASS: container pairing, tare-independent readings, repeat taps, voids, updates and history')
+    print('PASS: container pairing, readings from the settled weight, repeat taps, voids, updates and history')
 
 
 main()
