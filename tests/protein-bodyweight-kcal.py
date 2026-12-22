@@ -19,6 +19,26 @@ WATER_MASS_PATH = '/api/protein-water-mass.csv'
 WATER_MASS_HEADER = 'timestamp,body_mass_kg,water_delta_kg,event,note,date,source,session_id,water_ml,duration_minutes\n'
 
 
+def checkFullWaterMassExport(connection, storage, storage_path):
+    start = datetime(2026, 10, 2)
+    next_day_events = []
+    for index in range(1004, -1, -1):
+        next_day_events.append({'id': f'sip-{index}', 'event_type': 'water', 'water_volume_ml': 5,
+                                'timestamp': (start + timedelta(seconds=index)).isoformat()})
+    payload = {'mass_events': {
+        '2026-10-01': [next_day_events.pop(0)],
+        '2026-10-02': next_day_events
+    }}
+    storage['writeTextFile'](storage_path, json.dumps({'protein-loadout:v1': payload}))
+    connection.request('GET', WATER_MASS_PATH)
+    response = connection.getresponse()
+    assert response.status == 200
+    rows = list(csv.DictReader(io.StringIO(response.read().decode())))
+    expected = [(start + timedelta(seconds=index)).isoformat() for index in range(1005)]
+    assert [row['timestamp'] for row in rows] == expected
+    assert rows[-1]['date'] == '2026-10-01'
+
+
 def checkWaterIntake(connection, browser, session, evaluate, waitFor):
     storage_path = '/api/storage?key=protein-loadout%3Av1'
     connection.request('GET', storage_path)
@@ -217,6 +237,7 @@ def main(chrome):
         }
     }
     storage = runpy.run_path('shared-server.py')
+    checkFullWaterMassExport(connection, storage, fixture.name + '/storage.json')
     state = json.dumps({'protein-loadout:v1': json.dumps(payload), 'other-key': {'log': {}}})
     storage['writeTextFile'](fixture.name + '/storage.json', state)
     watch_steps = {'2026-10-01': 8780, '2026-10-04': 9000, '2026-10-07': 100, '2026-10-08': 200}

@@ -722,7 +722,7 @@ def proteinFoodWaterEvents(entries, deleted_ids):
     return events
 
 
-def writeProteinWaterMassDay(writer, date, events):
+def appendProteinWaterMassDay(rows, date, events):
     labels = {'water': 'Water', 'checkpoint_weight': 'Checkpoint', 'pre_meal_weight': 'Pre meal',
               'post_meal_weight': 'Post meal', 'post_restroom_weight': 'Post latrine'}
     readings = []
@@ -782,9 +782,14 @@ def writeProteinWaterMassDay(writer, date, events):
         volume_ml = event.get('water_volume_ml') if kind == 'water' else ''
         if isinstance(volume_ml, float) and volume_ml.is_integer():
             volume_ml = int(volume_ml)
-        writer.writerow([proteinMassEventTimestamp(event, date), formatProteinExportNumber(mass, 2) if mass != None else '',
-                         water_kg, labels[kind], event.get('note') or '', date, event.get('source') or '',
-                         event.get('session_id') or '', volume_ml, event.get('duration_minutes')])
+        row = [proteinMassEventTimestamp(event, date), formatProteinExportNumber(mass, 2) if mass != None else '',
+               water_kg, labels[kind], event.get('note') or '', date, event.get('source') or '',
+               event.get('session_id') or '', volume_ml, event.get('duration_minutes')]
+        rows.append((time, row))
+
+
+def proteinWaterMassRowTime(record):
+    return record[0]
 
 
 def buildProteinWaterMassCSV(payload):
@@ -795,12 +800,17 @@ def buildProteinWaterMassCSV(payload):
     output = io.StringIO()
     writer = csv.writer(output, lineterminator='\n')
     writer.writerow(['timestamp', 'body_mass_kg', 'water_delta_kg', 'event', 'note', 'date', 'source', 'session_id', 'water_ml', 'duration_minutes'])
+    rows = []
     for date in sorted(log.keys() | mass_events.keys()):
         events = activeProteinMassEvents(mass_events.get(date) or [], deleted_mass_ids)
         entries = log.get(date)
         if isinstance(entries, list):
             events.extend(proteinFoodWaterEvents(entries, deleted_log_ids))
-        writeProteinWaterMassDay(writer, date, events)
+        appendProteinWaterMassDay(rows, date, events)
+    # A logging day may include events after midnight. Sort the completed rows, not the day buckets.
+    rows.sort(key=proteinWaterMassRowTime)
+    for _, row in rows:
+        writer.writerow(row)
     return output.getvalue()
 
 

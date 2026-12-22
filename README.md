@@ -118,6 +118,7 @@ The protein server exposes the filtered water/mass export at
 `https://protein.proovd.com/api/protein-water-mass.csv`, alongside
 `/api/protein-weigh-ins.csv` and `/api/protein-bodyweight-kcal.csv`.
 These read-only feeds use the last synced data.
+The water/mass CSV includes every exportable row, oldest timestamp first.
 
 For pantry-derived water, use the Hydration row's edit button to set the start
 time and an optional duration in minutes. The start time also updates the
