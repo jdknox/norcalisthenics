@@ -4311,10 +4311,6 @@ function renderRecipeDraft()
       </output>
     </div>
     <div id="recipe-total-preview" class="recipe-nutrition-line">${renderRecipeTotalPreview()}</div>
-    <div class="recipe-log-actions">
-      <label class="recipe-save-toggle"><input type="checkbox" data-recipedraft="save_modifications"${draft.save_modifications ? ' checked' : ''}>Save modifications</label>
-      <button class="smallbtn" data-a="recipe-log"${!viewDateIsEditable() ? ' disabled' : ''}>log now</button>
-    </div>
     <label class="tagwrap">Tags<input data-recipedraft="tags" autocomplete="off" value="${esc(draft.tags)}"><span class="tagsuggest"></span></label>
     <div class="recipe-save-fields">
       <label class="recipe-serving">Serving
@@ -4352,7 +4348,10 @@ function renderRecipeDraft()
     ${renderWaterContentField('recipe', draft)}
     ${draft.key ? renderQuickLogToggle('recipe', findScoopItem(draft.key), draft) : ''}
     <div id="recipe-preview" class="recipe-nutrition-line" role="status">${renderRecipePreview()}</div>
-    <div class="btnrow2"><button class="smallbtn" data-a="recipe-save">save</button>
+    <label class="recipe-save-toggle"><input type="checkbox" data-recipedraft="save_modifications"${draft.save_modifications ? ' checked' : ''}>Save modifications</label>
+    <div class="editor-actions">
+      <button class="smallbtn" data-a="recipe-log"${!viewDateIsEditable() ? ' disabled' : ''}>log now</button>
+      <button class="smallbtn" data-a="recipe-save">save</button>
       <button class="smallbtn" data-a="recipe-cancel">cancel</button></div>`;
   if (draft.key)
   {
@@ -4556,7 +4555,7 @@ function renderScoopEditRow(item)
 
   h += `<div class="pantry-editor-row">${renderQuickLogToggle('edit', item, d)}</div>
       <div id="container-pair-controls" class="pantry-editor-row container-controls">${renderContainerPairControls()}</div>
-      <div class="pantry-editor-row"><button class="smallbtn" data-a="scoop-edit-save">save</button>
+      <div class="editor-actions"><button class="smallbtn" data-a="scoop-edit-save">save</button>
       <button class="smallbtn" data-a="scoop-edit-cancel">cancel</button></div>
       <div class="pantry-editor-row"><button class="smallbtn archivebtn" data-a="${archive_action}">${archive_label}</button></div>
       <div class="hint" style="width:100%;margin-top:2px">Use 100g for label/O.F.F. values per 100g or serving for values that belong to the scoop mass entered here. Protein and kcal changes apply to future logs. Tags are comma separated.</div>
@@ -4835,9 +4834,7 @@ function renderScaleForm(item)
       </div>
 
       <div class="btnrow2">
-        <button class="smallbtn" data-a="scoop-scale-log"${disabled}>${g_recipe_draft ? 'add to recipe' : 'log this'}</button>
         <button class="smallbtn" data-a="scoop-scale-reset">reset to 1×</button>
-        <button class="smallbtn" data-a="scoop-scale-close">close</button>
       </div>
       <div id="container-weigh-controls" class="pantry-editor-row container-controls">${renderContainerWeighControls()}</div>`;
 
@@ -4862,7 +4859,10 @@ function renderScaleForm(item)
     h += `</div>`;
   }
 
-  h += '</div>';
+  h += `<div class="editor-actions">
+      <button class="smallbtn" data-a="scoop-scale-log"${disabled}>${g_recipe_draft ? 'add to recipe' : 'log this'}</button>
+      <button class="smallbtn" data-a="scoop-scale-close">close</button>
+    </div></div>`;
 
   return h;
 }
@@ -14815,8 +14815,8 @@ function renderScoopSection()
 
     if (d.log_mode != 'drink') h += renderPantryNutritionFields('add', d);
 
-    h += `<button class="smallbtn" data-a="scoop-add-item-save">${d.log_mode ? 'Confirm &amp; log' : 'save'}</button>
-      <button class="smallbtn" data-a="scoop-add-item-cancel">cancel</button>`;
+    h += `<div class="editor-actions"><button class="smallbtn" data-a="scoop-add-item-save">${d.log_mode ? 'Confirm &amp; log' : 'save'}</button>
+      <button class="smallbtn" data-a="scoop-add-item-cancel">cancel</button></div>`;
 
     h += `<div class="hint pantry-macro-help">Use 100g when copying label or O.F.F. values per 100g; use serving when the label values are for the scoop/serving mass you entered.</div>
     </div>`;

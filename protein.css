@@ -575,6 +575,10 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .tagsuggestitem:last-child{border-bottom:none}
 .tagsuggestitem:hover{background:var(--orange);color:var(--orange-ink)}
 .btnrow2{display:flex;gap:8px;margin:12px 0 16px;flex-wrap:wrap;align-items:center}
+.editor-actions{position:sticky;bottom:0;z-index:4;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 0 calc(8px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:var(--page-bg,var(--bg))}
+.addform > .editor-actions{flex:0 0 100%;background:var(--panel)}
+.scalepanel > .editor-actions{background:var(--panel2)}
+:is(.addform,.recipe-editor,.scalepanel):has(> .editor-actions) :is(input,textarea,select):focus{scroll-margin-bottom:calc(4rem + env(safe-area-inset-bottom,0px))}
 .exportbox{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:12px;margin-bottom:16px}
 .exp-tabs{display:flex;gap:6px;margin-bottom:10px}
 .exp-tabs .smallbtn.on{background:var(--green);color:#132014;border-color:var(--green);font-weight:666}
@@ -637,7 +641,6 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .recipe-ingredient-total>span{flex:1 1 auto;padding-bottom:0px}
 .recipe-ingredient-total output{font-size:1rem;line-height:30px;font-weight:600;color:var(--text);white-space:nowrap}
 .recipe-save-fields{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
-.recipe-log-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
 .recipe-editor .recipe-save-toggle,.addform .quick-log-toggle,.recipe-editor .quick-log-toggle{display:inline-flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}
 .recipe-editor .recipe-save-toggle input,.quick-log-toggle input{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--green)}
 .recipe-editor .recipe-serving,.recipe-editor .recipe-override{width:160px;max-width:100%}
