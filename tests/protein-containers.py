@@ -321,7 +321,33 @@ def main(chrome):
       box.remove();
       return from_mass && from_volume && from_empty && bottleFullGramsText(69, 738.5) == '807.5';
     })()''')
-    print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list, desk flask')
+    assert evaluate(browser, session, '''(function checkTabScroll()
+    {
+      function openTab(tab)
+      {
+        document.querySelector('[data-a="tab-open"][data-tab="' + tab + '"]').click();
+      }
+
+      function tabOffset()
+      {
+        return -document.getElementById('tab-top').getBoundingClientRect().top;
+      }
+
+      document.getElementById('app').style.minHeight = 'calc(100vh + 1000px)';
+      g_tab_scroll_offsets = {};
+      openTab('mass');
+      window.scrollBy({top:120, behavior:'instant'});
+      openTab('pantry');
+      if (Math.abs(tabOffset()) > 1) return false;
+      window.scrollBy({top:260, behavior:'instant'});
+      openTab('mass');
+      if (Math.abs(tabOffset() - 120) > 1) return false;
+      openTab('pantry');
+      if (Math.abs(tabOffset() - 260) > 1) return false;
+      openTab('pantry');
+      return Math.abs(tabOffset()) <= 1;
+    })()''')
+    print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list, desk flask, tab scroll')
 
 
 if __name__ == '__main__':

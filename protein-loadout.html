@@ -990,6 +990,7 @@ let g_mass_import_text = '';
 let g_mass_import_pending = null;
 let g_mass_import_status = '';
 let g_active_tab = 'pantry';
+let g_tab_scroll_offsets = {};
 let g_adjusted_log_open = false;
 let g_logged_foods_open = true;
 // Logged recipe entries whose ingredient lists are open, by entry id.
@@ -15662,17 +15663,27 @@ document.addEventListener('click', function handleProteinClick(ev)
       return;
 
     case 'tab-open':
+    {
+      let tab = ['trends', 'mass', 'inventory'].includes(target.dataset.tab) ? target.dataset.tab : 'pantry';
+      let offset = 0;
+      if (tab != g_active_tab)
+      {
+        g_tab_scroll_offsets[g_active_tab] = -document.getElementById('tab-top').getBoundingClientRect().top;
+        offset = g_tab_scroll_offsets[tab] ?? 0;
+      }
       flushPendingInputSave();
-      g_active_tab = ['trends', 'mass', 'inventory'].includes(target.dataset.tab) ? target.dataset.tab : 'pantry';
+      g_active_tab = tab;
       if (g_active_tab == 'mass') refreshBluetoothWeighIns();
       if (g_active_tab == 'inventory') requestContainers({action:'list'}, 'list');
       if (g_active_tab == 'inventory') requestDeskWater({action:'status'});
       render();
-      // Straight to the tab's top; scrollIntoView would stop short by the header's scroll padding.
-      window.scrollTo({top:window.scrollY + document.getElementById('tab-top').getBoundingClientRect().top, behavior:'instant'});
+      // Measure from the tab marker so layout changes above the tabs don't affect saved positions.
+      let top = window.scrollY + document.getElementById('tab-top').getBoundingClientRect().top;
+      window.scrollTo({top:top + offset, behavior:'instant'});
       g_tab_sync_pending = true;
       syncAfterTabSwitch();
       return;
+    }
 
     case 'tab-target':
     {
