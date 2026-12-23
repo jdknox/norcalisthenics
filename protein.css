@@ -826,7 +826,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .evacuation-pick[aria-pressed="true"]{color:var(--bg);background:var(--green-hi)}
 .evacuation-draft{display:grid;gap:8px;margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px}
 .evacuation-draft label{display:grid;gap:4px;min-width:0}
-.evacuation-draft output{font-family:var(--mono);font-size:0.8125rem}
+.evacuation-actions output{font-family:var(--mono);font-size:0.8125rem}
+.evacuation-actions > div{display:flex;flex-wrap:wrap;gap:8px}
 .mass-log{border-top:1px solid var(--line);margin-top:16px}
 .mass-event{display:grid;grid-template-columns:50px minmax(0,1fr) 58px;grid-template-areas:"time main actions" "edit main actions";gap:0 10px;align-items:start;border-bottom:1px solid var(--line);padding:10px 0}
 .mass-event-time{grid-area:time;font-family:var(--mono);font-size:0.75rem;color:var(--muted);padding-top:2px;text-align:right}

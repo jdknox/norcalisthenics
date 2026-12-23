@@ -9949,7 +9949,7 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
     if (reference && !scale_rows[reference.id] && !scale_rows[links[reference.id]])
       h += renderScaleReferenceBadge(key) + renderScaleClearReference(key);
   }
-  h += renderEvacuationControls(grouping.visible, records, selecting);
+  h += renderEvacuationControls(records, selecting);
   if (!selecting) h += renderScaleGroupSelection(scale);
   h += `<div class="mass-event">
       <div class="mass-event-main">
@@ -10023,7 +10023,9 @@ function renderMassEventLog(scale = massScaleForDate(g_view_date), ledger = hydr
 
   // End day sits at the bottom of the hydration log, out of the way of everyday entries.
   if (g_view_date == todayISO()) h += '<div class="logging-day-controls"><button type="button" class="smallbtn" data-a="logging-day-end">End day</button></div>';
-  h += renderIgnoredScaleReadings(grouping.ignored) + '</div>';
+  h += renderIgnoredScaleReadings(grouping.ignored);
+  if (selecting) h += renderEvacuationActions(grouping.visible, records);
+  h += '</div>';
 
   return h;
 }
@@ -12055,7 +12057,7 @@ function renderIgnoredScaleReadings(ignored)
   return h + '</details>';
 }
 
-function renderEvacuationControls(readings, records, selecting)
+function renderEvacuationControls(records, selecting)
 {
   let h = '';
   if (records.evacuation)
@@ -12075,9 +12077,15 @@ function renderEvacuationControls(readings, records, selecting)
       h += `<label>Raw ${label.toLowerCase()} (kg) <input type="text" inputmode="decimal" class="body-weight" data-evacuation-weight="${role}" value="${esc(g_evacuation_draft.weights[role] || '')}"></label>`;
     else h += `<button class="smallbtn" data-a="evacuation-pick" data-role="${role}" data-reading="manual">Enter ${label.toLowerCase()} weight</button>`;
   }
+  return h + '</div>';
+}
+
+function renderEvacuationActions(readings, records)
+{
   let values = evacuationDraftValues(readings, records);
-  return h + `<output id="evacuation-preview"${values.result ? ' class="body-weight"' : ''}>${esc(values.error || evacuationResultText(values.result))}</output>
-    <div class="btnrow2">
+  return `<div class="editor-actions evacuation-actions">
+    <output id="evacuation-preview"${values.result ? ' class="body-weight"' : ''}>${esc(values.error || evacuationResultText(values.result))}</output>
+    <div>
       <button class="smallbtn" data-a="evacuation-save"${values.error ? ' disabled' : ''}>save adjustment</button>
       <button class="smallbtn" data-a="evacuation-cancel">cancel</button>
     </div></div>`;
