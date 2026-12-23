@@ -293,6 +293,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .quick-log-foods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:6px}
 .quick-log-food{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;text-align:left;cursor:pointer}
 .quick-log-food:hover,.quick-log-food[aria-expanded="true"]{border-color:var(--search-hi)}
+.quick-log-food{user-select:none;-webkit-touch-callout:none}
 .quick-log-icon{flex:none;font-size:1rem}
 .quick-log-label{min-width:0;overflow-wrap:anywhere;font-size:0.8125rem;line-height:1.2}
 .quick-log-label small{display:block;margin-top:3px;color:var(--muted);font-size:0.6875rem}
@@ -637,8 +638,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .recipe-ingredient-total output{font-size:1rem;line-height:30px;font-weight:600;color:var(--text);white-space:nowrap}
 .recipe-save-fields{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .recipe-log-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
-.recipe-editor .recipe-save-toggle{display:inline-flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}
-.recipe-editor .recipe-save-toggle input{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--green)}
+.recipe-editor .recipe-save-toggle,.addform .quick-log-toggle,.recipe-editor .quick-log-toggle{display:inline-flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}
+.recipe-editor .recipe-save-toggle input,.quick-log-toggle input{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--green)}
 .recipe-editor .recipe-serving,.recipe-editor .recipe-override{width:160px;max-width:100%}
 .recipe-clear-input{display:flex;align-items:center;gap:6px}
 .recipe-clear-input .editbtn{flex:none}

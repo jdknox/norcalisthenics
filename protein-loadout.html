@@ -663,6 +663,19 @@ function groupHasFavorite(group)
   return false;
 }
 
+function setQuickLogHidden(item, hidden)
+{
+  if (hidden == null || !!item.quick_log_hidden == hidden) return;
+  item.quick_log_hidden = hidden;
+  item.quick_log_updated_at = Math.max(Date.now(), (item.quick_log_updated_at || 0) + 1);
+}
+
+function renderQuickLogToggle(editor, item, draft)
+{
+  let hidden = draft.quick_log_hidden ?? item?.quick_log_hidden;
+  return `<label class="quick-log-toggle"><input type="checkbox" data-quick-log-hidden="${editor}"${hidden ? ' checked' : ''}>Hide from Quick Log</label>`;
+}
+
 function mergeFavorites(favorites)
 {
   let changed = false;
@@ -4213,6 +4226,7 @@ function saveRecipeItem(draft)
     return;
   }
   let item = draft.key ? findScoopItem(draft.key) : {key:uid()};
+  setQuickLogHidden(item, draft.quick_log_hidden);
   item.water_content = waterContentValue(draft.water_content);
   item.name = draft.name.trim();
   item.brand = 'knox';
@@ -4336,6 +4350,7 @@ function renderRecipeDraft()
       <button type="button" class="smallbtn" data-a="recipe-fill-water" title="Set Water grams to Override total minus the other ingredients">Fill with water</button>
     </div>
     ${renderWaterContentField('recipe', draft)}
+    ${draft.key ? renderQuickLogToggle('recipe', findScoopItem(draft.key), draft) : ''}
     <div id="recipe-preview" class="recipe-nutrition-line" role="status">${renderRecipePreview()}</div>
     <div class="btnrow2"><button class="smallbtn" data-a="recipe-save">save</button>
       <button class="smallbtn" data-a="recipe-cancel">cancel</button></div>`;
@@ -4451,6 +4466,7 @@ function saveScoopEdit()
   item.barcode = d.barcode.trim() ? d.barcode.trim() : null;
   item.tags = parseTagsInput(d.tags);
   item.archived = !!d.archived;
+  setQuickLogHidden(item, d.quick_log_hidden);
 
   fields = macroFieldsFromDraft(d);
   item.scoop_g = fields.scoop_g;
@@ -4538,7 +4554,8 @@ function renderScoopEditRow(item)
       <button class="smallbtn" data-a="scoop-fetch" data-key="${item.key}" data-context="${esc(g_edit_context || 'standalone')}"${fetch_disabled}${fetch_hidden}>fetch O.F.F.</button>
     </div>`;
 
-  h += `<div id="container-pair-controls" class="pantry-editor-row container-controls">${renderContainerPairControls()}</div>
+  h += `<div class="pantry-editor-row">${renderQuickLogToggle('edit', item, d)}</div>
+      <div id="container-pair-controls" class="pantry-editor-row container-controls">${renderContainerPairControls()}</div>
       <div class="pantry-editor-row"><button class="smallbtn" data-a="scoop-edit-save">save</button>
       <button class="smallbtn" data-a="scoop-edit-cancel">cancel</button></div>
       <div class="pantry-editor-row"><button class="smallbtn archivebtn" data-a="${archive_action}">${archive_label}</button></div>
@@ -5434,12 +5451,12 @@ function buildBackupTSV()
   }
 
   pushBackupTsvSection(lines, 'pantry_items', ['key', 'name', 'brand', 'barcode', 'scoop_g', 'protein_g', 'kcal', 'protein_100g', 'kcal_100g', 'volume_ml', 'volume_label', 'archived', 'yield_g', 'water_content', 'fill_water',
-    'sodium_mg_100g', 'carbohydrate_100g', 'fat_100g'], state);
+    'sodium_mg_100g', 'carbohydrate_100g', 'fat_100g', 'quick_log_hidden', 'quick_log_updated_at'], state);
   for (let i = 0; i < g_scoop_items.length; ++i)
   {
     let item = g_scoop_items[i];
     pushBackupTsvRow(lines, [item.key, item.name, item.brand, item.barcode, item.scoop_g, item.protein_g, item.kcal, item.protein_100g, item.kcal_100g, item.volume_ml, item.volume_label, backupTsvBool(item.archived), item.yield_g, item.water_content, backupTsvBool(item.fill_water),
-      item.sodium_mg_100g, item.carbohydrate_100g, item.fat_100g], state);
+      item.sodium_mg_100g, item.carbohydrate_100g, item.fat_100g, backupTsvBool(item.quick_log_hidden), item.quick_log_updated_at], state);
   }
 
   pushBackupTsvSection(lines, 'recipe_ingredients', ['recipe_key', 'item_key', 'grams'], state);
@@ -6293,6 +6310,8 @@ function parseBackupTSV(text)
       setIfBool(item, 'fill_water', row.fill_water);
       if (item.yield_g != null) item.ingredients = [];
       setIfBool(item, 'archived', row.archived);
+      setIfBool(item, 'quick_log_hidden', row.quick_log_hidden);
+      setIfNumber(item, 'quick_log_updated_at', row.quick_log_updated_at);
 
       if (item.key)
       {
@@ -6989,7 +7008,6 @@ function applyMergeImport()
 {
   let parsed = g_import_pending;
   let loadout_keys = keyedArraySet(g_foods);
-  let pantry_keys = keyedArraySet(g_scoop_items);
 
   if (!parsed) return;
   restoreBodyCompBackup(parsed.desktop_estimates);
@@ -7020,18 +7038,7 @@ function applyMergeImport()
     }
   }
 
-  if (Array.isArray(parsed.scoop_items))
-  {
-    for (let i = 0; i < parsed.scoop_items.length; ++i)
-    {
-      let item = parsed.scoop_items[i];
-      if (!item || !item.key || pantry_keys[item.key]) continue;
-
-      copyScoopRawFields(item);
-      g_scoop_items.push(item);
-      pantry_keys[item.key] = true;
-    }
-  }
+  mergeScoopItems(parsed.scoop_items);
 
   mergeFavorites(parsed.favorites);
   mergeLogEntries(parsed.log);
@@ -7849,6 +7856,13 @@ function mergeScoopItems(remote_items, fill_missing_nutrition = false)
     let local_item = local_keys[item.key];
     if (local_item)
     {
+      let updated_at = local_item.quick_log_updated_at || 0;
+      if (item.quick_log_updated_at > updated_at ||
+          (item.quick_log_updated_at == updated_at && item.quick_log_hidden))
+      {
+        local_item.quick_log_hidden = !!item.quick_log_hidden;
+        local_item.quick_log_updated_at = item.quick_log_updated_at;
+      }
       if (fill_missing_nutrition)
       {
         // Preserve an explicit local clear while picking up newly added shared fields.
@@ -14577,7 +14591,7 @@ function quickLogFoods()
       if (!ranked)
       {
         let item = findScoopItem(key);
-        if (!item || itemIsArchived(item)) continue;
+        if (!item || itemIsArchived(item) || item.quick_log_hidden) continue;
         let is_vitamin = false;
         for (let tag of itemTags(item))
         {
@@ -14682,6 +14696,61 @@ function renderQuickLog()
   }
   return h + '</section>';
 }
+
+let g_quick_log_press = null;
+
+document.addEventListener('pointerdown', function beginQuickLogPress(ev)
+{
+  g_quick_log_press = null;
+  if (!ev.isPrimary || ev.button != 0) return;
+  let button = ev.target.closest('.quick-log-food');
+  if (!button) return;
+  g_quick_log_press =
+  {
+    button,
+    id:ev.pointerId,
+    type:ev.pointerType,
+    started_at:ev.timeStamp,
+    x:ev.clientX,
+    y:ev.clientY
+  };
+});
+
+document.addEventListener('pointermove', function cancelMovedQuickLogPress(ev)
+{
+  let press = g_quick_log_press;
+  if (!press || press.id != ev.pointerId || press.handled) return;
+  if (Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) g_quick_log_press = null;
+});
+
+document.addEventListener('pointercancel', function cancelQuickLogPress(ev)
+{
+  if (g_quick_log_press?.id == ev.pointerId) g_quick_log_press = null;
+});
+
+document.addEventListener('contextmenu', function suppressQuickLogTouchMenu(ev)
+{
+  let press = g_quick_log_press;
+  if (press && press.type != 'mouse' && ev.target.closest('.quick-log-food') == press.button) ev.preventDefault();
+});
+
+document.addEventListener('pointerup', function finishQuickLogPress(ev)
+{
+  let press = g_quick_log_press;
+  if (!press || press.id != ev.pointerId) return;
+  g_quick_log_press = null;
+  if (ev.timeStamp - press.started_at < 500 || ev.target.closest('.quick-log-food') != press.button) return;
+  let item = findScoopItem(press.button.dataset.key);
+  if (!item) return;
+
+  // Suppress the click that can follow release on a hidden shortcut.
+  press.handled = true;
+  g_quick_log_press = press;
+  setQuickLogHidden(item, true);
+  if (g_scale_context == 'quick-log' && g_scale_item_key == item.key) closeScaleEdit();
+  else press.button.closest('.quick-log').outerHTML = renderQuickLog();
+  save();
+});
 
 function renderScoopSection()
 {
@@ -15384,6 +15453,13 @@ document.addEventListener('change', function handleProteinChange(ev)
 {
   let target = ev.target;
 
+  if (target.dataset.quickLogHidden)
+  {
+    let draft = target.dataset.quickLogHidden == 'recipe' ? g_recipe_draft : g_edit_draft;
+    if (draft) draft.quick_log_hidden = target.checked;
+    return;
+  }
+
   if (target.id == 'desk-water-reference')
   {
     g_desk_water_reference = target.value;
@@ -15529,6 +15605,12 @@ document.addEventListener('change', function handleProteinChange(ev)
 
 document.addEventListener('click', function handleProteinClick(ev)
 {
+  if (g_quick_log_press?.handled && ev.detail && (ev.pointerId == null || ev.pointerId == g_quick_log_press.id))
+  {
+    g_quick_log_press = null;
+    ev.preventDefault();
+    return;
+  }
   let target = ev.target.closest('[data-a]');
   let action;
   let defs;

@@ -347,7 +347,40 @@ def main(chrome):
       openTab('pantry');
       return Math.abs(tabOffset()) <= 1;
     })()''')
-    print('PASS: edit-panel pairing, jump-to-item weighing, logged-amount weighing, voids, empty weight, Inventory pairing and list, desk flask, tab scroll')
+    waitFor(browser, session, '!g_load_in_flight && !g_sync_in_flight')
+    cdp(browser, 'Emulation.setTouchEmulationEnabled', {'enabled':True}, session)
+    point = evaluate(browser, session, '''(function locateQuickLogShortcut()
+    {
+      addScoop('oats1');
+      render();
+      let button = document.querySelector('.quick-log-food[data-key="oats1"]');
+      scrollBelowTabs(button);
+      let bounds = button.getBoundingClientRect();
+      return {x:bounds.left + bounds.width/2, y:bounds.top + bounds.height/2};
+    })()''')
+    assert point
+    cdp(browser, 'Input.dispatchTouchEvent', {'type':'touchStart', 'touchPoints':[point]}, session)
+    time.sleep(0.65)
+    cdp(browser, 'Input.dispatchTouchEvent', {'type':'touchEnd', 'touchPoints':[]}, session)
+    waitFor(browser, session, 'findScoopItem("oats1").quick_log_hidden && !g_sync_in_flight')
+    assert evaluate(browser, session, '''(function restoreQuickLogShortcut()
+    {
+      if (document.querySelector('.quick-log-food[data-key="oats1"]') || g_scale_draft || logCount(g_view_date, 'oats1') < 1) return false;
+      let backup = parseBackupTSV(buildBackupTSV().text);
+      if (!backup.ok) return false;
+      let button = document.querySelector('[data-a="scoop-edit-open"][data-key="oats1"]');
+      button.click();
+      let toggle = document.querySelector('[data-quick-log-hidden="edit"]');
+      if (!toggle.checked) return false;
+      toggle.click();
+      document.querySelector('[data-a="scoop-edit-save"]').click();
+      mergeScoopItems(backup.payload.scoop_items);
+      let quick = document.querySelector('.quick-log-food[data-key="oats1"]');
+      if (findScoopItem('oats1').quick_log_hidden || !quick) return false;
+      quick.click();
+      return Boolean(document.getElementById('quick-log-editor-title'));
+    })()''')
+    print('PASS: container pairing and weighing, Inventory, desk flask, tab scroll, Quick Log hide and restore')
 
 
 if __name__ == '__main__':
