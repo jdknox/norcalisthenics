@@ -91,8 +91,8 @@ h1{font-family:var(--mono);font-size:1.25rem;font-weight:600;margin:6px 0 18px;l
 .summary .val{color:var(--search-hi);font-family:var(--mono);font-size:1.375rem;font-weight:666}
 .summary .val.water{color:var(--blue)}
 .summary .val.bodymass{color:var(--body-weight-muted)}
-.summary .val.over{color:var(--green-hi)}
-.summary .val.under{color:var(--coral)}
+.summary .val.over,.summary .protein-if-done.over{color:var(--green-hi)}
+.summary .val.under,.summary .protein-if-done.under{color:var(--coral)}
 .summary .val.kval{color:var(--kcal)}
 .body-comp-day-estimate{margin:-12px 0 24px;color:var(--muted);font-size:0.8125rem}
 .body-comp-day-estimate strong{color:var(--text)}
