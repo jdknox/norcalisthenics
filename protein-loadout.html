@@ -3084,14 +3084,17 @@ function diaryEntryLabel(entry)
   return entry.item_key;
 }
 
-function loggedEntryDetail(entry)
+function loggedEntryDetail(entry, include_mass = true)
 {
   let detail = '';
   let grams = entry.grams != null ? Number(entry.grams) : null;
   let protein_g = entry.protein_g != null ? Number(entry.protein_g) : null;
   let kcal = entry.kcal != null ? Number(entry.kcal) : null;
-  let mass = (Number.isFinite(grams) ? fmt0(grams) + 'g' : '—').padStart(4);
-  detail += `<span class="logged-food-grams">${mass.padEnd(6)}</span>`;
+  if (include_mass)
+  {
+    let mass = (Number.isFinite(grams) ? fmt0(grams) + 'g' : '—').padStart(4);
+    detail += `<span class="logged-food-grams">${mass.padEnd(6)}</span>`;
+  }
 
   if (Number.isFinite(protein_g))
   {
@@ -4093,7 +4096,19 @@ function renderRecipeTotalPreview()
 {
   let totals = recipeIngredientTotals(g_recipe_draft);
   if (totals.error) return esc(totals.error);
-  return `<span class="recipe-nutrition-values">${loggedEntryDetail(totals)}</span>`;
+  return loggedEntryDetail(totals, false);
+}
+
+function renderRecipeRemaining(totals)
+{
+  let protein_remaining = Math.max(0, g_target - totals.protein);
+  let kcal_remaining = dailyKcalBudget() - totals.kcal;
+  let ratio = remainingKcalProteinRatio(totals);
+  let ratio_text = ratio == null ? '—' : fmtKcalProteinRatio(ratio) + '/g';
+  return `<span>rem:</span>
+    <span class="logged-food-protein">${fmt0(protein_remaining)}</span>
+    <span class="logged-food-kcal">${fmt0(kcal_remaining)}</span>
+    <span class="kcal-protein-ratio">(${ratio_text})</span>`;
 }
 
 function renderRecipePreview()
@@ -4135,7 +4150,11 @@ function refreshRecipePreview()
     let automatic_water = recipeIngredientIsAutomaticWater(ingredient);
     if (input != document.activeElement) input.value = ingredient.grams;
     input.readOnly = automatic_water;
-    for (let button of input.closest('.recipe-ingredient').querySelectorAll('button')) button.disabled = automatic_water;
+    let row = input.closest('.recipe-ingredient');
+    let preview = row.querySelector('.recipe-ingredient-nutrition');
+    let nutrition = renderRecipeIngredientNutrition(ingredient);
+    if (preview.innerHTML != nutrition) preview.innerHTML = nutrition;
+    for (let button of row.querySelectorAll('button')) button.disabled = automatic_water;
   }
   let batch_input = document.querySelector('[data-recipedraft="yield_g"]');
   let serving_input = document.querySelector('[data-recipedraft="scoop_g"]');
@@ -4278,14 +4297,29 @@ function recipeIngredientIsAutomaticWater(ingredient)
   return g_recipe_draft.fill_water && item && item.name.trim().toLowerCase() == 'water' && !Array.isArray(item.ingredients);
 }
 
+function renderRecipeIngredientNutrition(ingredient)
+{
+  let nutrition = recipeIngredientNutrition(ingredient, g_recipe_draft.key);
+  if (nutrition.error) return '—';
+  let detail = loggedEntryDetail(nutrition, false);
+  if (nutrition.protein_g <= 0) detail += '<span class="kcal-protein-ratio">(—)</span>';
+  return detail;
+}
+
 function renderRecipeIngredient(ingredient, index)
 {
   let item = findScoopItem(ingredient.item_key);
-  let ratio = item ? itemKcalProteinRatio(item) : null;
+  let name = item ? item.name : 'Ingredient';
   let automatic_water = recipeIngredientIsAutomaticWater(ingredient);
   let disabled = automatic_water ? ' disabled' : '';
   return `<div class="recipe-ingredient"><span>${esc(item ? item.name : 'Missing ingredient: ' + ingredient.item_key)}${item && item.brand ? `<span class="recipe-ingredient-brand">${esc(item.brand)}</span>` : ''}</span>
-    <span class="recipe-clear-input"><label class="recipe-amount unitinput"><input aria-label="${esc((item ? item.name : 'Ingredient') + ' grams')}" inputmode="decimal" data-recipeindex="${index}" data-recipefield="grams" value="${esc(ingredient.grams)}"${automatic_water ? ' readonly' : ''}><span class="unitghost">g</span><small class="recipe-ingredient-ratio kcal-protein-ratio" title="kcal per gram of protein">${ratio != null ? fmtKcalProteinRatio(ratio) : '—'} kcal/g</small></label>
+    <span class="recipe-clear-input">
+      <label class="recipe-amount unitinput">
+        <input aria-label="${esc(name + ' grams')}" inputmode="decimal" data-recipeindex="${index}"
+          data-recipefield="grams" value="${esc(ingredient.grams)}"${automatic_water ? ' readonly' : ''}>
+        <span class="unitghost">g</span>
+        <small class="recipe-ingredient-nutrition" title="Protein (g), kcal, and kcal per gram of protein">${renderRecipeIngredientNutrition(ingredient)}</small>
+      </label>
     <button type="button" class="editbtn" data-a="recipe-amount-edit" data-index="${index}" title="Clear and edit ingredient grams" aria-label="Clear and edit ${esc(item ? item.name : 'ingredient')} grams"${disabled}>⌫</button></span>
     <button class="smallbtn" data-a="recipe-zero" data-index="${index}" title="Set ingredient grams to zero" aria-label="Set ${esc(item ? item.name : 'ingredient')} grams to zero"${disabled}>0</button>
     <button class="smallbtn" data-a="recipe-remove" data-index="${index}" title="Remove ingredient" aria-label="Remove ingredient"${disabled}>−</button></div>`;
@@ -4305,12 +4339,14 @@ function renderRecipeDraft()
     h += renderRecipeIngredient(draft.ingredients[i], i);
   }
   h += `</div>
-    <div class="recipe-ingredient-total"><span>Ingredient total</span>
-      <output id="recipe-ingredient-total">
-        ${fmt1(recipeIngredientGrams(draft))} g
-      </output>
+    <div class="recipe-ingredient-total">Ingredient total</div>
+    <div class="recipe-nutrition-line recipe-total-line">
+      <output id="recipe-ingredient-total" class="logged-food-grams">${fmt1(recipeIngredientGrams(draft))} g</output>
+      <span id="recipe-total-preview">${renderRecipeTotalPreview()}</span>
+      <span id="recipe-remaining" class="recipe-remaining">
+        ${renderRecipeRemaining(dayTotals(g_view_date))}
+      </span>
     </div>
-    <div id="recipe-total-preview" class="recipe-nutrition-line">${renderRecipeTotalPreview()}</div>
     <label class="tagwrap">Tags<input data-recipedraft="tags" autocomplete="off" value="${esc(draft.tags)}"><span class="tagsuggest"></span></label>
     <div class="recipe-save-fields">
       <label class="recipe-serving">Serving
@@ -9041,7 +9077,11 @@ function refreshProteinKgScale()
 function refreshNutritionSummary()
 {
   let summary = document.getElementById('pantry-nutrition-summary');
-  if (summary) summary.outerHTML = renderPantryNutritionSummary(dayTotals(g_view_date));
+  let recipe_remaining = document.getElementById('recipe-remaining');
+  if (!summary && !recipe_remaining) return;
+  let totals = dayTotals(g_view_date);
+  if (summary) summary.outerHTML = renderPantryNutritionSummary(totals);
+  if (recipe_remaining) recipe_remaining.innerHTML = renderRecipeRemaining(totals);
 }
 
 function bodyCompDataDateText(estimates)

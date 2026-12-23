@@ -630,17 +630,17 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
   grid-template-columns: minmax(0, 1fr) 120px 36px 36px;
   align-items: center;
   gap: 8px;
-  padding: 3px 0 0px;
+  padding: 3px 0 12px;
   border-bottom: 1px solid var(--line)
 }
-.recipe-ingredient-ratio{position:absolute;top:100%;right:0;margin-top:0;line-height:1.2;font-family:var(--mono);font-size:0.625rem;color:var(--faint);white-space:nowrap}
+.recipe-ingredient-nutrition{position:absolute;top:100%;right:0;display:flex;gap:0.65ch;line-height:1.2;font-family:var(--mono);font-size:0.625rem;color:var(--faint);white-space:nowrap}
+.recipe-ingredient-nutrition > .logged-food-kcal{min-width:4ch;text-align:right}
+.recipe-ingredient-nutrition > .kcal-protein-ratio{min-width:8ch;text-align:right}
 .recipe-ingredient>span{font-size:1rem;overflow-wrap:anywhere}
 .recipe-ingredient-brand{display:block;font-size:0.75rem;color:var(--faint)}
 .recipe-ingredient .smallbtn{width:36px;height:30px;padding:0}
 .recipe-editor .recipe-amount input{padding-right:28px;text-align:left;font-weight:600}
-.recipe-ingredient-total{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px 12px;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
-.recipe-ingredient-total>span{flex:1 1 auto;padding-bottom:0px}
-.recipe-ingredient-total output{font-size:1rem;line-height:30px;font-weight:600;color:var(--text);white-space:nowrap}
+.recipe-ingredient-total{font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
 .recipe-save-fields{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .recipe-editor .recipe-save-toggle,.addform .quick-log-toggle,.recipe-editor .quick-log-toggle{display:inline-flex;flex-direction:row;align-items:center;gap:8px;cursor:pointer}
 .recipe-editor .recipe-save-toggle input,.quick-log-toggle input{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--green)}
@@ -657,7 +657,10 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .recipe-editor [data-a="recipe-archive"]{font-size:0.5625rem}
 .recipe-nutrition-line{min-height:21px;overflow-x:auto;font-family:var(--mono);font-size:0.875rem;color:var(--muted)}
 .recipe-nutrition-values{white-space:pre}
-.kcal-protein-ratio,.pantry-macro-ratio.kcal-protein-ratio,.hint.kcal-protein-ratio,.scaleunitbox .scale-macro-ratio,.recipe-ingredient-ratio{color:var(--kcal-protein-ratio)}
+.recipe-total-line,#recipe-total-preview{display:flex;align-items:baseline;gap:0.65ch;white-space:nowrap}
+.recipe-remaining{display:flex;gap:0.65ch;margin-inline-start:auto}
+.recipe-nutrition-line.recipe-total-line{font-size:0.8125rem}
+.kcal-protein-ratio,.pantry-macro-ratio.kcal-protein-ratio,.hint.kcal-protein-ratio,.scaleunitbox .scale-macro-ratio{color:var(--kcal-protein-ratio)}
 .mass-activity-panel{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:10px 0}
 .mass-activity-input{display:block;min-height:54px}
 .mass-activity-input .mass-slider-label{display:block;margin:0 0 4px}
