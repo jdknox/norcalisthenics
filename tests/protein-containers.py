@@ -258,6 +258,7 @@ def main(chrome):
     assert evaluate(browser, session, '''(() => {
       g_active_tab = 'mass';
       g_view_date = todayISO();
+      g_desk_water_recording = true;
       setDeskFlaskWeight(735, 335, 740);
       render();
       let cell = document.getElementById('desk-flask-cell');
@@ -268,7 +269,9 @@ def main(chrome):
         return total;
       };
       let part = waterCells(cell);
-      let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL';
+      let shown = !cell.hidden && cell.querySelector('.lab').textContent == '400 mL' &&
+        !cell.querySelector('#desk-flask-hatch') &&
+        getComputedStyle(cell.querySelector('.desk-flask-outline')).fill == getComputedStyle(cell.querySelector('.desk-flask-water')).fill;
       // A full flask fills every row below the neck's straight sides; 400 of 740 mL fills that share of the pixels.
       setDeskFlaskWeight(1075, 335, 740);
       render();
@@ -277,7 +280,13 @@ def main(chrome):
       let top = Math.min(...[...cell.querySelectorAll('.desk-flask-water')].map(pixel => Number(pixel.getAttribute('y'))));
       shown = shown && top == 12 && Math.abs(part/full - 400/740) < 0.03;
       setDeskFlaskWeight(735, 335, 740);
-      render();
+      g_desk_water_recording = false;
+      updateDeskFlask();
+      cell = document.getElementById('desk-flask-cell');
+      let hatch = cell.querySelector('#desk-flask-hatch rect');
+      let disconnected = hatch && waterCells(cell) == part &&
+        getComputedStyle(cell.querySelector('.desk-flask-water')).fill.includes('#desk-flask-hatch') &&
+        getComputedStyle(cell.querySelector('.desk-flask-outline')).fill == getComputedStyle(hatch).fill;
       // Off the LAN the saved weight still draws the flask, marked with when it was confirmed.
       g_desk_water_latest_g = null;
       loadDeskFlask();
@@ -287,7 +296,7 @@ def main(chrome):
         /^400 mL@[0-9][0-9]:[0-9][0-9]$/.test(cell.querySelector('.lab').textContent);
       g_desk_water_latest_g = null;
       updateDeskFlask();
-      return shown && saved && document.getElementById('desk-flask-cell').hidden;
+      return shown && disconnected && saved && document.getElementById('desk-flask-cell').hidden;
     })()''')
     # The bottle's full weight and full amount stay in step: grams = empty grams + mL.
     assert evaluate(browser, session, '''(() => {

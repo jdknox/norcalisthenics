@@ -733,6 +733,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .desk-flask{display:block;shape-rendering:crispEdges}
 .desk-flask-outline{fill:var(--blue)}
 .desk-flask-water{fill:var(--blue);fill-opacity:.55}
+.desk-flask.disconnected .desk-flask-outline{fill:var(--muted)}
+.desk-flask.disconnected .desk-flask-water{fill:url(#desk-flask-hatch);fill-opacity:1}
 [data-mass-burn-date]{white-space:nowrap}
 .mass-fat-change{color:var(--body-weight-muted)}
 .mass-summary-top .mass-fat-change{font-size:clamp(0.625rem,calc(3.2vw*var(--text-size-ratio,1)),0.875rem);font-weight:400}

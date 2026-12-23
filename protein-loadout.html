@@ -13189,12 +13189,17 @@ function renderDeskFlask()
   if (g_view_date != todayISO()) return '';
   let ml = Math.max(0, g_desk_water_latest_g - g_desk_water_empty_g);
   let fraction = Math.min(1, ml/g_desk_water_full_ml);
+  let recording = g_desk_water_recording && g_desk_water_latest_live;
+  let hatch = recording ? '' : `<defs><pattern id="desk-flask-hatch" width="6" height="6"
+    patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+    <rect width="1.5" height="6" fill="var(--muted)"/>
+  </pattern></defs>`;
   // Each art pixel covers a whole number of device pixels, so none come out wider than the rest.
   let device_pixels = Math.max(1, Math.round(window.devicePixelRatio || 1));
   let css_per_pixel = device_pixels/(window.devicePixelRatio || 1);
-  return `<svg class="desk-flask" width="${DESK_FLASK_PIXEL_WIDTH*css_per_pixel}" height="${DESK_FLASK_PIXEL_HEIGHT*css_per_pixel}"
+  return `<svg class="desk-flask${recording ? '' : ' disconnected'}" width="${DESK_FLASK_PIXEL_WIDTH*css_per_pixel}" height="${DESK_FLASK_PIXEL_HEIGHT*css_per_pixel}"
       viewBox="0 0 ${DESK_FLASK_PIXEL_WIDTH} ${DESK_FLASK_PIXEL_HEIGHT}" shape-rendering="crispEdges"
-      role="img" aria-label="${Math.round(ml)} mL in the desk flask">${renderDeskFlaskPixels(fraction)}</svg>
+      role="img" aria-label="${recording ? '' : 'Last known level: '}${Math.round(ml)} mL in the desk flask">${hatch}${renderDeskFlaskPixels(fraction)}</svg>
     <div class="lab">${Math.round(ml)} mL${renderDeskFlaskAge()}</div>`;
 }
 
