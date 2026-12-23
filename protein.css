@@ -578,7 +578,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .editor-actions{position:sticky;bottom:0;z-index:4;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 0 calc(8px + env(safe-area-inset-bottom,0px));border-top:1px solid var(--line);background:var(--page-bg,var(--bg))}
 .addform > .editor-actions{flex:0 0 100%;background:var(--panel)}
 .scalepanel > .editor-actions{background:var(--panel2)}
-:is(.addform,.recipe-editor,.scalepanel):has(> .editor-actions) :is(input,textarea,select):focus{scroll-margin-bottom:calc(4rem + env(safe-area-inset-bottom,0px))}
+.recipe-log-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;min-width:0}
+:is(.addform,.recipe-editor,.scalepanel):has(> .editor-actions) :is(input,textarea,select):focus{scroll-margin-bottom:calc(var(--editor-actions-space,4rem) + env(safe-area-inset-bottom,0px))}
 .exportbox{border:1px solid var(--line);border-radius:6px;background:var(--panel);padding:12px;margin-bottom:16px}
 .exp-tabs{display:flex;gap:6px;margin-bottom:10px}
 .exp-tabs .smallbtn.on{background:var(--green);color:#132014;border-color:var(--green);font-weight:666}
@@ -617,7 +618,7 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 /* Mass delta and Checkpoint float beside the Mass summary toggle. */
 .mass-summary-actions{float:right;display:flex;gap:6px}
 .mass-slider-log{grid-area:log;width:100%;min-width:44px;height:100%}
-.recipe-editor{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.recipe-editor{--editor-actions-space:6rem;display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:12px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .recipe-editor .mass-section-head{margin:0}
 .recipe-editor label{display:flex;flex-direction:column;gap:3px;min-width:0;font-family:var(--mono);font-size:0.75rem;color:var(--muted)}
 .recipe-editor input{width:100%;min-width:0;box-sizing:border-box;min-height:30px;padding-top:2px;padding-bottom:2px;font-size:1rem;color:var(--text)}

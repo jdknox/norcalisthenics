@@ -4348,9 +4348,11 @@ function renderRecipeDraft()
     ${renderWaterContentField('recipe', draft)}
     ${draft.key ? renderQuickLogToggle('recipe', findScoopItem(draft.key), draft) : ''}
     <div id="recipe-preview" class="recipe-nutrition-line" role="status">${renderRecipePreview()}</div>
-    <label class="recipe-save-toggle"><input type="checkbox" data-recipedraft="save_modifications"${draft.save_modifications ? ' checked' : ''}>Save modifications</label>
     <div class="editor-actions">
-      <button class="smallbtn" data-a="recipe-log"${!viewDateIsEditable() ? ' disabled' : ''}>log now</button>
+      <div class="recipe-log-controls">
+        <label class="recipe-save-toggle"><input type="checkbox" data-recipedraft="save_modifications" aria-label="Save modifications when logging"${draft.save_modifications ? ' checked' : ''}>Save mods</label>
+        <button class="smallbtn" data-a="recipe-log"${!viewDateIsEditable() ? ' disabled' : ''}>log now</button>
+      </div>
       <button class="smallbtn" data-a="recipe-save">save</button>
       <button class="smallbtn" data-a="recipe-cancel">cancel</button></div>`;
   if (draft.key)
