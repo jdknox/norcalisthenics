@@ -209,6 +209,8 @@ td.pack input{width:48px;}
 .pack-out.protein{color:var(--search-hi);font-weight:666;}
 .pack-out.kcal{color:var(--kcal);font-weight:666}
 .pantry-macro-ratio{display:block;margin-top:2px;color:var(--muted);font-size:0.6875rem;font-weight:400}
+#pantry-nutrition-summary .cell:has(> .protein-if-done){display:flex;flex-direction:column}
+.pantry-macro-ratio.protein-if-done{margin-top:auto;padding-top:2px}
 tfoot td{border-top:2px solid var(--line2);font-family:var(--mono);font-weight:666;padding-top:12px}
 .note{font-size:0.75rem;color:var(--faint);margin-top:-8px;margin-bottom:20px}
 .reset{font-family:var(--mono);font-size:0.6875rem;color:var(--faint);border:1px solid var(--line);border-radius:4px;padding:6px 10px;background:var(--panel);cursor:pointer}

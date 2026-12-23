@@ -19,7 +19,7 @@ request.send();
 
 function reportTestError(event)
 {
-  document.getElementById('result').textContent = 'FAIL: ' + event.message;
+  document.getElementById('result').textContent = 'FAIL: ' + (event.error?.stack || event.message);
 }
 
 function check(condition, message)
@@ -38,7 +38,8 @@ function loadApp()
   check(request.status == 200, 'load app source');
   let html = request.responseText.replace('<head>', '<head><base href="/">');
   html = html.replace(/<script src="protein-shared-storage.js[^\"]*"><\/script>/, '');
-  html = html.replace('\nload();\n</' + 'script>', '\n</' + 'script>');
+  html = html.replace(/<script id="protein-storage">[\s\S]*?<\/script>/, '');
+  html = html.replace('\nload();\n', '\n');
   html = html.replace("if ('serviceWorker' in navigator)", 'if (false)');
   app_frame.onload = runTests;
   app_frame.srcdoc = html;
@@ -117,19 +118,29 @@ function runTests()
   check(app_window.getComputedStyle(app_document.getElementById('target-cut-percent')).color ==
         app_window.getComputedStyle(app_document.getElementById('target-cut-input')).color, 'cut percentage uses the cut input color');
   edit('target-cut-input', '480');
-  checkTarget(132, '1.65', false);
+  checkTarget(120, '1.50', false);
   checkCutPercent('20.0');
   edit('target-cut-input', '960');
-  checkTarget(144, '1.80', false);
+  checkTarget(120, '1.50', false);
   checkCutPercent('40.0');
-  edit('target-cut-input', '1440');
-  checkTarget(156, '1.95', false);
-  checkCutPercent('60.0');
-  edit('target-cut-input', '2400');
-  checkTarget(180, '2.25', false);
-  checkCutPercent('100.0');
+  edit('target-cut-weight-percent', '0.5');
+  checkTarget(120, '1.50', false);
+  evaluate('g_lean_mass_by_date[shiftDateISO(todayISO(), -1)] = {kg:68, updated_at:1}; refreshProteinTarget();');
+  checkTarget(155, '1.94', false);
+  edit('target-cut-input', '440');
+  checkTarget(155, '1.94', false);
+  check(app_document.getElementById('target-cut-weight-percent').value == '0.50', '440 kcal shows 0.50% per week at 80 kg');
+  edit('target-cut-percent', '18.3');
+  checkTarget(155, '1.94', false);
+  check(evaluate('g_cut_kcal') == 440, 'the same cut entered as a percentage gives the same protein target');
+  edit('target-cut-weight-percent', '1.4');
+  checkTarget(205, '2.56', false);
+  evaluate('g_lean_mass_by_date[shiftDateISO(todayISO(), -1)].kg = 72; refreshProteinTarget();');
+  checkTarget(225, '2.81', false);
+  evaluate('g_lean_mass_by_date[shiftDateISO(todayISO(), -1)].kg = 68;');
+  edit('target-cut-weight-percent', '0.5');
+  checkTarget(155, '1.94', false);
   edit('target-cut-input', '960.');
-  checkTarget(144, '1.80', false);
 
   edit('target-input', '155.');
   checkTarget(155, '1.94', true);
@@ -143,20 +154,23 @@ function runTests()
   checkTarget(155, '1.88', true);
   checkCutPercent('20.0');
   edit('target-cut-input', '960');
-  checkTarget(137, '1.66', false);
-  check(app_window.getComputedStyle(target).outlineStyle == 'none', 'cut resets normal outline');
+  checkTarget(205, '2.48', false);
+  edit('target-cut-weight-percent', '0.5');
+  checkTarget(155, '1.88', false);
+  check(app_window.getComputedStyle(target).outlineStyle == 'none', 'editing the plan resets the override');
   edit('bodyweight-input', '90.');
-  checkTarget(149, '1.66', false);
+  checkTarget(155, '1.72', false);
   edit('target-kcal-input', '2400');
-  checkTarget(162, '1.80', false);
+  checkTarget(155, '1.72', false);
   edit('target-cut-input', '-100');
-  checkTarget(135, '1.50', false);
+  checkTarget(120, '1.33', false);
   edit('target-cut-input', '');
-  checkTarget(135, '1.50', false);
+  checkTarget(120, '1.33', false);
   edit('target-kcal-input', '');
-  checkTarget(135, '1.50', false);
+  checkTarget(120, '1.33', false);
   checkCutPercent('');
   edit('target-kcal-input', '2400');
+  evaluate('g_lean_mass_by_date = {}; refreshProteinTarget();');
 
   evaluate('g_view_date = shiftDateISO(todayISO(), -1); g_admin_mode = true; render();');
   edit('bodyweight-input', '50');
@@ -176,7 +190,7 @@ function runTests()
   let backup = evaluate('buildBackupTSV()');
   let parsed = app_window.parseBackupTSV(backup.text);
   check(backup.ok && parsed.ok && parsed.payload.target_manual && parsed.payload.target == 160, 'TSV preserves manual mode and value');
-  edit('target-cut-input', '0');
+  edit('target-cut-weight-percent', '0');
   checkTarget(150, '1.50', false);
   evaluate('flushPendingInputSave(); load();');
   checkTarget(150, '1.50', false);
@@ -209,7 +223,7 @@ function runTests()
   edit('target-cut-percent', '4.41');
   check(kcal_cut.value == '120', 'maintenance percentage rounds the cut up');
   edit('target-cut-percent', '20.');
-  check(kcal_cut.value == '500' && weight_cut.value == '0.6', 'maintenance percentage updates both other inputs');
+  check(kcal_cut.value == '500' && weight_cut.value == '0.57', 'maintenance percentage updates both other fields');
   check(weight_estimate.textContent == '81.3 kg', 'one-week estimate starts from the weekly average, not today\'s weight');
   check(evaluate('dailyKcalBudget() == 2000 && remainingKcalProteinRatio({kcal:0, protein:0}) == 2000/g_target'), 'calorie budget and remaining ratio use the cut');
   check(evaluate('JSON.stringify(bodyCompositionProjection().predictions)') == predictions, 'predictions use full maintenance');
@@ -219,7 +233,7 @@ function runTests()
   edit('target-cut-input', '391.');
   check(evaluate('g_cut_kcal') == 400, 'direct kcal edits round the cut up');
   checkCutPercent('16.0');
-  check(weight_cut.value == '0.5', 'kcal cut updates weight percentage');
+  check(weight_cut.value == '0.45', 'kcal cut updates the planned weekly rate');
 
   edit('target-cut-weight-percent', '0.123456');
   check(evaluate('g_cut_kcal') == 110 && kcal_cut.value == '110', 'weekly weight percentage rounds the cut up');
@@ -227,16 +241,17 @@ function runTests()
   edit('target-kcal-input', '');
   checkCutPercent('');
   edit('bodyweight-input', '');
-  check(weight_cut.disabled && weight_cut.value == '', 'missing bodyweight disables the weekly percentage');
+  check(weight_cut.disabled && weight_cut.value == '', 'missing bodyweight makes the weekly percentage unavailable');
   edit('target-kcal-input', '2000');
   checkCutPercent('5.5');
   edit('bodyweight-input', '100');
-  check(!weight_cut.disabled && weight_cut.value == '0.1', 'restoring bodyweight refreshes and enables the weekly percentage');
+  check(!weight_cut.disabled && weight_cut.value == '0.10', 'restoring bodyweight recalculates the weekly rate');
   check(evaluate('g_cut_kcal') == 110, 'baseline changes do not alter the cut');
-  evaluate('flushPendingInputSave(); load();');
+  evaluate('flushPendingInputSave(); document.getElementById("app").textContent = ""; load();');
   check(evaluate('g_cut_kcal') == 110 && app_document.getElementById('target-cut-input').value == '110', 'reload preserves the rounded cut');
   let cut_backup = evaluate('parseBackupTSV(buildBackupTSV().text)');
   check(cut_backup.ok && cut_backup.payload.cut_kcal == 110, 'existing backup field preserves the rounded cut');
+  check(app_document.getElementById('target-cut-weight-percent').value == '0.10', 'reload derives the weekly rate from the saved cut');
   evaluate('g_bodyweight_kg = 0; g_bodyweight_by_date = {}; refreshProteinTarget();');
   check(app_document.getElementById('target-cut-weight-estimate').textContent == '—', 'estimate is unavailable without a weight baseline');
   evaluate(`

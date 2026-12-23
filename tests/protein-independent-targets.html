@@ -39,7 +39,9 @@ function loadApp()
   let html = request.responseText;
   html = html.replace('<head>', '<head><base href="/">');
   html = html.replace(/<script src="protein-shared-storage.js[^\"]*"><\/script>/, '');
-  html = html.replace('\nload();\n</' + 'script>', '\n</' + 'script>');
+  html = html.replace(/<script id="protein-storage">[\s\S]*?<\/script>/, '');
+  html = html.replace('\nload();\n', '\n');
+  html = html.replace("if ('serviceWorker' in navigator)", 'if (false)');
   app_frame.onload = runTests;
   app_frame.srcdoc = html;
 }
@@ -74,7 +76,7 @@ function runTests()
   input('target-kcal-input', '2400');
   input('target-cut-input', '400');
   check(evaluate('dailyKcalBudget()') == 2000 && evaluate('targetKcalDay()') == 2400, 'the cut lowers the daily budget while preserving maintenance calories');
-  check(evaluate('g_target == 130 && !g_target_manual'), 'cut restores the interpolated protein target');
+  check(evaluate('g_target == 120 && !g_target_manual'), 'kcal cut restores automatic protein at the bodyweight fallback');
   input('target-input', '160');
 
   let payload = evaluate('makeSavePayload()');
@@ -99,7 +101,8 @@ function runTests()
   delete payload.target_kcal_day;
   payload.target = 100;
   payload.target_kcal_ratio = 20;
-  evaluate('flushPendingInputSave(); localStorage.setItem(g_storage_key, ' + JSON.stringify(JSON.stringify(payload)) + '); load();');
+  evaluate('flushPendingInputSave(); localStorage.setItem(g_storage_key, ' + JSON.stringify(JSON.stringify(payload)) +
+    '); document.getElementById("app").textContent = ""; load();');
   check(evaluate('targetKcalDay()') == 2000, 'ratio-only saved settings convert to a fixed calorie total');
   input('target-input', '150');
   check(evaluate('targetKcalDay()') == 2000, 'legacy settings do not restore ongoing coupling');
