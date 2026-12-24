@@ -260,6 +260,9 @@ def main(chrome):
       document.querySelector('[data-a="tab-open"][data-tab="inventory"]').click()''')
     waitFor(browser, session, '''!document.querySelector('[data-a="desk-water-nfc"]') &&
       document.querySelector('[data-a="desk-bottle-session"][data-command="start"]:enabled')''')
+    assert evaluate(browser, session, '''document.querySelector('.desk-water-tag').innerText == 'NFC tag 13:c7:9a:1f' &&
+      getComputedStyle(document.querySelector('[data-a="desk-bottle-session"]')).getPropertyValue('--session-color').trim() ==
+      getComputedStyle(document.documentElement).getPropertyValue('--green').trim()''')
     scale['connected'] = False
     evaluate(browser, session, '''document.querySelector('[data-a="desk-bottle-session"]').click()''')
     waitFor(browser, session, '''document.querySelector('[data-command="check"]:enabled')''')
@@ -269,6 +272,8 @@ def main(chrome):
     evaluate(browser, session, '''document.querySelector('[data-command="anchor"]').click()''')
     waitFor(browser, session, '''document.querySelector('[data-a="desk-bottle-session"][data-command="stop"]:enabled') &&
       document.getElementById('desk-water-controls').textContent.includes('Desk bottle recording')''')
+    assert evaluate(browser, session, '''getComputedStyle(document.querySelector('[data-a="desk-bottle-session"]'))
+      .getPropertyValue('--session-color').trim() == getComputedStyle(document.documentElement).getPropertyValue('--red').trim()''')
     assert water.readSession()['tag'] == '13:c7:9a:1f'
     evaluate(browser, session, '''window.NDEFReader = window.test_nfc_reader; startNfcScan('desk')''')
     waitFor(browser, session, 'g_nfc_scan.mode == "desk" && !g_desk_water_request')

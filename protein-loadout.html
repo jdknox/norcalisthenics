@@ -12938,7 +12938,8 @@ function renderDeskWaterBottles()
   let h = '<ul class="container-inventory desk-water-bottles">';
   for (let bottle of bottles)
   {
-    let line = `${esc(bottle.name)} <span id="desk-bottle-action-${esc(bottle.tag)}">${renderDeskWaterBottleAction(bottle)}</span>`;
+    let line = `${esc(bottle.name)} <span id="desk-bottle-action-${esc(bottle.tag)}">${renderDeskWaterBottleAction(bottle)}</span>
+      <br><span class="desk-water-tag">NFC tag <code>${esc(bottle.tag)}</code></span>`;
     if (bottle.latest_g != null)
     {
       let at = localLoggingTimestamp(new Date(bottle.latest_at*1000));

@@ -530,6 +530,11 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .container-inventory{margin:0 0 16px;padding-left:1.2em;font-size:0.75em}
 .container-inventory li{margin-bottom:6px}
 .desk-water-bottle-fields{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
+.desk-water-tag{color:var(--muted);overflow-wrap:anywhere}
+.smallbtn[data-a="desk-bottle-session"][data-command="start"]{--session-color:var(--green)}
+.smallbtn[data-a="desk-bottle-session"][data-command="stop"]{--session-color:var(--red)}
+.smallbtn[data-a="desk-bottle-session"]{color:var(--session-color);border-color:var(--session-color)}
+.smallbtn[data-a="desk-bottle-session"]:enabled:hover{color:var(--bg);background:var(--session-color)}
 /* Sized in ch of the box's own font: the value's characters, then the unit, so neither covers the other.
    The full weight holds six characters (1075.5). */
 .desk-water-bottle-fields .unitinput{width:auto;flex:none}
