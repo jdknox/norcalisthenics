@@ -9223,7 +9223,13 @@ function renderBodyCompDayEstimate(totals, result)
   {
     let burn = result?.burn_kcal;
     let burn_text = burn == null ? '—' : formatPantryEstimatedBurn(burn);
-    return `<div class="body-comp-day-estimate" title="Desktop estimate with any step or training edits for this date">Estimated burn <span class="trends-kcal">${burn_text}</span><span class="body-weight-muted">${historicalFatChangeSuffix(g_view_date)}</span></div>`;
+    let title = 'Desktop estimate with any step or training edits for this date';
+    let markup = `
+      <div class="body-comp-day-estimate" title="${title}">
+        Est. burn <span class="trends-kcal">${burn_text}</span>
+        <span class="body-weight-muted">${historicalFatChangeSuffix(g_view_date)}</span>
+      </div>`;
+    return markup;
   }
   if (!result) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Estimated burn —</div>';
   let burn_text = `Estimated burn <span class="trends-kcal">${formatPantryEstimatedBurn(result.burn_kcal)}</span>`;
@@ -14728,10 +14734,12 @@ function renderPantryNutritionSummary(totals)
   let target_kcal = targetKcalDay();
   let kcal_difference = totals.kcal - dailyKcalBudget();
   let maintenance_difference = totals.kcal - target_kcal;
-  let kcal_percent = target_kcal > 0 ? maintenance_difference/target_kcal*100 : 0;
+  let weight = bodyweightForDate(g_view_date);
+  let kcal_per_weight_percent = cutKcalPerUnit('target-cut-weight-percent', weight ?? 0);
+  let weekly_weight_percent = kcal_per_weight_percent ? fmt2(maintenance_difference/kcal_per_weight_percent) : '—';
+  if (weekly_weight_percent == '-0.00') weekly_weight_percent = '0.00';
   let delta_mass_kg = maintenance_difference/g_kcal_per_kg_bodyfat;
 
-  let kcal_balance_text = maintenance_difference == 0 ? 'on target' : fmt0(kcal_percent) + '%';
   let weekly_mass_text = delta_mass_kg == 0 ? '0.00 kg/wk' : fmt1(7*delta_mass_kg, 1, 0) + ' kg/wk';
   let delta_sign = (delta_mass_kg < 0) ? '' : '+';
   let kcal_remaining_text = fmt0(Math.abs(kcal_difference));
@@ -14766,7 +14774,8 @@ function renderPantryNutritionSummary(totals)
       <div class="val kval">${fmt_1(totals.kcal)}</div>
       <span class="pantry-macro-ratio">
         <span title="Remaining against kcal/day minus cut">${kcal_remaining_text}</span>
-        (<span title="Compared with full maintenance">${kcal_balance_text}</span>)<br />
+        (<span title="Estimated weekly body-weight change as a percent of body weight">
+          ${weekly_weight_percent}</span>%)<br />
         <span class="body-weight-muted" title="Assumes kcal/day is full maintenance; uses ${g_kcal_per_kg_bodyfat} kcal/kg">
         ${delta_sign}${weekly_mass_text}<br />
         ${delta_sign}${fmt1(30.44*delta_mass_kg, 1, 0) + ' kg/m'}</span>
