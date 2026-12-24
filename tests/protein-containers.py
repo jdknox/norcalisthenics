@@ -254,6 +254,44 @@ def main(chrome):
     })()''')
     evaluate(browser, session, 'closeScaleEdit()')
 
+    # Inventory can start without Web NFC, and a tag can stop that same session.
+    evaluate(browser, session, '''window.test_nfc_reader = window.NDEFReader;
+      window.NDEFReader = null;
+      document.querySelector('[data-a="tab-open"][data-tab="inventory"]').click()''')
+    waitFor(browser, session, '''!document.querySelector('[data-a="desk-water-nfc"]') &&
+      document.querySelector('[data-a="desk-bottle-session"][data-command="start"]:enabled')''')
+    scale['connected'] = False
+    evaluate(browser, session, '''document.querySelector('[data-a="desk-bottle-session"]').click()''')
+    waitFor(browser, session, '''document.querySelector('[data-command="check"]:enabled')''')
+    settleScale(450.0)
+    evaluate(browser, session, '''document.querySelector('[data-command="check"]').click()''')
+    waitFor(browser, session, '''document.querySelector('[data-command="anchor"]:enabled')''')
+    evaluate(browser, session, '''document.querySelector('[data-command="anchor"]').click()''')
+    waitFor(browser, session, '''document.querySelector('[data-a="desk-bottle-session"][data-command="stop"]:enabled') &&
+      document.getElementById('desk-water-controls').textContent.includes('Desk bottle recording')''')
+    assert water.readSession()['tag'] == '13:c7:9a:1f'
+    evaluate(browser, session, '''window.NDEFReader = window.test_nfc_reader; startNfcScan('desk')''')
+    waitFor(browser, session, 'g_nfc_scan.mode == "desk" && !g_desk_water_request')
+    desk_water.last_tap['at'] = -desk_water.TAP_INTERVAL
+    evaluate(browser, session, 'g_desk_water_last_tag = ""; tapTestTag("13:c7:9a:1f")')
+    waitFor(browser, session, '''document.querySelector('[data-a="desk-bottle-session"][data-command="start"]:enabled')''')
+    assert water.readSession() is None
+
+    # A tap on another device updates the button without replacing the bottle settings fields.
+    evaluate(browser, session, '''document.querySelector('[data-bottle-name]').value = 'Unsaved bottle name' ''')
+    settleScale(450.0)
+    desk_water.last_tap['at'] = -desk_water.TAP_INTERVAL
+    code, reply = desk_water.applyWaterControl({'action': 'tap', 'tag': '13:c7:9a:1f'}, readScale)
+    assert code == 200 and reply['recording']
+    evaluate(browser, session, 'refreshDeskWaterIndicator()')
+    waitFor(browser, session, '''document.querySelector('[data-a="desk-bottle-session"][data-command="stop"]:enabled')''')
+    assert evaluate(browser, session, '''document.querySelector('[data-bottle-name]').value == 'Unsaved bottle name' ''')
+    assert evaluate(browser, session, '''!document.getElementById('desk-water-controls').textContent.includes('Desk water ended.')''')
+    evaluate(browser, session, '''document.querySelector('[data-a="desk-bottle-session"]').click()''')
+    waitFor(browser, session, '''document.querySelector('[data-a="desk-bottle-session"][data-command="start"]:enabled')''')
+    assert water.readSession() is None
+    evaluate(browser, session, 'stopNfcScan(""); saveLocalText(DESK_WATER_NFC_KEY, null)')
+
     # The Hydration tab's desk flask fills to the latest desk-water weight minus the empty flask.
     assert evaluate(browser, session, '''(() => {
       g_active_tab = 'mass';

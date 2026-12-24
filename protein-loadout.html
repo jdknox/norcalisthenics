@@ -918,6 +918,7 @@ let g_desk_water_nfc_status = '';
 let g_desk_water_nfc_error = false;
 let g_desk_water_state = null;
 let g_desk_water_recording = null;
+let g_desk_water_active_tag = '';
 let g_desk_water_latest_g = null;
 // The active bottle's empty weight and full amount, set per bottle on the Inventory tab.
 let g_desk_water_empty_g = null;
@@ -12459,8 +12460,12 @@ function requestDeskWater(body)
       g_desk_water_status_retry_at = 0;
       g_desk_water_status_error = false;
       g_desk_water_recording = reply.recording;
+      g_desk_water_active_tag = reply.active_tag;
     }
     updateDeskWaterControls();
+    if (g_active_tab == 'inventory' && body.action == 'start' &&
+        (reply?.mode == 'waiting' || reply?.mode == 'choose'))
+      document.getElementById('desk-water-controls').scrollIntoView({block:'nearest'});
     let queued_tag = g_desk_water_queued_tag;
     g_desk_water_queued_tag = '';
     if (queued_tag && g_nfc_scan?.mode == 'desk') requestDeskWater({action:'tap', tag:queued_tag});
@@ -12912,20 +12917,28 @@ function renderContainerWeighControls()
   return h;
 }
 
+function renderDeskWaterBottleAction(bottle)
+{
+  let stopping = g_desk_water_recording && bottle.tag == g_desk_water_active_tag;
+  let command = stopping ? 'stop' : 'start';
+  let label = stopping ? 'Stop' : 'Start';
+  let disabled = g_desk_water_request || g_desk_water_check_status ||
+    g_desk_water_recording == null || (g_desk_water_recording && !stopping);
+  return `<button type="button" class="smallbtn" data-a="desk-bottle-session" data-command="${command}" data-tag="${esc(bottle.tag)}"
+    aria-label="${esc(label + ' recording ' + bottle.name)}"${disabled ? ' disabled' : ''}>${label}</button>`;
+}
+
 /* Desk-water bottles, each with the empty weight and full amount that draw its level. */
 function renderDeskWaterBottles()
 {
   let bottles = g_desk_water_state?.bottles;
-  let h = '<div class="mass-section-head">Desk-water bottles</div>';
-  if (g_desk_water_error) h += `<p class="hint" role="status">${esc(g_desk_water_error)}</p>`;
-  else if (g_desk_water_state?.message == 'Bottle saved.') h += '<p class="hint" role="status">Bottle saved.</p>';
-  if (!bottles) return h + '<p class="hint">Loading desk-water bottles…</p>';
-  if (!bottles.length) return h + '<p class="hint">No desk-water bottles yet. Scan a new tag with desk water on to pair one.</p>';
+  if (!bottles) return '<p class="hint">Loading desk-water bottles…</p>';
+  if (!bottles.length) return '<p class="hint">No desk-water bottles yet. Scan a new tag with desk water on to pair one.</p>';
   let disabled = g_desk_water_request ? ' disabled' : '';
-  h += '<ul class="container-inventory desk-water-bottles">';
+  let h = '<ul class="container-inventory desk-water-bottles">';
   for (let bottle of bottles)
   {
-    let line = esc(bottle.name);
+    let line = `${esc(bottle.name)} <span id="desk-bottle-action-${esc(bottle.tag)}">${renderDeskWaterBottleAction(bottle)}</span>`;
     if (bottle.latest_g != null)
     {
       let at = localLoggingTimestamp(new Date(bottle.latest_at*1000));
@@ -13080,19 +13093,35 @@ function pairContainer(tag)
 
 function renderDeskWaterControls()
 {
-  if (!window.NDEFReader && !g_desk_water_nfc_status) return '';
-  let active = g_nfc_scan?.mode == 'desk';
+  let show_nfc = window.NDEFReader || g_desk_water_nfc_status;
+  if (!show_nfc && g_active_tab != 'inventory') return '';
   let state = g_desk_water_state;
-  let message = g_desk_water_error || (g_desk_water_nfc_error ? g_desk_water_nfc_status : state?.message || g_desk_water_nfc_status);
+  let message = g_desk_water_error || state?.message || g_desk_water_nfc_status;
+  if (!show_nfc && !state && !message) return '';
   let disabled = g_desk_water_request ? ' disabled' : '';
-  let h = `<div class="addform">
-    <button type="button" class="smallbtn" data-a="desk-water-nfc">${active ? 'Stop NFC scanning' : 'Enable NFC tags'}</button>`;
+  let h = '<div class="addform">';
+  if (show_nfc)
+  {
+    let active = g_nfc_scan?.mode == 'desk';
+    h += `<button type="button" class="smallbtn" data-a="desk-water-nfc">${active ? 'Stop NFC scanning' : 'Enable NFC tags'}</button>`;
+  }
   if (state && !g_desk_water_check_status)
   {
-    let label = state.recording ? (state.active_name || 'Desk water') + ' recording' : 'Desk water off';
+    let label = deskWaterStatusLabel('');
+    if (g_desk_water_recording)
+    {
+      for (let bottle of state.bottles)
+      {
+        if (bottle.tag != g_desk_water_active_tag) continue;
+        label = bottle.name + ' recording';
+        break;
+      }
+    }
     h += `<strong>${esc(label)}</strong>`;
   }
   if (message) h += `<span class="hint" role="status">${esc(message)}</span>`;
+  if (g_desk_water_nfc_error && g_desk_water_nfc_status != message)
+    h += `<span class="hint" role="status">${esc(g_desk_water_nfc_status)}</span>`;
   if (g_desk_water_check_status)
     return h + `<button type="button" class="smallbtn" data-a="desk-water-action" data-command="status"${disabled}>Check session status</button></div>`;
   if (!state) return h + '</div>';
@@ -13335,7 +13364,7 @@ function refreshDeskWaterIndicator()
   if (document.visibilityState != 'visible' || g_desk_water_status_request || g_desk_water_request) return;
   if (!navigator.onLine)
   {
-    g_desk_water_recording = null;
+    updateDeskWaterSessionStatus(null, '');
     g_desk_water_status_error = true;
     g_desk_water_latest_live = false;
     updateDeskWaterIndicator();
@@ -13352,7 +13381,7 @@ function refreshDeskWaterIndicator()
     let recording = request.response?.recording;
     let confirmed = request.status == 200 && typeof recording == 'boolean';
     g_desk_water_status_retry_at = confirmed ? 0 : performance.now() + DESK_WATER_STATUS_RETRY;
-    g_desk_water_recording = confirmed ? recording : null;
+    updateDeskWaterSessionStatus(confirmed ? recording : null, confirmed ? request.response.active_tag : '');
     g_desk_water_status_error = !confirmed;
     if (confirmed) setDeskFlaskWeight(request.response.latest_g ?? null, request.response.empty_g, request.response.full_ml);
     else g_desk_water_latest_live = false;
@@ -13360,6 +13389,33 @@ function refreshDeskWaterIndicator()
     updateDeskFlask();
   };
   request.send('{"action":"status","recording_only":true}');
+}
+
+function updateDeskWaterSessionStatus(recording, active_tag)
+{
+  if (g_desk_water_recording == recording && g_desk_water_active_tag == active_tag) return;
+  g_desk_water_recording = recording;
+  g_desk_water_active_tag = active_tag;
+  let state = g_desk_water_state;
+  if (state && recording != null && (state.recording != recording || state.active_tag != active_tag))
+  {
+    state.recording = recording;
+    state.active_tag = active_tag;
+    if (state.mode != 'unpaired')
+    {
+      state.mode = 'ready';
+      state.message = '';
+      state.measurement = null;
+    }
+  }
+  let controls = document.getElementById('desk-water-controls');
+  if (controls) controls.innerHTML = renderDeskWaterControls();
+  if (g_active_tab != 'inventory' || !state) return;
+  for (let bottle of state.bottles)
+  {
+    let action = document.getElementById('desk-bottle-action-' + bottle.tag);
+    if (action) action.innerHTML = renderDeskWaterBottleAction(bottle);
+  }
 }
 
 function updateDeskWaterControls()
@@ -13426,7 +13482,8 @@ function render(preserve_pantry_position = false)
     <span id="nfc-test-status" class="hint" role="status">${esc(g_nfc_test_status)}</span>
   </div>`;
 
-  h += `<section id="desk-water-controls" aria-label="Desk water">${renderDeskWaterControls()}</section>`;
+  let desk_water_controls = `<section id="desk-water-controls" aria-label="Desk water">${renderDeskWaterControls()}</section>`;
+  if (g_active_tab != 'inventory') h += desk_water_controls;
   if (g_active_tab != 'mass' && g_active_tab != 'inventory') h += renderTargetRow();
   h += renderTabBar();
 
@@ -13436,7 +13493,9 @@ function render(preserve_pantry_position = false)
   else if (g_active_tab == 'inventory')
   {
     h += `<section id="container-inventory">${renderContainerInventory()}</section>`;
-    h += `<section id="desk-water-bottles">${renderDeskWaterBottles()}</section>`;
+    h += `<div class="mass-section-head">Desk-water bottles</div>
+      ${desk_water_controls}
+      <section id="desk-water-bottles">${renderDeskWaterBottles()}</section>`;
   }
   else h += renderScoopSection();
 
@@ -15764,6 +15823,10 @@ document.addEventListener('click', function handleProteinClick(ev)
       saveDeskWaterBottle(target.dataset.tag);
       return;
 
+    case 'desk-bottle-session':
+      requestDeskWater({action:target.dataset.command, tag:target.dataset.tag});
+      return;
+
     case 'container-note-save':
     {
       let note = document.querySelector(`[data-container-note="${CSS.escape(target.dataset.tag)}"]`).value.trim();
@@ -15855,7 +15918,9 @@ document.addEventListener('click', function handleProteinClick(ev)
       g_active_tab = tab;
       if (g_active_tab == 'mass') refreshBluetoothWeighIns();
       if (g_active_tab == 'inventory') requestContainers({action:'list'}, 'list');
-      if (g_active_tab == 'inventory') requestDeskWater({action:'status'});
+      if (g_active_tab == 'inventory' &&
+          (!g_desk_water_state || g_desk_water_state.mode == 'ready' || g_desk_water_check_status))
+        requestDeskWater({action:'status'});
       render();
       // Measure from the tab marker so layout changes above the tabs don't affect saved positions.
       let top = window.scrollY + document.getElementById('tab-top').getBoundingClientRect().top;

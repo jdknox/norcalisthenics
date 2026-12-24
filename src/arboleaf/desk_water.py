@@ -42,6 +42,7 @@ def waterReply(tag='', message='', mode='ready', measurement=None):
         weights = pending_weight['weights']
     settings = water.readWaterJson(bottles_path, {}).get(tag, {})
     return {'tag': tag, 'name': containers.get(tag, ''), 'recording': active != None,
+            'active_tag': active['tag'] if active else '',
             'active_name': containers.get(active['tag'], '') if active else '',
             'weights': weights, 'empty_g': settings.get('empty_g'), 'full_ml': settings.get('full_ml'),
             'bottles': bottleList(containers, sessions),
@@ -97,7 +98,10 @@ def checkWeight(tag, scale_state, auto_start):
     pending_weight = None
     reply = waterReply(tag)
     if reply['recording']:
-        reply['message'] = 'End the current desk-water session before starting another.'
+        if reply['active_tag'] == tag:
+            reply['message'] = 'Desk water is already recording.'
+        else:
+            reply['message'] = 'End the current desk-water session before starting another.'
         return reply
     measurement = settledWeight(scale_state())
     if not measurement:
@@ -152,10 +156,10 @@ def applyWaterControl(body, scale_state):
             # The page polls this every few seconds; the latest weight draws the desk flask's water level.
             reply = waterReply(tag)
             latest_g = reply['weights'][0]['grams'] if reply['weights'] else None
-            return 200, {'recording': reply['recording'], 'latest_g': latest_g,
+            return 200, {'recording': reply['recording'], 'active_tag': reply['active_tag'], 'latest_g': latest_g,
                          'empty_g': reply['empty_g'], 'full_ml': reply['full_ml']}
         return 200, waterReply(tag)
-    if not tag or action not in ('tap', 'register', 'check', 'anchor', 'log', 'cancel', 'bottle'):
+    if not tag or action not in ('tap', 'start', 'stop', 'register', 'check', 'anchor', 'log', 'cancel', 'bottle'):
         return 400, {'error': 'Supply a tag and a desk-water action.'}
     containers = water.readWaterJson(containers_path, {})
     if action == 'register' and tag not in containers:
@@ -173,17 +177,22 @@ def applyWaterControl(body, scale_state):
         if last_tap['tag'] == tag and now - last_tap['at'] < TAP_INTERVAL:
             return 200, {'ignored': True}
         last_tap.update({'tag': tag, 'at': now})
+    if action in ('tap', 'stop'):
         active = water.readSession()
         if active:
+            if action == 'stop' and active['tag'] != tag:
+                return 200, waterReply(tag, 'Stop the session from the recording bottle.')
             if active['tag'] and active['tag'] != tag:
                 return 200, waterReply(tag, 'Tap the recording container’s tag to end its session first.')
             water.endSession()
             pending_weight = None
             return 200, waterReply(tag, 'Desk water ended. The scale is ready for other items.')
+        if action == 'stop':
+            return 200, waterReply(tag, 'Desk water is already off.')
         # Repeated taps while choosing should leave the same comparison available.
         if pending_weight and pending_weight['tag'] == tag:
             return 200, waterReply(tag, '', 'choose', pending_weight['measurement'])
         return 200, checkWeight(tag, scale_state, True)
-    if action in ('register', 'check'):
+    if action in ('start', 'register', 'check'):
         return 200, checkWeight(tag, scale_state, True)
     return 200, finishWeight(tag, body, scale_state)

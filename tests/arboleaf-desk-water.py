@@ -68,7 +68,8 @@ def main():
     reply = control('check')
     assert reply['mode'] == 'choose' and not reply['weights']
     assert control('anchor', measurement=reply['measurement']['id'])['recording']
-    assert control('status', recording_only=True) == {'recording': True, 'latest_g': 420, 'empty_g': None, 'full_ml': None}
+    assert control('status', recording_only=True) == {
+        'recording': True, 'active_tag': '04:a0:15:21', 'latest_g': 420, 'empty_g': None, 'full_ml': None}
     tracker = water.newTracker()
     water.trackSips(tracker, 420, hold(420), now)
     drink(tracker, 400)
@@ -76,7 +77,8 @@ def main():
     drink(tracker, 380)
     reply = tap()
     assert not reply['recording']
-    assert control('status', recording_only=True) == {'recording': False, 'latest_g': 380, 'empty_g': None, 'full_ml': None}
+    assert control('status', recording_only=True) == {
+        'recording': False, 'active_tag': '', 'latest_g': 380, 'empty_g': None, 'full_ml': None}
     weights = reply['weights']
     assert [weight['grams'] for weight in weights] == [380, 390, 400]
     assert all(weight['sip_id'] for weight in weights)
@@ -128,6 +130,20 @@ def main():
     assert water.newTracker()['lifted_at'] == None
     water.trackSips(tracker, 368.5, hold(368.5), now)
     assert tracker['lifted_at'] == None
+
+    # Explicit controls share the NFC session without toggling it on a retry.
+    water.writeWaterJson(desk_water.containers_path, {'04:a0:15:21': 'Desk flask', '04:bb': 'Spare bottle'})
+    active_id = water.readSession()['session_id']
+    assert control('stop', tag='04:bb')['active_tag'] == '04:a0:15:21'
+    assert control('start', tag='04:bb')['active_tag'] == '04:a0:15:21'
+    assert water.readSession()['session_id'] == active_id
+    assert not control('stop')['recording']
+    assert not control('stop')['recording']
+    assert control('start')['recording']
+    active_id = water.readSession()['session_id']
+    assert control('start')['recording']
+    assert water.readSession()['session_id'] == active_id
+    assert not tap()['recording']
 
     delivered = []
 
