@@ -275,6 +275,40 @@ def main(chrome):
     })()''')
     assert bottle_dropdown == {'collapsed': True, 'open': True, 'tag': 'NFC tag 13:c7:9a:1f',
                                'empty': '300', 'full': '900', 'volume': '600'}, bottle_dropdown
+    for width in (320, 390):
+        cdp(browser, 'Emulation.setDeviceMetricsOverride',
+            {'width': width, 'height': 844, 'deviceScaleFactor': 3, 'mobile': True}, session)
+        layout = evaluate(browser, session, '''(function checkMobileBottleFields()
+        {
+          let root = document.documentElement;
+          let scale = root.style.getPropertyValue('--mobile-font-size-ratio');
+          root.style.setProperty('--mobile-font-size-ratio', '1.3');
+          let bottle = document.querySelector('.desk-water-bottle');
+          let fields = bottle.querySelector('.desk-water-bottle-fields');
+          let start = bottle.querySelector('[data-a="desk-bottle-session"]').getBoundingClientRect();
+          let save = bottle.querySelector('[data-a="desk-bottle-save"]').getBoundingClientRect();
+          let name = fields.children[0].getBoundingClientRect();
+          let empty = fields.children[1].getBoundingClientRect();
+          let below_name = empty.top > name.bottom;
+          let values_fit = true;
+          let context = document.createElement('canvas').getContext('2d');
+          for (let index = 1; index <= 3; ++index)
+          {
+            let input = fields.children[index].querySelector('input');
+            let style = getComputedStyle(input);
+            context.font = style.fontSize + ' ' + style.fontFamily;
+            let width = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            if (width + 1 < context.measureText('1075.5').width) values_fit = false;
+            if (input.getBoundingClientRect().bottom != empty.bottom) below_name = false;
+          }
+          let fits_width = fields.scrollWidth == fields.clientWidth;
+          if (scale) root.style.setProperty('--mobile-font-size-ratio', scale);
+          else root.style.removeProperty('--mobile-font-size-ratio');
+          return {below_name, values_fit, fits_width, save_at_right:save.right == start.right,
+            save_on_row:save.bottom == empty.bottom, compact_save:save.width < 90};
+        })()''')
+        assert layout and all(layout.values()), (width, layout)
+    cdp(browser, 'Emulation.clearDeviceMetricsOverride', {}, session)
     assert evaluate(browser, session, '''
       getComputedStyle(document.querySelector('[data-a="desk-bottle-session"]')).getPropertyValue('--session-color').trim() ==
       getComputedStyle(document.documentElement).getPropertyValue('--green').trim()''')

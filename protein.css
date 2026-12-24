@@ -530,10 +530,13 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .container-inventory{margin:0 0 16px;padding-left:1.2em;font-size:0.75em}
 .container-inventory li{margin-bottom:6px}
 .desk-water-bottle-fields{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
-.desk-water-bottle{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px}
-.desk-water-bottle summary{cursor:pointer;overflow-wrap:anywhere}
+.desk-water-bottle{position:relative}
+.desk-water-bottle summary{min-height:2.4em;padding-inline-end:calc(5ch + 28px);cursor:pointer;overflow-wrap:anywhere}
+.desk-water-bottle > span{position:absolute;inset-block-start:0;inset-inline-end:0}
 .desk-water-tag{font-size:.875em;color:var(--muted);overflow-wrap:anywhere}
 .desk-water-bottle .desk-water-bottle-fields{align-items:end}
+.desk-water-bottle .desk-water-bottle-field:first-child{flex:0 0 100%;justify-items:start}
+.desk-water-bottle [data-a="desk-bottle-save"]{margin-inline-start:auto}
 .desk-water-bottle-field{display:grid;gap:2px;color:var(--muted)}
 .smallbtn[data-a="desk-bottle-session"][data-command="start"]{--session-color:var(--green)}
 .smallbtn[data-a="desk-bottle-session"][data-command="stop"]{--session-color:var(--red)}
@@ -549,6 +552,8 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
 .desk-water-bottle-fields .bottle-volume input{width:calc(7ch + 18px);padding-right:calc(2ch + 10px);color:var(--blue)}
 /* The empty weight and the full amount hold five characters (337.0, 738.5). */
 .desk-water-bottle-fields .unitinput:first-child input{width:calc(6ch + 18px)}
+.desk-water-bottle .desk-water-bottle-fields .bottle-mass input{width:calc(7ch + 18px)}
+.desk-water-bottle .desk-water-bottle-fields .bottle-volume input{width:calc(8ch + 18px)}
 .pantry-extra-nutrition{flex:0 0 100%;min-width:0}
 .pantry-extra-nutrition summary{cursor:pointer}
 .pantry-extra-nutrition-fields{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
@@ -943,6 +948,12 @@ body[data-desk-water-indicator]:not([data-desk-water-indicator=""]) .desk-water-
   .unitinput{flex:1 1 120px;min-width:0}
   .unitinput input{width:100%}
   .unitghost{font-size:calc(0.8125rem*var(--mobile-text-scale))}
+  .desk-water-bottle .desk-water-bottle-fields{column-gap:4px}
+  .desk-water-bottle .unitinput{font-size:clamp(16px,4.4vw,1em)}
+  .desk-water-bottle .desk-water-bottle-fields .bottle-mass input{width:calc(7ch + 10px);padding-inline:3px calc(1ch + 4px)}
+  .desk-water-bottle .desk-water-bottle-fields .bottle-volume input{width:calc(8ch + 10px);padding-inline:3px calc(2ch + 4px)}
+  .desk-water-bottle .unitinput .unitghost{right:3px}
+  .desk-water-bottle [data-a="desk-bottle-save"]{padding-inline:6px}
   .tagsuggestitem{font-size:calc(0.875rem*var(--mobile-text-scale))}
   .exp-out{font-size:calc(0.8125rem*var(--mobile-text-scale))}
   .startup-error-title{font-size:calc(0.875rem*var(--mobile-text-scale))}
