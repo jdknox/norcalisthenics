@@ -151,6 +151,7 @@ def main(chrome):
 
     # A desk-water tag scanned with the panel open still goes to desk water.
     water.writeWaterJson(f'{water.state_dir}/water-containers.json', {'13:c7:9a:1f': 'Desk bottle'})
+    water.writeWaterJson(desk_water.bottles_path, {'13:c7:9a:1f': {'empty_g': 300, 'full_ml': 600}})
     evaluate(browser, session, 'tapTestTag("13:C7:9A:1F")')
     waitFor(browser, session, '!g_container_request && !g_desk_water_request && g_container_tap.mode == "desk_water"')
     assert {'action': 'tap', 'tag': '13:c7:9a:1f'} in [{'action': body.get('action'), 'tag': body.get('tag')} for body in desk_requests], desk_requests
@@ -260,7 +261,21 @@ def main(chrome):
       document.querySelector('[data-a="tab-open"][data-tab="inventory"]').click()''')
     waitFor(browser, session, '''!document.querySelector('[data-a="desk-water-nfc"]') &&
       document.querySelector('[data-a="desk-bottle-session"][data-command="start"]:enabled')''')
-    assert evaluate(browser, session, '''document.querySelector('.desk-water-tag').innerText == 'NFC tag 13:c7:9a:1f' &&
+    bottle_dropdown = evaluate(browser, session, '''(function checkBottleDropdown()
+    {
+      let bottle = document.querySelector('.desk-water-bottle');
+      let details = bottle.querySelector('details');
+      let tag = details.querySelector('.desk-water-tag');
+      let collapsed = !details.open && !bottle.innerText.includes('NFC tag') && !bottle.innerText.includes('Save');
+      details.querySelector('summary').click();
+      return {collapsed, open:details.open, tag:tag.innerText,
+        empty:details.querySelector('[data-bottle-empty]').value,
+        full:details.querySelector('[data-bottle-full-g]').value,
+        volume:details.querySelector('[data-bottle-full]').value};
+    })()''')
+    assert bottle_dropdown == {'collapsed': True, 'open': True, 'tag': 'NFC tag 13:c7:9a:1f',
+                               'empty': '300', 'full': '900', 'volume': '600'}, bottle_dropdown
+    assert evaluate(browser, session, '''
       getComputedStyle(document.querySelector('[data-a="desk-bottle-session"]')).getPropertyValue('--session-color').trim() ==
       getComputedStyle(document.documentElement).getPropertyValue('--green').trim()''')
     scale['connected'] = False
@@ -272,6 +287,14 @@ def main(chrome):
     evaluate(browser, session, '''document.querySelector('[data-command="anchor"]').click()''')
     waitFor(browser, session, '''document.querySelector('[data-a="desk-bottle-session"][data-command="stop"]:enabled') &&
       document.getElementById('desk-water-controls').textContent.includes('Desk bottle recording')''')
+    assert evaluate(browser, session, r'''(function checkBottleReading()
+    {
+      let details = document.querySelector('.desk-water-bottle details');
+      if (!details.open) return false;
+      let summary = details.querySelector('summary');
+      summary.click();
+      return !details.open && /150 mL in it @\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(summary.innerText);
+    })()''')
     assert evaluate(browser, session, '''getComputedStyle(document.querySelector('[data-a="desk-bottle-session"]'))
       .getPropertyValue('--session-color').trim() == getComputedStyle(document.documentElement).getPropertyValue('--red').trim()''')
     assert water.readSession()['tag'] == '13:c7:9a:1f'

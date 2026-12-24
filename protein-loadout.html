@@ -12938,24 +12938,45 @@ function renderDeskWaterBottles()
   let h = '<ul class="container-inventory desk-water-bottles">';
   for (let bottle of bottles)
   {
-    let line = `${esc(bottle.name)} <span id="desk-bottle-action-${esc(bottle.tag)}">${renderDeskWaterBottleAction(bottle)}</span>
-      <br><span class="desk-water-tag">NFC tag <code>${esc(bottle.tag)}</code></span>`;
+    let details_id = 'desk-bottle-info-' + bottle.tag;
+    let open = document.getElementById(details_id)?.open ? ' open' : '';
+    let summary = esc(bottle.name);
+    let gross_reading = '';
     if (bottle.latest_g != null)
     {
       let at = localLoggingTimestamp(new Date(bottle.latest_at*1000));
-      let amount = `<span class="container-grams">${esc(fmt1(bottle.latest_g))} g</span> <span class="container-unit">with bottle</span>`;
-      if (bottle.empty_g != null)
-        amount = `<span class="container-grams">${Math.round(Math.max(0, bottle.latest_g - bottle.empty_g))} mL</span> <span class="container-unit">in it</span>`;
-      line += `<br>${amount} <span class="container-when">@${esc(containerShortTime(at))}</span>`;
+      let when = `<span class="container-when">@${esc(containerTimeText(at))}</span>`;
+      if (bottle.empty_g == null)
+        gross_reading = `<div><span class="container-grams">${esc(fmt1(bottle.latest_g))} g</span> <span class="container-unit">with bottle</span> ${when}</div>`;
+      else
+      {
+        let ml = Math.round(Math.max(0, bottle.latest_g - bottle.empty_g));
+        summary += `<br><span class="container-grams">${ml} mL</span> <span class="container-unit">in it</span> ${when}`;
+      }
     }
-    h += `<li>${line}
-      <div class="desk-water-bottle-fields">
-        <input class="container-note-input" aria-label="${esc(bottle.name)} name" data-bottle-name="${esc(bottle.tag)}" maxlength="64" placeholder="name" value="${esc(bottle.name)}">
-        <label class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} empty weight" data-bottle-empty="${esc(bottle.tag)}" value="${bottle.empty_g ?? ''}" placeholder="empty"><span class="unitghost">g</span></label>
-        <label class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} full weight with bottle" data-bottle-full-g="${esc(bottle.tag)}" value="${bottleFullGramsText(bottle.empty_g, bottle.full_ml)}" placeholder="full"><span class="unitghost">g</span></label>
-        <label class="unitinput bottle-volume"><input inputmode="decimal" aria-label="${esc(bottle.name)} full amount" data-bottle-full="${esc(bottle.tag)}" value="${bottle.full_ml ?? ''}" placeholder="full"><span class="unitghost">mL</span></label>
-        <button type="button" class="smallbtn" data-a="desk-bottle-save" data-tag="${esc(bottle.tag)}"${disabled}>Save</button>
-      </div></li>`;
+    h += `<li class="desk-water-bottle">
+      <details id="${esc(details_id)}"${open}>
+        <summary>${summary}</summary>
+        <div class="desk-water-tag">NFC tag <code>${esc(bottle.tag)}</code></div>
+        ${gross_reading}
+        <div class="desk-water-bottle-fields">
+          <label class="desk-water-bottle-field">Name
+            <input class="container-note-input" aria-label="${esc(bottle.name)} name" data-bottle-name="${esc(bottle.tag)}" maxlength="64" value="${esc(bottle.name)}">
+          </label>
+          <label class="desk-water-bottle-field">Empty
+            <span class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} empty weight" data-bottle-empty="${esc(bottle.tag)}" value="${bottle.empty_g ?? ''}"><span class="unitghost">g</span></span>
+          </label>
+          <label class="desk-water-bottle-field">Full
+            <span class="unitinput bottle-mass"><input inputmode="decimal" aria-label="${esc(bottle.name)} full weight with bottle" data-bottle-full-g="${esc(bottle.tag)}" value="${bottleFullGramsText(bottle.empty_g, bottle.full_ml)}"><span class="unitghost">g</span></span>
+          </label>
+          <label class="desk-water-bottle-field">Volume
+            <span class="unitinput bottle-volume"><input inputmode="decimal" aria-label="${esc(bottle.name)} full amount" data-bottle-full="${esc(bottle.tag)}" value="${bottle.full_ml ?? ''}"><span class="unitghost">mL</span></span>
+          </label>
+          <button type="button" class="smallbtn" data-a="desk-bottle-save" data-tag="${esc(bottle.tag)}"${disabled}>Save</button>
+        </div>
+      </details>
+      <span id="desk-bottle-action-${esc(bottle.tag)}">${renderDeskWaterBottleAction(bottle)}</span>
+    </li>`;
   }
   return h + '</ul>';
 }
