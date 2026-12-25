@@ -15,6 +15,7 @@ import select
 import socket
 import statistics
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -340,9 +341,54 @@ def decodeMeasurement(value):
         recordMeasurement('B4', value, seconds, kilograms, readOhms(value, 13))
 
 
+SCAN_SECONDS = 10
+SCAN_COMMANDS = b'menu scan\ntransport le\nduplicate-data on\nback\nscan on\n'
+
+
+def waitAdvertising(deadline):
+    # Connect only to a scale that is advertising right now. On the Pi's 6.1.21 kernel a pending
+    # L2CAP connect that times out or is refused can oops in l2cap_chan_timeout and hang the Pi
+    # (2026-12-25 00:39:47), and the scale sleeps most of the time.
+    # Plain 'scan on' interleaves about 10 s of LE scanning with 5 s of BR/EDR inquiry, so the
+    # discovery filter is set to LE only. Only an RSSI line counts: bluetoothctl also prints the
+    # address when BlueZ drops a device it has stopped seeing ([DEL]), and a connect after that
+    # one failed (2026-12-25 00:53:56, Renpho tape).
+    address = SCALE_ADDRESS.encode('ascii')
+    while time.monotonic() < deadline:
+        scan = subprocess.Popen(['bluetoothctl'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        os.write(scan.stdin.fileno(), SCAN_COMMANDS)
+        session_end = min(deadline, time.monotonic() + SCAN_SECONDS)
+        output = b''
+        found = False
+        while not found:
+            remaining = session_end - time.monotonic()
+            if remaining <= 0:
+                break
+            readable, unused_write, unused_error = select.select([scan.stdout], [], [], remaining)
+            if not readable:
+                break
+            chunk = os.read(scan.stdout.fileno(), 4096)
+            if len(chunk) == 0:
+                break
+            output = output + chunk
+            lines = output.split(b'\n')
+            output = lines[-1]
+            for line in lines[:-1]:
+                if address in line and b'RSSI' in line:
+                    found = True
+        scan.terminate()
+        scan.wait()
+        if found:
+            print(f'{clock()} advertising', flush=True)
+            return True
+    return False
+
+
 def connect(deadline):
     busy_count = 0
     while time.monotonic() < deadline:
+        if not waitAdvertising(deadline):
+            return None
         fd, connect_error = arboreader.openAtt(SCALE_ADDRESS, arboreader.BDADDR_LE_PUBLIC)
         if connect_error == 0:
             unused_read, writable, failed = select.select([], [fd], [fd], deadline - time.monotonic())

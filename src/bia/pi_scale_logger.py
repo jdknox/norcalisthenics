@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timezone
 
 from bleak.backends.scanner import get_platform_scanner_backend_type
+from bleak.exc import BleakDBusError
 from etekcity_esf551_ble import IMPEDANCE_KEY, WEIGHT_KEY, ESF551Scale, WeightUnit
 
 
@@ -79,7 +80,15 @@ async def main(scale_address, csv_path):
         silent_seconds = time.monotonic() - last_advertisement_time
         if not quit_event.is_set() and silent_seconds > STALLED_SCAN_SECONDS:
             print(f'No advertisements for {silent_seconds:.0f} s, restarting the scan', flush=True)
-            await scale.async_stop()
+            # BlueZ may have ended the discovery itself (2026-12-25 00:48:06), and StopDiscovery then
+            # fails. bleak has already dropped its callbacks and stop handle by then, so starting
+            # again is clean.
+            try:
+                await scale.async_stop()
+            except BleakDBusError as error:
+                if error.dbus_error != 'org.bluez.Error.Failed':
+                    raise
+                print(f'Scan was already stopped: {error}', flush=True)
             await scale.async_start()
             last_advertisement_time = time.monotonic()
     await scale.async_stop()

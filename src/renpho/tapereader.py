@@ -1,7 +1,8 @@
 import ctypes
-import errno
 import os
+import select
 import struct
+import subprocess
 import sys
 import time
 
@@ -37,6 +38,8 @@ ATT_NOTIFY = 0x1B
 
 FRAME_LENGTH = 20
 RETRY_SECONDS = 1
+SCAN_SECONDS = 10
+SCAN_COMMANDS = b'menu scan\ntransport le\nduplicate-data on\nback\nscan on\n'
 SAVES_PATH = os.path.expanduser('~/.local/share/norcalisthenics/renpho/tape-saves.csv')
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -54,8 +57,45 @@ def check(result, what):
     return result
 
 
+def waitAdvertising(addr_text):
+    # Connect only to a tape that is advertising right now. On the Pi's 6.1.21 kernel a pending
+    # L2CAP connect that times out or is refused can oops in l2cap_chan_timeout and hang the Pi
+    # (2026-12-25 00:39:47), and the tape sleeps most of the time.
+    # Plain 'scan on' interleaves about 10 s of LE scanning with 5 s of BR/EDR inquiry, which made
+    # a wake take 10-15 s to notice, so the discovery filter is set to LE only. Only an RSSI line
+    # counts: bluetoothctl also prints the address when BlueZ drops a device it has stopped seeing
+    # ([DEL]), and a connect after that one failed (2026-12-25 00:53:56).
+    address = addr_text.encode('ascii')
+    while True:
+        scan = subprocess.Popen(['bluetoothctl'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        os.write(scan.stdin.fileno(), SCAN_COMMANDS)
+        session_end = time.monotonic() + SCAN_SECONDS
+        output = b''
+        found = False
+        while not found:
+            remaining = session_end - time.monotonic()
+            if remaining <= 0:
+                break
+            readable, unused_write, unused_error = select.select([scan.stdout], [], [], remaining)
+            if not readable:
+                break
+            chunk = os.read(scan.stdout.fileno(), 4096)
+            if len(chunk) == 0:
+                break
+            output = output + chunk
+            lines = output.split(b'\n')
+            output = lines[-1]
+            for line in lines[:-1]:
+                if address in line and b'RSSI' in line:
+                    found = True
+        scan.terminate()
+        scan.wait()
+        if found:
+            print(f'{stamp(time.time())} advertising', flush=True)
+            return
+
+
 def openAtt(addr_text):
-    # Blocks until the tape advertises or the kernel gives up on the connection attempt.
     fd = check(libc.socket(AF_BLUETOOTH, SOCK_SEQPACKET, BTPROTO_L2CAP), 'socket')
     local = sockaddrL2('00:00:00:00:00:00', BDADDR_LE_PUBLIC)
     check(libc.bind(fd, local, len(local)), 'bind')
@@ -142,6 +182,7 @@ def main():
         addr_text = sys.argv[1]
     print(f'waiting for tape {addr_text}; pull the tape or press a button to wake it', flush=True)
     while True:
+        waitAdvertising(addr_text)
         fd, error = openAtt(addr_text)
         if error == 0:
             print(f'{stamp(time.time())} connected', flush=True)
@@ -150,8 +191,8 @@ def main():
                 print(f'{stamp(time.time())} disconnected', flush=True)
             except OSError as failure:
                 print(f'{stamp(time.time())} disconnected: {failure.strerror}', flush=True)
-        elif error != errno.EHOSTDOWN and error != errno.ETIMEDOUT:
-            print(f'connect failed: {os.strerror(error)}', flush=True)
+        else:
+            print(f'{stamp(time.time())} connect failed: {os.strerror(error)}', flush=True)
         os.close(fd)
         time.sleep(RETRY_SECONDS)
 
