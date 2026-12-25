@@ -203,6 +203,76 @@ function checkRevisionRetry()
 {
   check(evaluate('storage_write_attempts == 2'), 'HTTP 409 retries with a fresh revision');
   check(field.isConnected && app_document.activeElement == field && field.value == '146', 'revision retry preserves the active input');
-  document.getElementById('result').textContent = 'PASS: real GET/POST, revision conflict retry, bodyweight races, editor preservation, and reload';
+  field.blur();
+  evaluate(`g_scoop_items.push(
+    {key:'sync-food', name:'Sync food', scoop_g:100, protein_g:10, kcal:80, tags:[]},
+    {key:'sync-recipe', name:'Sync recipe', scoop_g:100, protein_g:10, kcal:80, yield_g:100, tags:[],
+     ingredients:[{item_key:'sync-food', grams:100}]}
+  );
+  window.test_stale_recipe = JSON.stringify(findScoopItem('sync-recipe'));
+  save();`);
+  waitForSync(logModifiedRecipe);
+}
+
+function logModifiedRecipe()
+{
+  evaluate("openRecipeDraft(findScoopItem('sync-recipe'))");
+  edit('[data-recipefield="grams"]', '140');
+  app_document.querySelector('[data-recipedraft="save_modifications"]').click();
+  app_document.querySelector('[data-a="recipe-log"]').click();
+  waitForSync(saveFromStalePantry);
+}
+
+function saveFromStalePantry()
+{
+  check(evaluate("findScoopItem('sync-recipe').ingredients[0].grams == 140 && findScoopItem('sync-recipe').recipe_updated_at > 0"),
+    'Save mods logs and versions the edited recipe');
+  evaluate(`for (let i = 0; i < g_scoop_items.length; ++i)
+    {
+      if (g_scoop_items[i].key != 'sync-recipe') continue;
+      g_scoop_items[i] = JSON.parse(test_stale_recipe);
+      setQuickLogHidden(g_scoop_items[i], true);
+      break;
+    }
+    g_log = {};
+    g_target = 147;
+    save();`);
+  waitForSync(readSyncedRecipe);
+}
+
+function readSyncedRecipe()
+{
+  let request = new XMLHttpRequest();
+  request.open('GET', '/api/storage?key=' + encodeURIComponent(evaluate('g_storage_key')));
+  request.onload = checkSyncedRecipe;
+  request.send();
+}
+
+function checkSyncedRecipe(event)
+{
+  check(event.target.status == 200, 'read saved recipe after stale save');
+  let payload = JSON.parse(JSON.parse(event.target.responseText).value);
+  let recipe = null;
+  for (let item of payload.scoop_items)
+  {
+    if (item.key == 'sync-recipe') recipe = item;
+  }
+  check(recipe && recipe.ingredients[0].grams == 140 && recipe.quick_log_hidden,
+    'stale save preserves the newer recipe and the independent Quick Log edit');
+  let day = payload.log[evaluate('g_view_date')];
+  let entry = day[day.length - 1];
+  check(entry.item_key == 'sync-recipe' && entry.recipe_snapshot.ingredients[0].grams == 140,
+    'stale save preserves the logged meal snapshot');
+  check(evaluate(`(function recipeBackupRoundTrip()
+  {
+    let backup = parseBackupTSV(buildBackupTSV().text);
+    if (!backup.ok) return false;
+    for (let item of backup.payload.scoop_items)
+    {
+      if (item.key == 'sync-recipe') return item.recipe_updated_at == findScoopItem('sync-recipe').recipe_updated_at;
+    }
+    return false;
+  })()`), 'TSV stores the recipe revision');
+  document.getElementById('result').textContent = 'PASS: storage conflict retry, input preservation, recipe Save mods, stale save, and recipe backup';
 }
 </script></html>

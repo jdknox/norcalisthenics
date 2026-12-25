@@ -4258,6 +4258,11 @@ function revealPantryItem(item, preferred_context)
   return null;
 }
 
+function markRecipeUpdated(item)
+{
+  item.recipe_updated_at = Math.max(Date.now(), (item.recipe_updated_at || 0) + 1);
+}
+
 function saveRecipeItem(draft)
 {
   let nutrition = recipeNutrition(draft);
@@ -4268,6 +4273,7 @@ function saveRecipeItem(draft)
   }
   let item = draft.key ? findScoopItem(draft.key) : {key:uid()};
   setQuickLogHidden(item, draft.quick_log_hidden);
+  let previous_recipe = JSON.stringify(item);
   item.water_content = waterContentValue(draft.water_content);
   item.name = draft.name.trim();
   item.brand = 'knox';
@@ -4284,6 +4290,7 @@ function saveRecipeItem(draft)
   {
     item.ingredients.push({item_key:ingredient.item_key, grams:Number(ingredient.grams)});
   }
+  if (JSON.stringify(item) != previous_recipe) markRecipeUpdated(item);
   copyScoopRawFields(item);
   if (!draft.key) g_scoop_items.push(item);
   return item;
@@ -5511,12 +5518,12 @@ function buildBackupTSV()
   }
 
   pushBackupTsvSection(lines, 'pantry_items', ['key', 'name', 'brand', 'barcode', 'scoop_g', 'protein_g', 'kcal', 'protein_100g', 'kcal_100g', 'volume_ml', 'volume_label', 'archived', 'yield_g', 'water_content', 'fill_water',
-    'sodium_mg_100g', 'carbohydrate_100g', 'fat_100g', 'quick_log_hidden', 'quick_log_updated_at'], state);
+    'sodium_mg_100g', 'carbohydrate_100g', 'fat_100g', 'quick_log_hidden', 'quick_log_updated_at', 'recipe_updated_at'], state);
   for (let i = 0; i < g_scoop_items.length; ++i)
   {
     let item = g_scoop_items[i];
     pushBackupTsvRow(lines, [item.key, item.name, item.brand, item.barcode, item.scoop_g, item.protein_g, item.kcal, item.protein_100g, item.kcal_100g, item.volume_ml, item.volume_label, backupTsvBool(item.archived), item.yield_g, item.water_content, backupTsvBool(item.fill_water),
-      item.sodium_mg_100g, item.carbohydrate_100g, item.fat_100g, backupTsvBool(item.quick_log_hidden), item.quick_log_updated_at], state);
+      item.sodium_mg_100g, item.carbohydrate_100g, item.fat_100g, backupTsvBool(item.quick_log_hidden), item.quick_log_updated_at, item.recipe_updated_at], state);
   }
 
   pushBackupTsvSection(lines, 'recipe_ingredients', ['recipe_key', 'item_key', 'grams'], state);
@@ -6372,6 +6379,7 @@ function parseBackupTSV(text)
       setIfBool(item, 'archived', row.archived);
       setIfBool(item, 'quick_log_hidden', row.quick_log_hidden);
       setIfNumber(item, 'quick_log_updated_at', row.quick_log_updated_at);
+      setIfNumber(item, 'recipe_updated_at', row.recipe_updated_at);
 
       if (item.key)
       {
@@ -7897,6 +7905,19 @@ function clearBodyweightDirtyDates()
   g_bodyweight_raw_by_date = {};
 }
 
+function mergeNewerRecipe(local_item, incoming)
+{
+  if (!Array.isArray(incoming.ingredients) || !(incoming.recipe_updated_at > (local_item.recipe_updated_at || 0))) return;
+  // Quick Log visibility and other pantry metadata have their own merge rules.
+  for (let field of ['name', 'brand', 'tags', 'ingredients', 'yield_g', 'fill_water', 'water_content',
+    'scoop_g', 'protein_100g', 'kcal_100g', 'protein_g', 'kcal', 'recipe_updated_at'])
+  {
+    if (Object.hasOwn(incoming, field)) local_item[field] = incoming[field];
+    else delete local_item[field];
+  }
+  copyScoopRawFields(local_item);
+}
+
 function mergeScoopItems(remote_items, fill_missing_nutrition = false)
 {
   let local_keys = {};
@@ -7916,6 +7937,7 @@ function mergeScoopItems(remote_items, fill_missing_nutrition = false)
     let local_item = local_keys[item.key];
     if (local_item)
     {
+      mergeNewerRecipe(local_item, item);
       let updated_at = local_item.quick_log_updated_at || 0;
       if (item.quick_log_updated_at > updated_at ||
           (item.quick_log_updated_at == updated_at && item.quick_log_hidden))
