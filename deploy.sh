@@ -160,6 +160,7 @@ for path in "$site_data"/shared-storage.json* "$site_data"/restored-scale \
     .local/share/norcalisthenics/arboleaf/*.csv* \
     .local/share/norcalisthenics/arboleaf/cs10e-context.txt \
     .local/share/norcalisthenics/kitchen-scale \
+    .local/share/norcalisthenics/renpho/*.csv* \
     .local/state/norcalisthenics-arboleaf
 do
     if [ -e "$path" ]; then
