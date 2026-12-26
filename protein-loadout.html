@@ -9253,8 +9253,8 @@ function renderBodyCompDayEstimate(totals, result)
       </div>`;
     return markup;
   }
-  if (!result) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Estimated burn —</div>';
-  let burn_text = `Estimated burn <span class="trends-kcal">${formatPantryEstimatedBurn(result.burn_kcal)}</span>`;
+  if (!result) return '<div class="body-comp-day-estimate" title="No saved estimate for this date">Est. burn —</div>';
+  let burn_text = `Est. burn <span class="trends-kcal">${formatPantryEstimatedBurn(result.burn_kcal)}</span>`;
 
   let day_target = Math.max(0, result.burn_kcal - g_cut_kcal);
   let day_target_text = Math.max(0, Number(formatPantryEstimatedBurn(day_target)));
